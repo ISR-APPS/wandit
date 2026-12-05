@@ -18,7 +18,7 @@
 	},
 	"v2Banner": {
 		"title": "Wandit V2 arrives on {date}.",
-		"titleToday": "Wandit V2 arrives today.",
+		"titleRollout": "Wandit V2 is being released gradually. You will have access soon.",
 		"body": "You will be able to build apps. Subscribers get it first, with extra credits.",
 		"cta": "See plans"
 	},

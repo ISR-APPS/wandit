@@ -15,7 +15,7 @@ import { useEffect, useState } from "react";
 import { Spark } from "@/components/logo";
 import { useTranslation } from "@/lib/i18n";
 
-/** V2 release: Friday 4 December 2026 at 00:00 in Algiers. The countdown reaches zero at this instant. */
+/** V2 release: Friday 4 December 2026 at 00:00 in Algiers. After this instant, the strip says that V2 opens gradually. */
 const V2_RELEASE_AT_MS = Date.parse("2026-12-04T00:00:00+01:00");
 
 /** Our users are in Algeria, so the release day shows in the Algiers time zone. */
@@ -65,7 +65,7 @@ export function V2ComingSoonBanner({ className }: { className?: string }) {
 				<Spark className="me-1.5 inline-block size-3.5 align-[-2px] text-spark" />
 				<span className="font-semibold">
 					{isReleaseDay
-						? t("landing.v2Banner.titleToday")
+						? t("landing.v2Banner.titleRollout")
 						: t("landing.v2Banner.title", {
 								date: formatDate(V2_RELEASE_AT_MS, locale, {
 									day: "numeric",
