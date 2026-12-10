@@ -428,16 +428,18 @@ web and the API import it by subpath. The source and the pack script are in
 
 - `POST /api/v2/projects/from-starter-template` has the guards and the
   `project:create` permission of `POST /`, and its own rate-limit bucket
-  with the same limits. The body is `{ starterTemplateId, locale }`.
+  with the same limits. The body is `{ starterTemplateId, locale, name? }`.
+  `name` is the name the user types in the "Use this template" dialog.
 - `AppProjectsService.createFromStarterTemplate` answers 404
   `STARTER_TEMPLATE_NOT_FOUND` when the catalog does not hold the id, or
   when the API has no archive `starter-<id>.tar.gz` in
   `TEMPLATE_ARCHIVE_DIR` (it also logs an error: this is a deploy problem).
   Then it runs the settled-balance gate of `POST /`. One transaction writes
-  the project (`starter_template_id`, the name of the starter template,
-  `languages = ['en']`), the chat, one user message with the text
-  `<name> - <tagline>` in the request locale, and the `builder_sessions`
-  row. Backend provisioning follows, as in `POST /`. No title job runs.
+  the project (`starter_template_id`, `name` of the body or else the name
+  of the starter template, `languages = ['en']`), the chat, one user
+  message with the text `<name> - <tagline>` in the request locale, and
+  the `builder_sessions` row. Backend provisioning follows, as in
+  `POST /`. No title job runs.
 - The service then queues the `apply-starter-template` task with the
   idempotency key `apply-starter-template:<projectId>`. A failed handoff
   logs, stores the failed note, and sets `starter_template_id` to NULL. The
@@ -453,7 +455,9 @@ web and the API import it by subpath. The source and the pack script are in
   (`packages/contracts/src/v2/starter-template-archive.ts`). The id must
   be the id of the payload, and each `removed` path must stay in the
   project. Then it copies `files/` over the workspace and deletes the
-  `removed` paths with an argument array. No install runs.
+  `removed` paths with an argument array. The copy source is
+  `files/.`, so the workspace gets the content of `files/` and not the
+  folder. No install runs.
 - `commitTurn` commits with the source `starter`, the chat id, and the id
   of the first user message as the commit message id. The commit is the
   first version of the project, so `hasCodeChanges` becomes true.
@@ -467,11 +471,12 @@ web and the API import it by subpath. The source and the pack script are in
   note. Other versions and no `starter` commit mean that a turn ran first:
   the attempt stores the failed note, sets the column to NULL, and applies
   nothing.
-- An archive whose commit changes no file cannot end the wait of the web,
-  because `hasCodeChanges` stays false. The attempt stores the failed note,
-  sets the column to NULL, and answers `failed` with the reason
-  `empty_archive`. In the two `failed` cases, the note goes before the
-  column: a retry after a failed note write then comes to the same branch.
+- An archive whose commit changes no file, or only `theme.json`, cannot
+  end the wait of the web, because `hasCodeChanges` stays false. The
+  attempt stores the failed note, sets the column to NULL, and answers
+  `failed` with the reason `empty_archive`. In the two `failed` cases,
+  the note goes before the column: a retry after a failed note write then
+  comes to the same branch.
 - After the last failed attempt, the `onFailure` hook sets
   `starter_template_id` to NULL and stores the failed note. The project then
   behaves as a project from a prompt with no code. The sandbox can still
@@ -1723,12 +1728,13 @@ repository is the durable copy.
   `GET .../versions/:sha/diff`, `POST .../versions/:sha/restore` (409
   `BUILDER_TURN_ACTIVE` while a turn runs).
 - `GET /api/v2/projects/:id` answers `hasCodeChanges`: true when one
-  `app_commits` row has a numstat that is not `[]`. A text-only turn
-  commits with `[]`, and the template commit has no row. While the flag
-  is false, the web preview never shows the template app: a running turn
-  shows the build step, and no turn shows the "waiting for your next
-  step" note. A stopped turn writes its wip commit before `done`, so the
-  refetch at the stream end sees it.
+  `app_commits` row has a null numstat, or a numstat with a path that is
+  not `src/styles/theme.json`. The host can write `theme.json` before a
+  turn, so a text-only turn commits `[]` or only that file. The template
+  commit has no row. While the flag is false, the web preview never
+  shows the template app: a running turn shows the build step, and no
+  turn shows the "waiting for your next step" note. A stopped turn writes
+  its wip commit before `done`, so the refetch at the stream end sees it.
 
 ## LLM proxy
 

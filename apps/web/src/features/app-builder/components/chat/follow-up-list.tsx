@@ -2,7 +2,8 @@
  * The follow-up ideas under the last reply: a small "Follow-ups" label and
  * one row per idea, with hairlines between them. A click sends the idea as
  * the next user message. chat-message.tsx renders it from the
- * `data-follow-ups` part; chat-pane.tsx decides when the list can send.
+ * `data-follow-ups` part, or with fixed ideas under an applied starter
+ * template note; chat-pane.tsx decides when the list can send.
  */
 
 import { ArrowBendDownLeftIcon } from "@phosphor-icons/react/ArrowBendDownLeft";
@@ -14,7 +15,7 @@ export function FollowUpList({
 	followUps,
 	onSend,
 }: {
-	/** The prompts of the last `suggest_follow_ups` call, 2 or 3, no repeats. */
+	/** The prompts of the last `suggest_follow_ups` call, or the starter template ideas. 2 or 3, no repeats. */
 	followUps: string[];
 	/** Sends one prompt through the composer send path of chat-pane.tsx. */
 	onSend: (text: string) => void;

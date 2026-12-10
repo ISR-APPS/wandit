@@ -42,7 +42,7 @@ const APPLY_LOCK_REFRESH_MS = 40_000;
 
 /**
  * `project_has_versions`: the project got a version before the apply.
- * `empty_archive`: the commit of the archive changed no file.
+ * `empty_archive`: the commit of the archive changed no file, or only theme.json.
  */
 type ApplyFailedReason = "project_has_versions" | "empty_archive";
 
@@ -64,7 +64,7 @@ export type ApplyStarterTemplateDeps = {
 	turnProjects: Pick<TurnProjectRepository, "findForTurn">;
 	/** The project turn lock. A chat turn that starts during the apply answers 409. */
 	lock: Pick<TurnLock, "acquire" | "refresh" | "release">;
-	/** Tells if the project has versions, if one of them is the starter template commit, and if a version changed a file. */
+	/** Tells if the project has versions, if one of them is the starter template commit, and if a version changed a file other than theme.json. */
 	appCommits: Pick<AppCommitsRepository, "hasFileChanges" | "listByProject">;
 	/** Boots or wakes the project sandbox. The task binds `startSandboxWithoutTurn` with the harness key, so a new sandbox boots from the template snapshot. */
 	startSandbox: (projectId: string) => Promise<SandboxReader>;
@@ -271,7 +271,8 @@ async function applyUnderLock(
 	}
 	// State rule: the web waits until `hasCodeChanges` of the project answer is
 	// true, and this is the same read. `commitTurn` also commits an archive
-	// that changes no file. A retry cannot change that, so the apply ends here.
+	// that changes no file, or only theme.json. A retry cannot change that, so
+	// the apply ends here.
 	if (!(await deps.appCommits.hasFileChanges(projectId))) {
 		deps.logger.error("starter-template.empty-archive", {
 			commitSha,
@@ -302,8 +303,9 @@ async function endWithFailedNote(
 /**
  * The end of a run that failed its last attempt. The column is then NULL and
  * the chat holds the failed note. The sandbox can still hold files of the
- * starter template. When the commit row exists and changed a file, the files
- * are in the project: it stores the `applied` note and keeps the column.
+ * starter template. When the commit row exists and changed a file other than
+ * theme.json, the files are in the project: it stores the `applied` note and
+ * keeps the column.
  */
 // LIMIT: the sandbox can keep the files of a failed apply, and the next turn commits them. Upgrade: reset the workspace to the template commit before the last attempt ends.
 export async function failStarterTemplateApply(
@@ -315,8 +317,8 @@ export async function failStarterTemplateApply(
 ): Promise<void> {
 	const { projectId, starterTemplateId } = input;
 	const { starterSha } = await readStarterCommit(deps.appCommits, projectId);
-	// The same state rule as the attempt: a commit that changed no file is not
-	// an applied starter template.
+	// The same state rule as the attempt: a commit that changed no file, or only
+	// theme.json, is not an applied starter template.
 	if (
 		starterSha !== null &&
 		(await deps.appCommits.hasFileChanges(projectId))

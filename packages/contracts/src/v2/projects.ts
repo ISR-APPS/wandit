@@ -141,6 +141,9 @@ export const createAppProjectFromStarterTemplateRequestSchema = z.object({
 	starterTemplateId: starterTemplateIdSchema,
 	// UI language of the user. It selects the tagline in the first chat message.
 	locale: appLanguageSchema,
+	// Name the user typed in the "Use this template" dialog. Absent: the API uses the name of the starter template.
+	// The limits are the ones of the project rename (updateProjectBodySchema).
+	name: z.string().trim().min(1).max(120).optional(),
 });
 
 /** TypeScript create-from-starter-template body. */
@@ -168,8 +171,9 @@ export const appProjectSchema = projectSchema.extend({
 	// Id of the starter template the project started from. Null for a project
 	// from a prompt, and after the host could not apply the starter template.
 	starterTemplateId: z.string().nullable(),
-	// True when one version changed a file. False while the project holds
-	// only the template, so the web preview shows no app yet.
+	// True when one version changed a file other than src/styles/theme.json.
+	// False while the project holds only the template, so the web preview
+	// shows no app yet. A theme alone does not make the template an app.
 	hasCodeChanges: z.boolean(),
 	// Count of saved versions: the `app_commits` rows of the project.
 	versionNumber: z.int().nonnegative(),

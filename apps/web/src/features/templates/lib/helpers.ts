@@ -1,7 +1,8 @@
 /**
  * Pure helpers of the starter templates feature: the image URLs, the live
- * preview URL, the categories in use, and the filter of the list page.
- * Called by the card and the two pages. No React and no network.
+ * preview URL, the categories in use, the filter of the list page, and the
+ * stage of the "Use this template" flow. Called by the card, the two pages,
+ * the dialog, and lib/hooks.ts. The functions use no React and no network.
  */
 
 import { STARTER_TEMPLATE_PREVIEW_SLUG_SUFFIX } from "@wandit/contracts";
@@ -91,4 +92,41 @@ export function filterStarterTemplates(
 		// The words can be in different fields and in any order: "clinic health" finds a clinic of the Health category.
 		return words.every((word) => searchedText.includes(word));
 	});
+}
+
+/**
+ * Where the "Use this template" flow is. `form` waits for the project name.
+ * `creating` waits for the create call. `copying` waits for the server task
+ * that copies the files, up to about 60 s. `copied` opens the builder. `failed`
+ * means the copy stopped for good.
+ */
+export type StarterTemplateStartStage =
+	| "form"
+	| "creating"
+	| "copying"
+	| "copied"
+	| "failed";
+
+/**
+ * Gives the stage from the state of `useStarterTemplateStart` and the last project read.
+ * The dialog picks the status of each step from it, and the hook opens the builder on `copied`.
+ */
+export function starterTemplateStartStageOf(flow: {
+	/** Id from the create answer. Null before the create answers. */
+	projectId: string | null;
+	/** True from the submit until the create fails. */
+	isCreating: boolean;
+	/** Data of `appProjectQuery(projectId)`. Undefined until a read succeeds. Null when the API finds no project. */
+	project:
+		| { starterTemplateId: string | null; hasCodeChanges: boolean }
+		| null
+		| undefined;
+}): StarterTemplateStartStage {
+	if (flow.projectId === null) return flow.isCreating ? "creating" : "form";
+	// No read yet, or no project found: the copy can still run. The dialog keeps its "Open the project now" button.
+	if (!flow.project) return "copying";
+	if (flow.project.hasCodeChanges) return "copied";
+	// From the `AppProject` type: the id stays set during the copy. The API clears it when the copy fails.
+	// The builder wait screen reads the same fields through `isStarterTemplateApplying`. A bare project must never open by itself.
+	return flow.project.starterTemplateId === null ? "failed" : "copying";
 }

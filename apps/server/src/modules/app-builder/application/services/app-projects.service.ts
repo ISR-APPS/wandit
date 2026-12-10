@@ -325,7 +325,8 @@ export class AppProjectsService {
 
 	/**
 	 * `POST /v2/projects/from-starter-template`. Writes the project, its chat,
-	 * and one user message that names the starter template. Then it queues the
+	 * and one user message that names the starter template. The project takes
+	 * `body.name` when the request has one. Then it queues the
 	 * `apply-starter-template` task, which puts the files in the sandbox. No
 	 * turn runs and no credit is spent, so `turnId` is always null. An unknown
 	 * id answers 404 STARTER_TEMPLATE_NOT_FOUND before any row.
@@ -373,8 +374,9 @@ export class AppProjectsService {
 			},
 			chatId,
 			messageId,
-			// The name is final, so no title job runs.
-			name: starterTemplate.name,
+			// The name is final, so no title job runs. The "Use this template" dialog can send
+			// a name; else the project takes the name of the starter template.
+			name: body.name ?? starterTemplate.name,
 			projectId,
 			// The first chat message and the project card show this text.
 			prompt: `${starterTemplate.name} - ${starterTemplate.tagline[body.locale]}`,
