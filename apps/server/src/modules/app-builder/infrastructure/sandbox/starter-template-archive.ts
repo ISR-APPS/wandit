@@ -101,9 +101,10 @@ export async function applyStarterTemplateArchive(
 	}
 
 	// "files/." copies the content of the folder, with its dot files, and not the folder.
+	// The "/." goes after the join: posix.join removes a last "." segment.
 	await mustRun(sandbox, "copy", "cp", [
 		"-R",
-		posix.join(SANDBOX_EXTRACT_DIR, "files", "."),
+		`${posix.join(SANDBOX_EXTRACT_DIR, "files")}/.`,
 		sandbox.workspaceDir,
 	]);
 	if (manifest.removed.length > 0) {

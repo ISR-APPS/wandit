@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { StarterTemplate, StarterTemplateCategory } from "../api/dto";
-import { filterStarterTemplates } from "./helpers";
+import {
+	filterStarterTemplates,
+	type StarterTemplateStartStage,
+	starterTemplateStartStageOf,
+} from "./helpers";
 import type { TemplatesSearch } from "./schemas";
 
 const CLINIC: StarterTemplate = {
@@ -80,5 +84,66 @@ describe("filterStarterTemplates", () => {
 		expect(results.map((starterTemplate) => starterTemplate.id)).toEqual(
 			expectedIds,
 		);
+	});
+});
+
+describe("starterTemplateStartStageOf", () => {
+	const PROJECT_ID = "6f1c2d3e-0000-4000-8000-000000000001";
+	it.each<
+		[
+			string,
+			Parameters<typeof starterTemplateStartStageOf>[0],
+			StarterTemplateStartStage,
+		]
+	>([
+		[
+			"no project id and no create call",
+			{ projectId: null, isCreating: false, project: undefined },
+			"form",
+		],
+		[
+			"no project id while the create runs",
+			{ projectId: null, isCreating: true, project: undefined },
+			"creating",
+		],
+		[
+			"a project id before the first read",
+			{ projectId: PROJECT_ID, isCreating: false, project: undefined },
+			"copying",
+		],
+		[
+			"a project id when the API finds no project",
+			{ projectId: PROJECT_ID, isCreating: false, project: null },
+			"copying",
+		],
+		[
+			"the copy still runs",
+			{
+				projectId: PROJECT_ID,
+				isCreating: false,
+				project: { starterTemplateId: "clinic", hasCodeChanges: false },
+			},
+			"copying",
+		],
+		[
+			"the API cleared the id and the project has no code",
+			{
+				projectId: PROJECT_ID,
+				isCreating: false,
+				project: { starterTemplateId: null, hasCodeChanges: false },
+			},
+			"failed",
+		],
+		[
+			"the project has the copied code",
+			{
+				projectId: PROJECT_ID,
+				isCreating: false,
+				project: { starterTemplateId: "clinic", hasCodeChanges: true },
+			},
+			"copied",
+		],
+	])("%s", (_name, flow, expectedStage) => {
+		expect(starterTemplateStartStageOf(flow)).toBe(expectedStage);
 	});
 });

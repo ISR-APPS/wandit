@@ -15,7 +15,8 @@
  * ends a reply: the Copy action when it has a final answer, the web sources
  * button, then the receipt. In the answer, a link to a source site shows as
  * a chip (message-sources.tsx). The last finished reply can end with its
- * follow-up ideas (follow-up-list.tsx). Rendered by
+ * follow-up ideas (follow-up-list.tsx). An applied starter template note
+ * gets fixed ideas from the templates dictionary. Rendered by
  * chat-pane.tsx; working-row.tsx reuses the byline.
  */
 
@@ -166,6 +167,7 @@ export function ChatMessageView({
 	onOpenSecrets,
 	onSendFollowUp,
 }: ChatMessageViewProps) {
+	const { t } = useTranslation();
 	if (message.role === "user") {
 		const text = textOf(message.parts);
 		const files = message.parts.filter(
@@ -209,9 +211,9 @@ export function ChatMessageView({
 	const sources =
 		message.parts.find((part) => part.type === "data-sources")?.data.sources ??
 		[];
-	const followUps = message.parts.find(
-		(part) => part.type === "data-follow-ups",
-	)?.data.followUps;
+	const followUps =
+		message.parts.find((part) => part.type === "data-follow-ups")?.data
+			.followUps ?? starterTemplateFollowUpsOf(message.parts, t);
 	const partView = (part: BuilderMessagePart, key: string) => (
 		<MessagePartView
 			key={key}
@@ -784,4 +786,25 @@ function textOf(parts: BuilderMessagePart[]): string {
 	return parts
 		.flatMap((part) => (part.type === "text" ? [part.text] : []))
 		.join("\n\n");
+}
+
+/**
+ * The ideas under an applied starter template note, or undefined for every other reply.
+ * The apply step writes the note with no turn, so no `suggest_follow_ups` call makes ideas for it.
+ * Two ideas fit every template; the third fits its kind. An id that left the catalog gets the two.
+ */
+function starterTemplateFollowUpsOf(
+	parts: BuilderMessagePart[],
+	t: Translate,
+): string[] | undefined {
+	const starterPart = parts.find(
+		(part) => part.type === "data-starter-template",
+	);
+	if (starterPart?.data.status !== "applied") return undefined;
+	const kind = findStarterTemplate(starterPart.data.starterTemplateId)?.kind;
+	return [
+		t("templates.followUps.details"),
+		t("templates.followUps.brand"),
+		...(kind === undefined ? [] : [t(`templates.followUps.${kind}`)]),
+	];
 }

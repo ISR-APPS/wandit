@@ -63,6 +63,23 @@
 		"coverAlt": "Écran d’accueil de {name}",
 		"shotAlt": "{name}, capture d’écran {number}"
 	},
+	"start": {
+		"title": "Fais-en ton projet",
+		"body": "Wandit copie les pages et le design de {name} dans un nouveau projet qui t’appartient.",
+		"nameLabel": "Nom du projet",
+		"cancel": "Annuler",
+		"submit": "Créer mon projet",
+		"progressTitle": "Création de ton projet",
+		"progressBody": "Cela peut prendre jusqu’à une minute.",
+		"steps": {
+			"create": "Créer le projet",
+			"copy": "Copier les pages et le design",
+			"open": "Ouvrir l’éditeur"
+		},
+		"openNow": "Ouvrir le projet maintenant",
+		"failed": "Le template n’a pas pu être copié. Ouvre le projet et décris ce que tu veux créer.",
+		"openProject": "Ouvrir le projet"
+	},
 	"notFound": {
 		"title": "Ce template n’est pas disponible."
 	},
@@ -71,9 +88,15 @@
 		"appSignUp": "Pour entrer dans l’application, crée un compte dans l’aperçu.",
 		"failed": "Le template n’a pas pu être appliqué. Décris ce que tu veux créer, et je pars de là."
 	},
+	"followUps": {
+		"details": "Remplace le nom, les textes et les photos par les informations de mon entreprise.",
+		"brand": "Change les couleurs et les polices pour qu’elles correspondent à ma marque.",
+		"website": "Ajoute un formulaire de contact qui envoie chaque message à mon adresse e-mail.",
+		"app": "Ajoute à l’application une page pour les données de mon équipe."
+	},
 	"boot": {
 		"title": "Préparation de ton template",
-		"body": "Wandit copie les pages et le design dans ton projet. Cela prend quelques secondes."
+		"body": "Wandit copie les pages et le design dans ton projet. Cela peut prendre jusqu’à une minute."
 	},
 	"composerHint": "Tu pourras envoyer un message quand ton template sera prêt."
 }

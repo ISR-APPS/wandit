@@ -119,7 +119,7 @@ export const chatCostQuery = (projectId: string, chatId: string | undefined) =>
 			chatId === undefined ? skipToken : () => getChatCost(projectId, chatId),
 	});
 
-/** 3 s. The host applies a starter template in some seconds, so the builder sees the end soon after it. */
+/** 3 s. The host applies a starter template in up to about 60 s, so the builder sees the end soon after it. */
 const STARTER_TEMPLATE_POLL_MS = 3_000;
 
 /**

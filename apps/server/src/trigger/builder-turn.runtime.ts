@@ -1974,9 +1974,8 @@ export async function runBuilderTurn(
 			sessionRow?.updatedAt ?? null,
 		);
 		// The first build of a new project has no commit with a file change, so
-		// it gets no note and the agent asks its setup questions.
-		// LIMIT: a theme save before the first build counts as code. Upgrade: a
-		// read of the commits of builder turns only.
+		// it gets no note and the agent asks its setup questions. A commit that
+		// changes only theme.json is not a file change.
 		const freshSessionNote = freshSessionNoteOf(
 			resumeState !== null,
 			await deps.versions.hasFileChanges(projectId),
@@ -3954,7 +3953,7 @@ export function otherChatNoteOf(
 export function freshSessionNoteOf(
 	/** True when the chat has a stored resume state at the turn start. */
 	hasStoredSession: boolean,
-	/** `AppCommitsRepository.hasFileChanges`: one commit of the project changed a file. */
+	/** `AppCommitsRepository.hasFileChanges`: one commit of the project changed a file other than theme.json. */
 	projectHasCode: boolean,
 ): string | null {
 	return !hasStoredSession && projectHasCode

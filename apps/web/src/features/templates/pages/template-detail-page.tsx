@@ -3,12 +3,13 @@
  * screenshots, the name, the kind, the category, and the description. It
  * has two actions: the "Use this template" button and the "Live preview" link.
  * The route file imports it by path and passes the catalog entry of the URL id.
- * The button creates a V2 project through lib/hooks.ts and opens the builder.
+ * The button opens the "Use this template" dialog: the user names the project,
+ * and the dialog shows the create and copy steps until the builder opens.
+ * lib/hooks.ts holds the state of the dialog.
  * The link opens the deployed preview of the template in a new tab.
  */
 import { ArrowLeftIcon } from "@phosphor-icons/react/ArrowLeft";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
-import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { UserCirclePlusIcon } from "@phosphor-icons/react/UserCirclePlus";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@wandit/ui/components/button";
@@ -20,6 +21,7 @@ import { useTranslation } from "@/lib/i18n";
 import type { StarterTemplate } from "../api/dto";
 import { StarterTemplateKindBadge } from "../components/starter-template-card";
 import { StarterTemplateImage } from "../components/starter-template-image";
+import { UseTemplateDialog } from "../components/use-template-dialog";
 import {
 	starterTemplateCoverUrl,
 	starterTemplatePreviewUrl,
@@ -41,8 +43,7 @@ export default function TemplateDetailPage({
 	starterTemplate,
 }: TemplateDetailPageProps) {
 	const { t, locale } = useTranslation();
-	const { start, isStarting, insufficientOpen, setInsufficientOpen } =
-		useStarterTemplateStart();
+	const start = useStarterTemplateStart(starterTemplate.id);
 
 	return (
 		<DashboardShell titleKey="templates.title">
@@ -84,19 +85,11 @@ export default function TemplateDetailPage({
 						<KeycapButton
 							type="button"
 							size="lg"
-							disabled={isStarting}
-							aria-busy={isStarting}
-							onClick={() => void start(starterTemplate.id)}
+							aria-haspopup="dialog"
+							onClick={() => start.setDialogOpen(true)}
 							// Night focus shows on the light page, white focus on the dark page.
 							className="mt-6 w-full bg-ember text-white [--keycap-edge:var(--color-ember-deep)] focus-visible:outline-night dark:focus-visible:outline-white"
 						>
-							{isStarting ? (
-								<CircleNotchIcon
-									aria-hidden
-									weight="bold"
-									className="size-5 animate-spin motion-reduce:animate-none"
-								/>
-							) : null}
 							{t("templates.detail.use")}
 						</KeycapButton>
 						<Button
@@ -161,9 +154,10 @@ export default function TemplateDetailPage({
 					</div>
 				</article>
 
+				<UseTemplateDialog starterTemplate={starterTemplate} start={start} />
 				<InsufficientCreditsDialog
-					open={insufficientOpen}
-					onOpenChange={setInsufficientOpen}
+					open={start.insufficientOpen}
+					onOpenChange={start.setInsufficientOpen}
 				/>
 			</div>
 		</DashboardShell>

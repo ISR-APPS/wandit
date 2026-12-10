@@ -63,6 +63,23 @@
 		"coverAlt": "Home screen of {name}",
 		"shotAlt": "{name}, screenshot {number}"
 	},
+	"start": {
+		"title": "Make it yours",
+		"body": "Wandit copies the pages and the design of {name} into a new project that you own.",
+		"nameLabel": "Project name",
+		"cancel": "Cancel",
+		"submit": "Create my project",
+		"progressTitle": "Creating your project",
+		"progressBody": "This can take up to a minute.",
+		"steps": {
+			"create": "Create the project",
+			"copy": "Copy the pages and the design",
+			"open": "Open the editor"
+		},
+		"openNow": "Open the project now",
+		"failed": "The template could not be copied. Open the project and describe what you want to build.",
+		"openProject": "Open the project"
+	},
 	"notFound": {
 		"title": "This template is not available."
 	},
@@ -71,9 +88,15 @@
 		"appSignUp": "To enter the app, create an account in the preview.",
 		"failed": "The template could not be applied. Describe what you want to build, and I will start from there."
 	},
+	"followUps": {
+		"details": "Replace the name, the text, and the photos with the details of my business.",
+		"brand": "Change the colors and the fonts to match my brand.",
+		"website": "Add a contact form that sends each message to my email.",
+		"app": "Add a page to the app for the data of my team."
+	},
 	"boot": {
 		"title": "Setting up your template",
-		"body": "Wandit copies the pages and the design into your project. This takes a few seconds."
+		"body": "Wandit copies the pages and the design into your project. This can take up to a minute."
 	},
 	"composerHint": "You can send a message when your template is ready."
 }
