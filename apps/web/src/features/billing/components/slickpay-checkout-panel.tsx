@@ -127,9 +127,12 @@ export function SlickpayCheckoutPanel({
 				<p className="mt-1 text-muted-foreground text-sm">
 					{slickpay.description} {slickpay.formDescription}
 				</p>
-				<div className="mt-2">
-					<TopupCreditsLine amountUsd={amountUsd} />
-				</div>
+				{/* In pass mode, StarterPassSummary above the tabs shows the pass credits. This quote uses the top-up rate. */}
+				{starterPass ? null : (
+					<div className="mt-2">
+						<TopupCreditsLine amountUsd={amountUsd} />
+					</div>
+				)}
 			</div>
 
 			<FieldGroup className="grid gap-4 sm:grid-cols-2">

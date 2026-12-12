@@ -14,10 +14,13 @@ import {
 	dzdPriceFor,
 	isSlickpayInvoicePaid,
 	type SlickpayCreateInvoiceResponse,
+	type SlickpayInvoiceDetailsResponse,
 	type SlickpayPaymentView,
+	STARTER_PASS_CREDITS,
 	STARTER_PASS_USD,
 	type StartSlickpayCheckoutBody,
 	type StartSlickpayCheckoutResponse,
+	slickpayInvoiceAmountDzd,
 	TOPUP_CREDITS_PER_USD,
 	topupCreditsForUsd,
 } from "@wandit/contracts";
@@ -83,12 +86,14 @@ const PENDING_EXPIRY_MS = 24 * 60 * 60_000;
 // The web polls confirm every 3 s. A 2 s floor per row keeps that polling and stops a loop script.
 const INVOICE_CHECK_INTERVAL_MS = 2_000;
 const SWEEP_BATCH_SIZE = 50;
+// 10 of the 50 rows of a run. Abandoned checkouts then cannot delay the open rows.
+const EXPIRED_RECHECK_BATCH_SIZE = 10;
 // A yearly plan row from before pricing v8 paid for 12 monthly allotments.
 const MONTHS_PER_YEAR = 12;
 
 /** Counts of one sweep run. The Trigger.dev task logs and returns them. */
 export type SlickpayPaymentSweepResult = {
-	/** Open rows that the run read. */
+	/** Open and expired rows that the run read. */
 	checked: number;
 	/** Rows that the run fulfilled. */
 	fulfilled: number;
@@ -120,6 +125,7 @@ export class SlickpayPaymentsService {
 			| "findById"
 			| "findOpenStarterPasses"
 			| "insert"
+			| "listExpiredForRecheck"
 			| "listOpen"
 			| "updateIfStatus"
 		>,
@@ -227,8 +233,13 @@ export class SlickpayPaymentsService {
 			amountDzd,
 			// Whole USD (the parsed body, or STARTER_PASS_USD). The column holds USD cents.
 			amountUsdCents: amountUsd * 100,
-			// The ledger counts centi-credits. topupCreditsForUsd gives whole credits.
-			credits: creditsToCentiCredits(topupCreditsForUsd(amountUsd)),
+			// The ledger counts centi-credits. Both values are whole credits.
+			// The pass has its own credit count (founder rule 2026-11-22), not the top-up rate per USD.
+			credits: creditsToCentiCredits(
+				"starterPass" in body
+					? STARTER_PASS_CREDITS
+					: topupCreditsForUsd(amountUsd),
+			),
 			dzdPerUsdRate: settings.dzdPerUsdRate,
 			organizationId,
 			userId: user.id,
@@ -380,7 +391,7 @@ export class SlickpayPaymentsService {
 
 	/**
 	 * The return page calls it until the payment is final. It asks SlickPay at most once every 2 s per row.
-	 * Only this route asks SlickPay about an expired row: a buyer who paid late comes back here.
+	 * A buyer who paid late comes back here. The sweep also asks about an expired row once an hour for 7 days.
 	 */
 	async confirm(
 		user: Pick<AuthUser, "id">,
@@ -435,7 +446,7 @@ export class SlickpayPaymentsService {
 							status: "failed",
 						})
 					: row;
-			// The sweep lists only open rows, so only confirm sends an expired row here.
+			// Confirm and the hourly re-check of the sweep send an expired row here.
 			case "pending":
 			case "expired":
 				return this.refreshUnpaid(row, ageMs);
@@ -447,10 +458,19 @@ export class SlickpayPaymentsService {
 		}
 	}
 
-	/** Refreshes the oldest open rows. One failed row does not stop the run. */
+	/** Refreshes the oldest open rows and the expired rows due for a re-check. One failed row does not stop the run. */
 	async sweep(): Promise<SlickpayPaymentSweepResult> {
-		// LIMIT: 50 rows per run in sequence. At 2 s per SlickPay call, a run fits in maxDuration 120 s. Upgrade: refresh rows in parallel.
-		const rows = await this.payments.listOpen(SWEEP_BATCH_SIZE);
+		// LIMIT: 40 open rows and 10 expired rows per run, in sequence. At 2 s per SlickPay call, a run fits in maxDuration 120 s.
+		// With more than 120 due expired rows per hour, each one is checked less often than once an hour. Upgrade: refresh rows in parallel.
+		const rows = [
+			...(await this.payments.listOpen(
+				SWEEP_BATCH_SIZE - EXPIRED_RECHECK_BATCH_SIZE,
+			)),
+			...(await this.payments.listExpiredForRecheck(
+				EXPIRED_RECHECK_BATCH_SIZE,
+				new Date(),
+			)),
+		];
 		const result: SlickpayPaymentSweepResult = {
 			checked: rows.length,
 			errors: 0,
@@ -489,12 +509,10 @@ export class SlickpayPaymentsService {
 			throw new SlickpayNotConfiguredError();
 		}
 
-		let paid: boolean;
+		let details: SlickpayInvoiceDetailsResponse;
 
 		try {
-			paid = isSlickpayInvoicePaid(
-				await this.slickpay.getInvoice(requireInvoiceId(row)),
-			);
+			details = await this.slickpay.getInvoice(requireInvoiceId(row));
 		} catch (error) {
 			// The write also moves the row to the back of the sweep queue.
 			await this.move(row, {
@@ -503,7 +521,36 @@ export class SlickpayPaymentsService {
 			throw error;
 		}
 
-		if (paid) {
+		if (isSlickpayInvoicePaid(details)) {
+			// Security: the credits come from the row, not from SlickPay. An invoice that charged less than the row must not grant them.
+			// SlickPay does not document the amount field. A missing amount cannot prove a mismatch, so the row grants.
+			// Below, not "not equal": an amount that includes a SlickPay fee must still grant.
+			const invoiceAmountDzd = slickpayInvoiceAmountDzd(details);
+
+			if (invoiceAmountDzd !== null && invoiceAmountDzd < row.amountDzd) {
+				const message = `SlickPay invoice amount ${invoiceAmountDzd} DZD is below the row amount ${row.amountDzd} DZD`;
+
+				// The sweep reads the row again every 5 min, so report a new mismatch once.
+				if (message !== row.lastError) {
+					Sentry.captureMessage(message, {
+						level: "error",
+						tags: { slickpayPaymentId: row.id },
+					});
+				}
+
+				this.logger.error(
+					`SlickPay payment ${row.id} is not granted: ${message}`,
+				);
+
+				// The row follows the normal expiry, so the checks stop after the 7-day re-check window.
+				return this.move(
+					row,
+					ageMs > PENDING_EXPIRY_MS
+						? { lastError: message, status: "expired" }
+						: { lastError: message },
+				);
+			}
+
 			const paidChanges: SlickpayPaymentChanges = {
 				lastError: null,
 				paidAt: new Date(),
@@ -519,7 +566,8 @@ export class SlickpayPaymentsService {
 			return paidRow.status === "paid" ? this.fulfill(paidRow) : paidRow;
 		}
 
-		// Expire only right after a "not paid" answer. Confirm still asks SlickPay later, so a late payment is never lost.
+		// Expire only right after a "not paid" answer. Confirm and the sweep re-check ask SlickPay later.
+		// A late payment within 7 days of the checkout thus gets its credits, also when the buyer never comes back.
 		if (ageMs > PENDING_EXPIRY_MS) {
 			return this.move(row, { status: "expired" });
 		}

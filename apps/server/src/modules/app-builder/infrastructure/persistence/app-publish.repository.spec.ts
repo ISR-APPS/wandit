@@ -42,6 +42,7 @@ const ROW: AppBuildRow = {
 	requestKey: REQUEST_KEY,
 	sourceBuildId: null,
 	status: "queued",
+	storedBytes: null,
 	triggerRunId: null,
 	updatedAt: new Date("2026-10-01T10:00:00.000Z"),
 	userId: "user-1",
@@ -201,6 +202,7 @@ describe("AppPublishRepository writes", () => {
 				fileCount: 3,
 				bytes: 90,
 				gateFindings: [],
+				storedBytes: 64,
 				to: "uploading",
 			}),
 		).toBeNull();
@@ -209,6 +211,7 @@ describe("AppPublishRepository writes", () => {
 			fileCount: 3,
 			gateFindings: [],
 			status: "uploading",
+			storedBytes: 64,
 		});
 		const predicate = compile(updateWhere.mock.calls[0]?.[0]);
 		expect(predicate.sql).toBe(

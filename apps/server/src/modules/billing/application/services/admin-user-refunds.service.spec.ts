@@ -5,6 +5,8 @@ import {
 } from "@nestjs/common";
 import { describe, expect, it, vi } from "vitest";
 
+import type { CreditsService } from "../../../credits/application/services/credits.service";
+import { userOwner } from "../../../credits/domain/credit-owner";
 import type { CreateRefundParams } from "../../domain/ports/payment-provider.port";
 import type { InvoiceApplicationRow } from "../../infrastructure/persistence/subscription-credits.repository";
 import type { SubscriptionRow } from "../../infrastructure/persistence/subscriptions.repository";
@@ -65,6 +67,8 @@ function setup(options: {
 	offlinePaidAt?: Date;
 	/** Latest paid Stripe plan invoice. Default: `invoiceRow`. `null`: the user has none. */
 	latestInvoice?: InvoiceApplicationRow | null;
+	/** Net centi-credits that the fake ledger reports since the payment. Default: 0. */
+	spentCentiCredits?: number;
 }) {
 	const latestInvoice =
 		options.latestInvoice === undefined ? invoiceRow : options.latestInvoice;
@@ -96,6 +100,11 @@ function setup(options: {
 		})),
 		retrieveSubscription: vi.fn(async () => ({ status: "active" as const })),
 	} satisfies AdminRefundStripeClient;
+	const credits = {
+		netConsumedCentiCreditsSince: vi.fn<
+			CreditsService["netConsumedCentiCreditsSince"]
+		>(async () => options.spentCentiCredits ?? 0),
+	};
 	const service = new AdminUserRefundsService(
 		{
 			findInvoiceApplication: vi.fn(async () => invoiceRow),
@@ -112,9 +121,10 @@ function setup(options: {
 			),
 		},
 		stripe,
+		credits,
 	);
 
-	return { service, stripe };
+	return { credits, service, stripe };
 }
 
 describe("AdminUserRefundsService.preview", () => {
@@ -155,6 +165,25 @@ describe("AdminUserRefundsService.preview", () => {
 		expect(stripe.listInvoicePayments).toHaveBeenCalledTimes(
 			paidOffline ? 0 : 1,
 		);
+	});
+
+	it("reads the credits spent since the apply time of an invoice with no paid_at, in decimal credits", async () => {
+		const appliedAt = new Date("2026-11-01T00:00:00.000Z");
+		const { credits, service } = setup({
+			amountRefundedMinor: 0,
+			latestInvoice: { ...invoiceRow, appliedAt, paidAt: null },
+			paymentIntentIds: ["pi_1"],
+			spentCentiCredits: 1_250,
+			subscription: subscriptionRow({}),
+		});
+
+		const preview = await service.preview(USER_ID);
+
+		expect(credits.netConsumedCentiCreditsSince).toHaveBeenCalledWith(
+			userOwner(USER_ID),
+			appliedAt,
+		);
+		expect(preview.creditsSpentSincePayment).toBe(12.5);
 	});
 });
 

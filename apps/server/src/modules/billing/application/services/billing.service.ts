@@ -26,6 +26,7 @@ import {
 	priceLookupKey,
 	priceUsdFor,
 	purchasableTiersFor,
+	STARTER_PASS_CREDITS,
 	STARTER_PASS_USD,
 	TOPUP_CREDITS_PER_USD,
 	TOPUP_MAX_AMOUNT_USD,
@@ -313,7 +314,12 @@ export class BillingService {
 					{
 						// Whole USD to USD cents.
 						amountUsdCents: amountUsd * 100,
-						credits: creditsToCentiCredits(topupCreditsForUsd(amountUsd)),
+						// The pass has its own credit count (founder rule 2026-11-22), not the top-up rate per USD.
+						credits: creditsToCentiCredits(
+							isStarterPass
+								? STARTER_PASS_CREDITS
+								: topupCreditsForUsd(amountUsd),
+						),
 						id: randomUUID(),
 						organizationId: scope.organizationId,
 						userId: user.id,
@@ -329,8 +335,11 @@ export class BillingService {
 			);
 		}
 
-		// USD cents to whole USD, then the base rate. The stored credits above the base are the bonus.
-		const baseCredits = (attempt.amountUsdCents / 100) * TOPUP_CREDITS_PER_USD;
+		// A top-up: USD cents to whole USD, then the base rate. The stored credits above the base are the bonus.
+		// The pass has no bonus: all its stored credits are the base.
+		const baseCredits = isStarterPass
+			? centiCreditsToCredits(attempt.credits)
+			: (attempt.amountUsdCents / 100) * TOPUP_CREDITS_PER_USD;
 		let checkout: Awaited<ReturnType<PaymentProvider["createTopupCheckout"]>>;
 
 		try {
@@ -342,7 +351,6 @@ export class BillingService {
 				bonusCredits: centiCreditsToCredits(attempt.credits) - baseCredits,
 				customerId: customer.providerCustomerId,
 				organizationId: attempt.organizationId,
-				requestThreeDSecure: isStarterPass,
 				userId: attempt.userId,
 			});
 		} catch (error) {

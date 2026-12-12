@@ -206,6 +206,7 @@
 		"why": "Wandit demande un petit paiement réel avant d’utiliser des crédits. Cela tient à l’écart les faux comptes et les abus.",
 		"youGet": "Vous recevez {credits}.",
 		"welcomeUnlock": "Vos crédits de bienvenue se débloquent aussi.",
+		"standardModels": "Le Pass Démarrage utilise le modèle Standard. Une recharge de {amount} ou plus ouvre tous les modèles.",
 		"methods": "Payez par carte ou par CIB / Edahabia. Un paiement en espèces ou par virement n’achète pas le Pass Démarrage.",
 		"cta": "Obtenir le Pass Démarrage · {price}",
 		"askOwner": "Les crédits de ce portefeuille restent bloqués jusqu’à ce que son propriétaire achète le Pass Démarrage. Demandez-lui de l’acheter.",

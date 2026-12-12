@@ -3,6 +3,7 @@
  * for the `web_fetch` and `capture_site` host tools. `builder-turn.deps.ts` binds both
  * functions to `FIRECRAWL_API_KEY`. It calls `fetch` and parses the answer with
  * `firecrawlScrapeResponseSchema`. No SDK and no retry of a network error: the tool refunds.
+ * A failed answer carries the cost of a read that Firecrawl billed, so the tool can charge or record it.
  */
 import {
 	type FirecrawlScrapeResponse,
@@ -12,6 +13,7 @@ import {
 } from "@wandit/contracts";
 
 import { redactProviderText } from "../../../ai-errors/domain";
+import { FIRECRAWL_USD_MICROS_PER_CREDIT } from "../../../metering/domain/operation-registry";
 import type {
 	SiteCaptureOutcome,
 	SiteCaptureRequest,
@@ -20,15 +22,13 @@ import type {
 import { CLONE_VIEWPORTS, STYLE_MAP_SCRIPT } from "../../domain/site-clone";
 
 const FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape";
-// One Firecrawl credit of the Standard monthly plan costs $0.00099.
-const FIRECRAWL_USD_MICROS_PER_CREDIT = 990;
 // The Firecrawl error JSON is short. 500 chars keep its message and drop a long HTML page.
 const ERROR_MESSAGE_MAX_CHARS = 500;
 
 // Firecrawl stops a page read after 30 s. The client waits 15 s more for the answer.
 const FETCH_SCRAPE_TIMEOUT_MS = 30_000;
 const FETCH_CLIENT_TIMEOUT_MS = 45_000;
-// A PDF costs one Firecrawl credit per page. 5 pages keep a page read below its fixed price.
+// A PDF costs 1 scrape credit plus 1 credit per PDF page. 5 pages cost 6 credits at most.
 const FETCH_PDF_MAX_PAGES = 5;
 
 // Firecrawl stops a capture after 45 s. The client waits 10 s more for the answer.
@@ -94,6 +94,8 @@ type FirecrawlScrapeOutcome =
 			code: string | null;
 			/** Redacted and cut. It is for the agent. */
 			message: string;
+			/** Cost of a read that Firecrawl did and billed, in USD micros. Null when Firecrawl read nothing. */
+			billedCostUsdMicros: number | null;
 	  };
 
 /** Parses the body text of a scrape answer. Null when the text is not a scrape answer. */
@@ -146,6 +148,7 @@ async function postScrape(
 			.slice(0, ERROR_MESSAGE_MAX_CHARS)
 			.toWellFormed();
 		return {
+			billedCostUsdMicros: null,
 			code: answer?.code ?? null,
 			message: `Firecrawl answered ${response.status}: ${detail}`,
 			status: "failed",
@@ -160,6 +163,7 @@ async function postScrape(
 		pageStatus !== 304
 	) {
 		return {
+			billedCostUsdMicros: billedCostUsdMicrosOf(answer.data),
 			code: null,
 			message: `The page answered HTTP ${pageStatus}`,
 			status: "failed",
@@ -176,6 +180,14 @@ function costUsdMicrosOf(data: FirecrawlScrapeData): number | null {
 	return creditsUsed === undefined
 		? null
 		: Math.round(creditsUsed * FIRECRAWL_USD_MICROS_PER_CREDIT);
+}
+
+/**
+ * The cost of an answer that Firecrawl read and billed but that gives no usable page.
+ * Firecrawl bills such a read. With no credit count, the price of one credit applies.
+ */
+function billedCostUsdMicrosOf(data: FirecrawlScrapeData): number {
+	return costUsdMicrosOf(data) ?? FIRECRAWL_USD_MICROS_PER_CREDIT;
 }
 
 /** The style map that the page script returned. Null when the answer holds no valid map. */
@@ -216,13 +228,21 @@ export async function fetchPageWithFirecrawl(
 		abortSignal,
 	);
 	if (outcome.status === "failed") {
-		return { message: outcome.message, status: "failed" };
+		return {
+			billedCostUsdMicros: outcome.billedCostUsdMicros,
+			message: outcome.message,
+			status: "failed",
+		};
 	}
 
 	const { data } = outcome;
 	const markdown = data.markdown ?? "";
 	if (markdown.trim() === "") {
-		return { message: "The page has no text", status: "failed" };
+		return {
+			billedCostUsdMicros: billedCostUsdMicrosOf(data),
+			message: "The page has no text",
+			status: "failed",
+		};
 	}
 
 	return {
@@ -232,6 +252,7 @@ export async function fetchPageWithFirecrawl(
 			markdown,
 			title: data.metadata?.title ?? null,
 		},
+		providerRequestId: data.metadata?.scrapeId ?? null,
 		status: "ok",
 	};
 }
@@ -305,12 +326,17 @@ export async function captureWithFirecrawl(
 		);
 	}
 	if (outcome.status === "failed") {
-		return { message: outcome.message, status: "failed" };
+		return {
+			billedCostUsdMicros: outcome.billedCostUsdMicros,
+			message: outcome.message,
+			status: "failed",
+		};
 	}
 
 	const { data } = outcome;
 	if (data.screenshot === undefined) {
 		return {
+			billedCostUsdMicros: billedCostUsdMicrosOf(data),
 			message: "Firecrawl sent no screenshot of the page",
 			status: "failed",
 		};
@@ -334,6 +360,7 @@ export async function captureWithFirecrawl(
 		},
 		// A failed first request has no credit count, so this is the cost of the request that passed.
 		costUsdMicros: costUsdMicrosOf(data),
+		providerRequestId: data.metadata?.scrapeId ?? null,
 		status: "ok",
 	};
 }

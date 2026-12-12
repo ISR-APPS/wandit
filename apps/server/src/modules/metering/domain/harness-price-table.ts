@@ -17,8 +17,10 @@ import { usdMicrosToCentiCredits } from "./model-pricing";
  * The settle `pricingSnapshot.table` value. Bump it when a row in
  * `LLM_MODEL_PRICES` or the price math changes, so a settled event names
  * the table that priced it. @7 bills 5-minute cache writes at 1.25x input.
+ * @8: a row bills the gateway cost when the gateway reports it, and Haiku
+ * 5.5 is priced by prompt size.
  */
-export const HARNESS_PRICE_TABLE_VERSION = "llm-model-prices@7";
+export const HARNESS_PRICE_TABLE_VERSION = "llm-model-prices@8";
 
 /**
  * Cost of `modelId` relative to the default model, rounded to 2 decimals.

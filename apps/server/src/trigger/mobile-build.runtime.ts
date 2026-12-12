@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+	EAS_ANDROID_BUILD_COST_USD_MICROS,
 	type EasBuild,
 	type MobileBuildErrorCode,
 	supabaseProjectUrl,
@@ -185,13 +186,14 @@ export async function runMobileBuild(
 			: text.replaceAll(credentialPassword, "***");
 
 	/**
-	 * Settles a still-reserved hold at the fixed price. The row is already
-	 * `finished`, so a failed settle is logged and captured, never thrown.
+	 * Settles a still-reserved hold at the fixed price and records the EAS
+	 * cost of the build. The row is already `finished`, so a failed settle is
+	 * logged and captured, never thrown.
 	 */
 	const settleHold = async (finishedEasBuildId: string): Promise<void> => {
 		try {
 			await hold.settle({
-				costUsdMicros: null,
+				costUsdMicros: EAS_ANDROID_BUILD_COST_USD_MICROS,
 				finalCredits: MOBILE_BUILD_CREDITS,
 				pricing: "direct",
 				pricingSnapshot: {
@@ -252,6 +254,7 @@ export async function runMobileBuild(
 			: await deps.builds.transition(buildId, { to: "canceled" });
 		// A lost compare-and-set means the API ended the row and refunded.
 		if (rowGone || canceled !== null) {
+			// LIMIT: EAS can bill a canceled build; that cost is not recorded. Upgrade: read the build metrics of EAS.
 			await hold.refund("mobile_build_canceled");
 		}
 		deps.logger.info("mobile-build.project-deleted", logFields);
@@ -261,7 +264,8 @@ export async function runMobileBuild(
 	/**
 	 * One exit for every failure. Only a won compare-and-set refunds the
 	 * hold, captures to Sentry, and logs. A lost one means the API canceled
-	 * the row and refunded the hold first.
+	 * the row and refunded the hold first. A failure after the EAS start
+	 * records the EAS cost on the refund.
 	 */
 	const fail = async (
 		errorCode: MobileBuildErrorCode,
@@ -277,7 +281,12 @@ export async function runMobileBuild(
 			deps.logger.info("mobile-build.fail-lost", { ...logFields, errorCode });
 			return CANCELED;
 		}
-		await hold.refund("mobile_build_failed");
+		// EAS can bill a build that it started, also a failed one. The refund
+		// records the full EAS price as the upper bound (founder rule F6).
+		await hold.refund(
+			"mobile_build_failed",
+			easBuildId === null ? null : EAS_ANDROID_BUILD_COST_USD_MICROS,
+		);
 		// Sentry keeps the original stack, unless the text holds the credential.
 		deps.captureException(
 			errorMessage === getErrorMessage(error) ? error : new Error(errorMessage),
@@ -422,6 +431,7 @@ export async function runMobileBuild(
 					to: "canceled",
 				});
 				if (canceled !== null) {
+					// LIMIT: EAS can bill a canceled build; that cost is not recorded. Upgrade: read the build metrics of EAS.
 					await hold.refund("mobile_build_canceled");
 				}
 				return CANCELED;

@@ -49,9 +49,11 @@ import type { BuilderReasoningOption } from "./builder-model-options";
 // server terminal; the build itself logs in the Trigger worker terminal.
 const logger = new Logger("generate-page");
 
+/** Per-request inputs of generate_page. createChatAgent fills them from ChatAgentDeps. */
 export type GeneratePageToolDeps = {
 	// Per-request builder override from the composer's model picker (already
-	// resolved against the allow-list in builder-model-options.ts).
+	// resolved against the allow-list in builder-model-options.ts), or the
+	// first standard model for a payer that is not a paid owner.
 	// Undefined = use the env default.
 	builderModel?: string;
 	// Per-request reasoning pick from the composer (already validated against
@@ -65,6 +67,8 @@ export type GeneratePageToolDeps = {
 	// Raw http(s) links the user supplied in chat, preserved even when the
 	// Brain omits them from its free-text brief.
 	conversationUserLinks?: readonly string[];
+	/** True for a payer with no top-up of 10 USD or more. The build then never leaves the standard model. From AiChatService. */
+	isStandardModelsOnly: boolean;
 	pagesRepository: PagesRepository;
 	parentEventId?: string;
 	projectId: string;
@@ -252,8 +256,9 @@ export function createGeneratePageTool(
 						}`
 					: basePrompt;
 			// COD funnels default to their own builder (cheap landing models
-			// underperformed on conversion pages); an explicit composer pick
-			// still wins for both kinds.
+			// underperformed on conversion pages); an explicit composer pick, or
+			// the standard model of a payer that is not a paid owner, still wins
+			// for both kinds.
 			const builderModel =
 				deps.builderModel ??
 				(isCod
@@ -282,6 +287,8 @@ export function createGeneratePageTool(
 					...(env.AI_IMAGE_MODEL ? { imageModel: env.AI_IMAGE_MODEL } : {}),
 					pageKind: isCod ? "cod" : "website",
 					...(productSku ? { productSku } : {}),
+					// The Trigger task reads it and runs no fallback chain: the chain holds premium models.
+					...(deps.isStandardModelsOnly ? { standardModelsOnly: true } : {}),
 					// "auto" is the resolver's default — only a real pick is
 					// worth snapshotting.
 					...(deps.builderReasoning && deps.builderReasoning !== "auto"

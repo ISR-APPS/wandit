@@ -1,7 +1,12 @@
+/**
+ * Types of the admin projects feature: project detail, versions, and vendor infrastructure.
+ * The services, the hooks, and the components of this feature import them from @wandit/contracts through this file.
+ */
 import type {
 	AdminProjectAsset,
 	AdminProjectDetail,
 	AdminProjectDomain,
+	AdminProjectInfrastructure,
 	AdminProjectLeadScrapeExports,
 	AdminProjectLeads,
 	AdminProjectMarketingAsset,
@@ -21,6 +26,7 @@ export type {
 	AdminProjectAsset,
 	AdminProjectDetail,
 	AdminProjectDomain,
+	AdminProjectInfrastructure,
 	AdminProjectLeadScrapeExports,
 	AdminProjectLeads,
 	AdminProjectMarketingAsset,

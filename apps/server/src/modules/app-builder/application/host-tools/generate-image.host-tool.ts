@@ -36,12 +36,16 @@ import {
 } from "../../../metering/domain/gateway-metering";
 import type { HostToolContext } from "../../domain/ports/host-tools";
 
-/** The `MeteringService` slice the image tool bills through; specs fake it. */
+/**
+ * The `MeteringService` slice that `BuilderHostToolRegistry` hands the billed host tools; specs fake it.
+ * The image tool uses it. `capture_site` and `web_search` also call `refundWithProviderCost`.
+ */
 export type HostToolMetering = Pick<
 	MeteringService,
 	| "captureGeneration"
 	| "estimateMeasuredCost"
 	| "refund"
+	| "refundWithProviderCost"
 	| "reserve"
 	| "settle"
 	| "usdMicrosPerCredit"
@@ -248,6 +252,7 @@ export function createGenerateImageTool(
 				0,
 				normalizedPath.length - posix.extname(normalizedPath).length,
 			)}.${extension}`;
+			// LIMIT: each generated image also goes into git, at most 30 files per turn, and code.storage keeps it for the life of the project. The image price pays for the model only. Upgrade: reference the R2 URL and keep the file out of git.
 			await context.sandbox.writeFiles([
 				{
 					content: Buffer.from(result.imageBase64, "base64"),

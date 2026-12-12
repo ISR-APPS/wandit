@@ -28,6 +28,7 @@ import {
 	expoUsernameSchema,
 	type LlmModelPrice,
 	type ProjectChat,
+	STANDARD_MODEL_IDS,
 	TYPICAL_TURN_USAGE,
 	type UpdateProjectCostCapsRequest,
 	updateProjectCostCapsRequestSchema,
@@ -360,10 +361,11 @@ export type BuilderTier = {
 /**
  * Stops of the model slider, from the cheapest to the strongest. Zack picks
  * the models. The server price table must list each one, or the tier hides.
+ * The Standard stop is the first standard model of the contracts list.
  * A chat that ran on an old tier model keeps it: lib/model-labels.ts still names it.
  */
 export const BUILDER_TIERS: readonly BuilderTier[] = [
-	{ id: "standard", modelId: "deepseek/deepseek-v4.1-flash-1017" },
+	{ id: "standard", modelId: STANDARD_MODEL_IDS[0] },
 	{ id: "high", modelId: "zai/glm-5.3" },
 	{ id: "max", modelId: "google/gemini-4-neon" },
 	{ id: "nuclear", modelId: "anthropic/claude-opus-5.5" },
@@ -542,26 +544,35 @@ export function costCapToDraft(centiCredits: number | null): string {
 }
 
 /**
- * Turns the two spending-limit fields of Settings into the cost-caps body,
+ * Turns the three spending-limit fields of Settings into the cost-caps body,
  * in centi-credits. Each field holds credits with at most 2 decimals, and ""
- * sends null: the default for the turn cap, no limit for the monthly cap.
- * null when a field holds another value, or a value outside the contract bounds.
+ * sends null: the default for the turn cap, no limit for the monthly cap,
+ * the default budget for the app AI cap. null when a field holds another
+ * value, or a value outside the contract bounds.
  */
 export function toCostCapsBody(draft: {
 	/** Text of the per-turn field. */
 	perTurnCredits: string;
 	/** Text of the monthly field. */
 	monthlyCredits: string;
+	/** Text of the app AI budget field: the monthly limit of the AI calls of the generated app. */
+	appAiMonthlyCredits: string;
 }): UpdateProjectCostCapsRequest | null {
 	const perTurnCapCredits = creditsTextToCap(draft.perTurnCredits);
 	const monthlyCapCredits = creditsTextToCap(draft.monthlyCredits);
-	if (perTurnCapCredits === undefined || monthlyCapCredits === undefined) {
+	const appAiMonthlyCapCredits = creditsTextToCap(draft.appAiMonthlyCredits);
+	if (
+		perTurnCapCredits === undefined ||
+		monthlyCapCredits === undefined ||
+		appAiMonthlyCapCredits === undefined
+	) {
 		return null;
 	}
 	// The contract holds the API bounds, for example 250,000 cc at most per turn.
 	const parsed = updateProjectCostCapsRequestSchema.safeParse({
 		perTurnCapCredits,
 		monthlyCapCredits,
+		appAiMonthlyCapCredits,
 	});
 	return parsed.success ? parsed.data : null;
 }
@@ -575,7 +586,7 @@ function creditsTextToCap(text: string): number | null | undefined {
 	if (trimmed === "") return null;
 	if (!CREDITS_TEXT.test(trimmed)) return undefined;
 	const centiCredits = creditsToCentiCredits(Number(trimmed));
-	// A cap of 0 would stop every turn, so the contract asks for 1 cc at least.
+	// A cap of 0 would stop every turn or every app AI call, so the contract asks for 1 cc at least.
 	return centiCredits >= 1 ? centiCredits : undefined;
 }
 

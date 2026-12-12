@@ -35,6 +35,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { dispatchBillingError } from "@/features/billing";
 import { creditsKeys } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
 import { isApiClientError } from "@/lib/api-client";
 import {
 	activeTurnStateQuery,
@@ -251,10 +252,10 @@ export function useBuilderChat(
 		[projectId, chatId, deps.fetch],
 	);
 
-	// A finished turn can change eleven caches: the versions, the code, the
-	// theme, the project summary, the app backend, the credits, the next
-	// estimate, the chat cost, the conversation list, the GitHub status, and
-	// the newest security scan. All eleven refresh at once. The code key
+	// A finished turn can change twelve caches: the versions, the code, the
+	// theme, the project summary, the app backend, the credits, the trophies,
+	// the next estimate, the chat cost, the conversation list, the GitHub
+	// status, and the newest security scan. All twelve refresh at once. The code key
 	// covers the Code view tree and every open file. The theme changes on a
 	// set_theme call or a theme answer. The Cloud keys cover the tables,
 	// functions, secrets, and every other panel. The backend state polls on
@@ -279,6 +280,8 @@ export function useBuilderChat(
 			predicate: (query) => query.queryHash !== backendKey,
 		});
 		void queryClient.invalidateQueries({ queryKey: creditsKeys.all });
+		// The action can unlock a trophy. The read stores it, and the toaster shows it.
+		void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 		// The next hold is the median of the settled turns, so it moves too.
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.turnEstimate(projectId),

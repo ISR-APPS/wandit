@@ -62,6 +62,8 @@
 		"web_search": "Web search",
 		"web_fetch": "Web page read",
 		"site_capture": "Website capture",
+		"backend_hosting": "Backend hosting",
+		"app_hosting": "App hosting",
 		"topup_adjust": "Balance adjustment"
 	},
 	"activityStatus": {

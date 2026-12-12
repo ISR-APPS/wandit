@@ -63,6 +63,7 @@ import {
 	AI_SPEND_STATUSES,
 	aiUsageEventCostProvenance,
 	aiUsageEventCostUsdMicros,
+	usageEventScopeFilter,
 } from "./ai-usage-cost.sql";
 
 /**
@@ -90,7 +91,7 @@ export type AdminUserSummaryRow = {
 	createdAt: Date;
 	lastSeenAt: Date | null;
 	plan: string | null;
-	/** Personal pool has a top-up of 10 USD or more, or had a subscription. See `personalPaidOwnerFilter`. */
+	/** Personal pool had a subscription, or keeps a top-up of 10 USD or more after refunds. See `personalPaidOwnerFilter`. */
 	isPaidOwner: boolean;
 	/** Live Starter pass of the personal pool. Null when it has none. */
 	starterPass: AdminStarterPassRow | null;
@@ -642,6 +643,38 @@ export class AdminRepository {
 		return rows.length > 0;
 	}
 
+	/**
+	 * Compare-and-set form of `setProjectSuspension` for the `app-hosting` meter.
+	 * It writes only while the current reason is `expectedReasonCode` (null: not suspended).
+	 * False when the row did not match: gone, soft-deleted, or another reason.
+	 */
+	async setProjectSuspensionIf(
+		projectId: string,
+		suspension: AdminProjectSuspension | null,
+		expectedReasonCode: SuspendedReasonCode | null,
+	): Promise<boolean> {
+		const rows = await this.db
+			.update(projects)
+			.set({
+				suspendedAt: suspension?.suspendedAt ?? null,
+				suspendedReasonCode: suspension?.reasonCode ?? null,
+				suspendedNote: suspension?.note ?? null,
+			})
+			.where(
+				and(
+					eq(projects.id, projectId),
+					isNull(projects.deletedAt),
+					// Security: an automatic billing write never replaces or lifts a staff reason.
+					expectedReasonCode === null
+						? isNull(projects.suspendedReasonCode)
+						: eq(projects.suspendedReasonCode, expectedReasonCode),
+				),
+			)
+			.returning({ id: projects.id });
+
+		return rows.length > 0;
+	}
+
 	async findUserDetail(
 		userId: string,
 		client: AdminDbClient = this.db,
@@ -791,13 +824,13 @@ export class AdminRepository {
 		return row ?? null;
 	}
 
-	listRecentCreditLedger(
+	/** One page of the personal pool ledger of the user, newest first. The admin Credit ledger tab reads it. */
+	listCreditLedger(
 		userId: string,
-		limit: number,
-		client: AdminDbClient = this.db,
+		page: { limit: number; offset: number },
 	): Promise<AdminCreditLedgerRow[]> {
 		return (
-			client
+			this.db
 				.select({
 					id: creditLedger.id,
 					delta: creditLedger.delta,
@@ -836,13 +869,31 @@ export class AdminRepository {
 					),
 				)
 				.orderBy(desc(creditLedger.createdAt), desc(creditLedger.id))
-				.limit(limit)
+				.limit(page.limit)
+				// LIMIT: offset paging scans every skipped row of the (user_id, created_at) index. Upgrade: keyset paging on (created_at, id).
+				.offset(page.offset)
 		);
 	}
 
-	// Actual AI-provider spend for the PERSONAL pool (org-workspace events are
-	// the org page's money view). Completed operations only; ops without any
-	// recorded provider cost count 0. Bigint: lifetime micros can pass 2^31.
+	/** Number of rows in the personal pool ledger of the user. Same filter as listCreditLedger. */
+	async countCreditLedger(userId: string): Promise<number> {
+		const [row] = await this.db
+			.select({ total: sql<number>`count(*)::int` })
+			.from(creditLedger)
+			.where(
+				and(
+					eq(creditLedger.userId, userId),
+					isNull(creditLedger.organizationId),
+				),
+			);
+
+		return row?.total ?? 0;
+	}
+
+	// Provider cost of the PERSONAL pool of the user: the events that this pool pays,
+	// also the work of a member in a shared personal workspace. Team events are the
+	// team page's money view. Completed operations only; an event with no known cost
+	// counts 0. Bigint: lifetime micros can pass 2^31.
 	async sumAiSpendForUser(
 		userId: string,
 		client: AdminDbClient = this.db,
@@ -858,8 +909,7 @@ export class AdminRepository {
 			.from(aiUsageEvents)
 			.where(
 				and(
-					eq(aiUsageEvents.userId, userId),
-					isNull(aiUsageEvents.organizationId),
+					usageEventScopeFilter({ kind: "user", userId }),
 					inArray(aiUsageEvents.status, [...AI_SPEND_STATUSES]),
 				),
 			);
@@ -1370,19 +1420,29 @@ function personalEntitledSubscriptionExists(
 // personal pool, correlated with the outer "user" row. That function takes a
 // fixed owner id, so a list query cannot use it. Keep the two rules equal.
 // `organization_id is null`: a team subscription row holds the buyer in user_id.
+// The net sum: a refunded, disputed, or reversed top-up removes the paid state.
 function personalPaidOwnerFilter(userId: SQL) {
 	return sql`(exists (select 1
 			from "subscriptions"
 			where "subscriptions"."user_id" = ${userId}
 				and "subscriptions"."organization_id" is null
 				and "subscriptions"."status" not in ('incomplete', 'incomplete_expired'))
-		or exists (select 1
-			from "credit_ledger"
-			where "credit_ledger"."user_id" = ${userId}
-				and "credit_ledger"."organization_id" is null
-				and "credit_ledger"."bucket" = 'topup'
-				and "credit_ledger"."kind" = 'topup'
-				and "credit_ledger"."delta" >= ${PAID_OWNER_MIN_TOPUP_CENTI_CREDITS}))`;
+		or (exists (select 1
+				from "credit_ledger"
+				where "credit_ledger"."user_id" = ${userId}
+					and "credit_ledger"."organization_id" is null
+					and "credit_ledger"."bucket" = 'topup'
+					and "credit_ledger"."kind" = 'topup'
+					and "credit_ledger"."delta" >= ${PAID_OWNER_MIN_TOPUP_CENTI_CREDITS})
+			and (select coalesce(sum("credit_ledger"."delta"), 0)
+				from "credit_ledger"
+				where "credit_ledger"."user_id" = ${userId}
+					and "credit_ledger"."organization_id" is null
+					and "credit_ledger"."bucket" = 'topup'
+					and ("credit_ledger"."kind" in ('topup', 'revoke')
+						or ("credit_ledger"."kind" = 'grant'
+							and "credit_ledger"."meta"->>'billingAdjustment' = 'clawback_restore'))
+				) >= ${PAID_OWNER_MIN_TOPUP_CENTI_CREDITS}))`;
 }
 
 function freePlanUserFilter(userId: SQL) {

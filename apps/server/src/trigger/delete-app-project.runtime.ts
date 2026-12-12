@@ -239,9 +239,8 @@ export async function runDeleteAppProject(
 		if (row !== null && (await deps.backends.markDeleting(projectId))) {
 			backend = "deleting";
 			// A running project costs money during the grace window; a paused
-			// one costs nothing.
-			// LIMIT: a `creating`, `restoring`, or `error` project can run until
-			// the grace delete. Upgrade: the sweep pauses a `deleting` row that runs.
+			// one costs nothing. A `creating`, `restoring`, or `error` project can
+			// still run: the sweep pauses a `deleting` project that runs, at most one day later.
 			if (row.status === "active" && row.ref !== null) {
 				if (deps.supabase === null) {
 					deps.logger.warn("app-project.delete.backend-unconfigured", fields);

@@ -2,32 +2,25 @@
  * chat.queries.ts — the browser-side "read" layer for the chat feature.
  *
  * WHERE THIS SITS IN THE END-TO-END FLOW:
- * - use-project-chat.tsx (the big workspace chat hook) calls the two hooks
+ * - use-ai-chat.ts (the workspace chat hook) calls the two hooks
  *   below to (1) find which chat belongs to the open project and (2) load
  *   that chat's message history via a plain HTTP GET.
  * - Both hooks delegate the actual network work to chat.services.ts, which
  *   calls the NestJS API (chats.controller.ts on the server) and validates
  *   the JSON responses with the shared Zod contracts from @wandit/contracts.
  * - Live updates do NOT flow through this file. The assistant's streaming
- *   reply arrives over SSE inside use-project-chat.tsx, which then writes
- *   straight into the cache entries owned by this file (via
- *   queryClient.setQueryData / invalidateQueries with chatKeys.messages(...)).
- *   In other words: this file defines the cache "addresses"; the SSE code
- *   writes to those addresses.
+ *   reply arrives in the useChat state of use-ai-chat.ts, not in this cache.
  *
  * FRAMEWORK CONCEPT — TanStack Query (a.k.a. React Query): a data-fetching
  * library that caches server responses in the browser, keyed by an array
  * called the "query key". Every component that uses the same key shares the
  * same cached data, and any code can read/update/invalidate an entry by key.
  *
- * GOTCHA: if the shape of a key built here ever changes, the SSE cache
- * patches in use-project-chat.tsx would silently stop matching (they'd write
- * to a key nobody reads). Always build keys through the chatKeys factory —
- * never hand-write the arrays elsewhere.
+ * GOTCHA: always build keys through the chatKeys factory. A hand-written
+ * array elsewhere stops matching when the key shape here changes.
  */
 // TanStack Query queries + keys for the real chat: resolve the chat id from a
-// project, then load its message history. The SSE stream (use-project-chat.tsx)
-// patches and invalidates the messages cache under these same keys.
+// project, then load its message history.
 
 // useQuery = TanStack Query's React hook for "fetch this data and cache it
 // under this key".
@@ -63,7 +56,7 @@ export const chatKeys = {
 
 // "Which chat belongs to this project?" — the workspace URL only carries a
 // projectId, and each project currently has a single chat, so this query
-// resolves projectId → chatId. use-project-chat.tsx reads `data.chatId` from
+// resolves projectId → chatId. use-ai-chat.ts reads `data.chatId` from
 // here and feeds it into useChatMessagesQuery below — a classic two-step
 // "dependent query" chain.
 export function useChatByProjectQuery(projectId: string) {

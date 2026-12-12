@@ -1,5 +1,6 @@
 import { HttpException } from "@nestjs/common";
 import {
+	type CloudBackendResponse,
 	cloudAuthUsersResponseSchema,
 	cloudBackendResponseSchema,
 	cloudBucketsResponseSchema,
@@ -15,6 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { ProjectScope } from "../../../projects/domain/project-scope";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import type { AppBackendRow } from "../../infrastructure/persistence/app-backends.repository";
@@ -157,6 +159,8 @@ function fixture(options?: {
 	creatingTimedOut?: boolean;
 	/** The service-role key in its `system` row. Default: no row, like a backend from before the store. */
 	storedServiceRoleKey?: string;
+	/** True: the payer gate refuses, like a settled balance of 0. Default: the payer has credits. */
+	payerRefused?: boolean;
 }) {
 	const requests: RecordedRequest[] = [];
 	const audits: AuditEventInput[] = [];
@@ -279,6 +283,12 @@ function fixture(options?: {
 				systemSecrets.set(name, value);
 				return Promise.resolve(`secret-${name}`);
 			},
+		},
+		{
+			assertPayerCanSpend: (_payer, _actorUserId, required) =>
+				options?.payerRefused
+					? Promise.reject(new InsufficientCreditsError(required, 0))
+					: Promise.resolve(),
 		},
 	);
 	return {
@@ -613,6 +623,39 @@ describe("CloudService backend routes", () => {
 
 		expect(answer.status).toBe("active");
 		expect(requests).toHaveLength(0);
+		expect(markRestoringCalls).toEqual([]);
+	});
+
+	it.each<{
+		route: string;
+		backend: AppBackendRow | null;
+		call: (service: CloudService) => Promise<CloudBackendResponse>;
+	}>([
+		{
+			backend: { ...BACKEND, status: "paused" },
+			call: (service) => service.restoreBackend(SCOPE, PROJECT_ID),
+			route: "restoreBackend",
+		},
+		{
+			backend: null,
+			call: (service) => service.ensureBackend(SCOPE, PROJECT_ID, null),
+			route: "ensureBackend",
+		},
+	])("$route answers 402 and starts no project for a payer with no credits", async ({
+		backend,
+		call,
+	}) => {
+		const { service, requests, provisionCalls, markRestoringCalls } = fixture({
+			backend,
+			payerRefused: true,
+		});
+
+		expect(await rejection(call(service))).toEqual({
+			code: "INSUFFICIENT_CREDITS",
+			status: 402,
+		});
+		expect(requests).toHaveLength(0);
+		expect(provisionCalls).toEqual([]);
 		expect(markRestoringCalls).toEqual([]);
 	});
 

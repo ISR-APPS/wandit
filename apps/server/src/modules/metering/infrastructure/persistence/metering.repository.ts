@@ -129,6 +129,27 @@ export class MeteringRepository {
 		return row ?? null;
 	}
 
+	/**
+	 * The final charge in cc of each event that exists for `idempotencyKeys`.
+	 * The hosting meter reads it to skip a billed day. A key with no event is not in the result.
+	 */
+	async findChargesByKeys(
+		idempotencyKeys: readonly string[],
+	): Promise<{ idempotencyKey: string; finalCredits: number | null }[]> {
+		if (idempotencyKeys.length === 0) {
+			return [];
+		}
+
+		// LIMIT: one IN list, at most 65,535 keys. Upgrade: chunks of 10,000.
+		return this.db
+			.select({
+				finalCredits: aiUsageEvents.finalCredits,
+				idempotencyKey: aiUsageEvents.idempotencyKey,
+			})
+			.from(aiUsageEvents)
+			.where(inArray(aiUsageEvents.idempotencyKey, [...idempotencyKeys]));
+	}
+
 	async insertEvent(
 		input: InsertAiUsageEvent,
 		client: MeteringDbClient = this.db,
@@ -626,8 +647,9 @@ export class MeteringRepository {
 	}
 
 	/**
-	 * The project's agent-session spend since `monthStartUtc`, in cc. A reserved
-	 * hold counts at its reserve so a running turn cannot sneak under the cap.
+	 * The project's builder spend since `monthStartUtc`, in cc: the turns and the tool charges under them.
+	 * A reserved hold counts at its reserve so a running turn cannot sneak under the cap.
+	 * An app_ai_gateway row has no parent, so it stays out.
 	 */
 	async monthlySpendCredits(
 		projectId: string,
@@ -640,7 +662,7 @@ export class MeteringRepository {
 			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
 			from ai_usage_events
 			where project_id = ${projectId}
-				and operation = ${"agent_session"}
+				and (operation = ${"agent_session"} or parent_event_id is not null)
 				and created_at >= ${monthStartUtc}
 				and status <> ${"refunded"}
 		`);
@@ -650,6 +672,85 @@ export class MeteringRepository {
 		return total === null || total === undefined
 			? 0
 			: Math.round(Number(total));
+	}
+
+	/**
+	 * The tool charges under the hold `parentEventId` of the project, in cc. An open child
+	 * counts at its reserve, a refund counts 0. The builder-turn pulse adds it to the LLM spend.
+	 */
+	async childSpendCredits(
+		projectId: string,
+		parentEventId: string,
+		client: MeteringDbClient = this.db,
+	): Promise<number> {
+		// LIMIT: direct children only. An image or video under a connector child of the turn is not counted,
+		// but monthlySpendCredits counts it. No V2 caller reserves a connector under a turn today.
+		// Upgrade: also sum the rows whose parent is a child of parentEventId.
+		// The partial index ai_usage_events_parentEventId_idx serves the parent filter.
+		const result = await client.execute<{
+			total: number | string | null;
+		}>(sql`
+			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
+			from ai_usage_events
+			where parent_event_id = ${parentEventId}
+				and project_id = ${projectId}
+				and status <> ${"refunded"}
+		`);
+
+		// Postgres answers a bigint sum as a string.
+		return Math.round(Number(result.rows[0]?.total ?? 0));
+	}
+
+	/**
+	 * Raises the live spend of a reserved hold to `liveSpendCredits` cc and returns the row.
+	 * MeteringService.reportLiveSpend calls it. Null when the event is not reserved: a closed hold writes nothing.
+	 */
+	async reportLiveSpend(
+		eventId: string,
+		liveSpendCredits: number,
+		client: MeteringDbClient = this.db,
+	): Promise<AiUsageEventRow | null> {
+		const [updated] = await client
+			.update(aiUsageEvents)
+			// The Redis spend counter of a run can read 0 after a fault, so the stored value never goes down.
+			.set({
+				liveSpendCredits: sql`greatest(coalesce(${aiUsageEvents.liveSpendCredits}, 0), ${liveSpendCredits})`,
+			})
+			.where(
+				and(
+					eq(aiUsageEvents.id, eventId),
+					eq(aiUsageEvents.status, "reserved"),
+				),
+			)
+			.returning();
+
+		return updated ?? null;
+	}
+
+	/**
+	 * The spend of one project on one operation since `sinceUtc`, in cc. A
+	 * reserved hold counts at its reserve, a refund counts 0. The project
+	 * spend cap of MeteringService.reserveWithReplay reads it under the payer lock.
+	 */
+	async operationSpendCredits(
+		projectId: string,
+		operation: AiUsageEventRow["operation"],
+		sinceUtc: Date,
+		client: MeteringDbClient = this.db,
+	): Promise<number> {
+		const result = await client.execute<{
+			total: number | string | null;
+		}>(sql`
+			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
+			from ai_usage_events
+			where project_id = ${projectId}
+				and operation = ${operation}
+				and created_at >= ${sinceUtc}
+				and status <> ${"refunded"}
+		`);
+
+		// Postgres answers a bigint sum as a string.
+		return Math.round(Number(result.rows[0]?.total ?? 0));
 	}
 
 	/**
@@ -752,6 +853,8 @@ export class MeteringRepository {
 	 * Settled events with NO generation refs at all — invisible to
 	 * listUnreconciledSettled's EXISTS clause. reconcile() finalizes them from
 	 * the settlement evidence once they are old enough for late capture to win.
+	 * agent_session events have no refs. reconcile-agent-sessions reprices them
+	 * from llm_proxy_requests, so this sweep skips them.
 	 */
 	listSettledWithoutRefs(
 		createdBefore: Date,
@@ -764,6 +867,7 @@ export class MeteringRepository {
 			.where(
 				and(
 					eq(aiUsageEvents.status, "settled"),
+					ne(aiUsageEvents.operation, "agent_session"),
 					lt(aiUsageEvents.createdAt, createdBefore),
 					sql<boolean>`not exists (
 						select 1

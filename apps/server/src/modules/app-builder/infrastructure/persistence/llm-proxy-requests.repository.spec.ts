@@ -100,6 +100,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "12000",
 					cache_read_tokens: "180000",
 					cache_write_tokens: "20000",
+					unpriced_gateway_rows: "1",
 				},
 				{
 					model: "anthropic/claude-haiku-4-5",
@@ -108,6 +109,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "1000",
 					cache_read_tokens: "0",
 					cache_write_tokens: "0",
+					unpriced_gateway_rows: "2",
 				},
 			],
 		});
@@ -138,12 +140,13 @@ describe("LlmProxyRequestsRepository", () => {
 					cacheWriteTokens: 0,
 				},
 			],
+			unpricedGatewayRows: 3,
 		});
 
 		const compiled = compile(execute.mock.calls[0]?.[0]);
 		expect(compiled.sql).toContain('"llm_proxy_requests"."turn_id" = $1');
 		expect(compiled.sql).toContain(
-			"\"llm_proxy_requests\".\"status\" in ('ok', 'client_aborted')",
+			'("llm_proxy_requests"."status" in (\'ok\', \'client_aborted\') or ("llm_proxy_requests"."status" = \'upstream_error\' and "llm_proxy_requests"."reason" = \'stream_failed\'))',
 		);
 		expect(compiled.sql).toContain("group by");
 		expect(compiled.params).toEqual(["turn_1"]);
@@ -160,6 +163,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "10",
 					cache_read_tokens: "0",
 					cache_write_tokens: "0",
+					unpriced_gateway_rows: "1",
 				},
 			],
 		});
@@ -171,6 +175,7 @@ describe("LlmProxyRequestsRepository", () => {
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			byModel: [],
+			unpricedGatewayRows: 0,
 		});
 	});
 
@@ -185,6 +190,7 @@ describe("LlmProxyRequestsRepository", () => {
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			byModel: [],
+			unpricedGatewayRows: 0,
 		});
 	});
 

@@ -24,8 +24,8 @@ export class ModelsController {
 		},
 	) {}
 
-	// Every priced model that ops did not turn off is pickable:
-	// `resolvePickableModel` applies the same rule when a turn or a project starts.
+	// Every priced model that ops did not turn off is listed. `resolvePickableModel` applies the same rule at a turn or project start.
+	// It also refuses a model that is not standard for a payer that is not a paid owner.
 	@Get()
 	async list(): Promise<BuilderModelsResponse> {
 		const { v2DisabledModels } = await this.settings.get();

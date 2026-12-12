@@ -15,6 +15,7 @@ import { toast } from "sonner";
 
 import { projectKeys } from "@/features/projects";
 import { getApiErrorMessage, isApiClientError } from "@/lib/api-client";
+import { appAiKeys } from "./app-ai.queries";
 import { appBuilderKeys } from "./app-builder.queries";
 import {
 	createAppProject,
@@ -91,8 +92,9 @@ export function useWakeSandbox(projectId: string) {
 }
 
 /**
- * Saves both spending limits of a project. Writes the stored caps into the
+ * Saves the three spending limits of a project. Writes the stored caps into the
  * cost-caps query; a refusal shows the API message as a toast.
+ * It refreshes the AI status, which shows the app AI budget.
  */
 export function useUpdateCostCaps(projectId: string) {
 	const queryClient = useQueryClient();
@@ -102,6 +104,10 @@ export function useUpdateCostCaps(projectId: string) {
 			updateCostCaps(projectId, body),
 		onSuccess: (caps) => {
 			queryClient.setQueryData(appBuilderKeys.costCaps(projectId), caps);
+			// The AI panel shows the app AI budget from its own status query.
+			void queryClient.invalidateQueries({
+				queryKey: appAiKeys.status(projectId),
+			});
 		},
 		onError: (error) => {
 			toast.error(getApiErrorMessage(error));

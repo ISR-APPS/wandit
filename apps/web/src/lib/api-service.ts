@@ -3,9 +3,8 @@
  *
  * Feature services call ApiService.get/post/patch/etc. instead of calling axios
  * directly. In the chat flow, chat.services.ts uses this file to GET the chat
- * for a project, GET message history, and POST the user's new message. The
- * worker-generated assistant response does not return through this file; it is
- * pushed later over the SSE stream opened in use-project-chat.tsx.
+ * for a project and GET message history. The assistant response does not
+ * return through this file; use-ai-chat.ts streams it.
  *
  * Important gotcha: the NestJS API normally wraps successful JSON as
  * { data, meta }. This wrapper strips that envelope and returns only `data`, so

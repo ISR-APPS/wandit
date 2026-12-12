@@ -35,6 +35,8 @@ export type GithubCallbackErrorCode = z.infer<
 /**
  * Error codes that the sync worker writes to `project_github_links.last_error`.
  * The DB column is text; the repository parses it with this list.
+ * The web shows each code through the key `appBuilder.github.syncErrors.<code>`.
+ * "GITHUB_REPO_TOO_LARGE": the GitHub history is above the 300 MiB mirror ceiling.
  */
 export const githubSyncErrorCodes = [
 	"GITHUB_ACCESS_LOST",
@@ -42,6 +44,7 @@ export const githubSyncErrorCodes = [
 	"GITHUB_LINKER_NO_ACCESS",
 	"GITHUB_PUSH_REJECTED",
 	"GITHUB_WORKFLOW_CHANGED",
+	"GITHUB_REPO_TOO_LARGE",
 	"GITHUB_SYNC_FAILED",
 ] as const;
 

@@ -244,8 +244,11 @@ export class SupabaseManagementClient {
 		region: SupabaseRegion;
 		/** Postgres password of the new project, sent as `db_pass`. Never logged. */
 		dbPassword: string;
-		/** From `SUPABASE_PLATFORM_INSTANCE_SIZE`, for example "micro". */
-		instanceSize: SupabaseInstanceSize;
+		/**
+		 * From `instanceSizeFromEnv`, for example "small". Null sends no
+		 * `desired_instance_size`, so Supabase creates a Nano project.
+		 */
+		instanceSize: SupabaseInstanceSize | null;
 	}): Promise<{ ref: string; orgId: string }> {
 		const project = await this.request({
 			method: "POST",
@@ -257,7 +260,10 @@ export class SupabaseManagementClient {
 				organization_slug: this.deps.organizationSlug,
 				db_pass: input.dbPassword,
 				region: input.region,
-				desired_instance_size: input.instanceSize,
+				// Supabase bills scale to zero only on a Nano project, and Nano needs no size field.
+				...(input.instanceSize === null
+					? {}
+					: { desired_instance_size: input.instanceSize }),
 			},
 			schema: supabaseCreateProjectResponseSchema,
 			singleAttempt: true,

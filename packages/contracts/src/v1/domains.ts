@@ -70,13 +70,24 @@ export const DOMAIN_TLD_CATALOG = {
 	},
 } as const satisfies Record<DomainTld, DomainTldCatalogItem>;
 
-// Retail is the live registrar wholesale quote plus this margin.
-export const DOMAIN_RETAIL_MARGIN_USD_CENTS = 200;
+/** 200 cents. The smallest margin of one sale. It keeps a cheap promo quote above the Stripe fee (2.9% + 30 cents, + 1.5% for an international card). */
+export const DOMAIN_RETAIL_MIN_MARGIN_USD_CENTS = 200;
 
+/**
+ * Price of one registration year in USD cents: the registrar quote plus 20 percent.
+ * The domain search and the Stripe domain order call it. The result is never below quote + minimum margin.
+ */
 export function domainRetailUsdCentsFromWholesale(
 	wholesaleUsd: number,
 ): number {
-	return Math.round(wholesaleUsd * 100) + DOMAIN_RETAIL_MARGIN_USD_CENTS;
+	const wholesaleCents = Math.round(wholesaleUsd * 100);
+	// 12 / 10 is the registrar cost plus 20 percent. Integer math keeps the result exact.
+	const markedUpCents = Math.ceil((wholesaleCents * 12) / 10);
+
+	return Math.max(
+		markedUpCents,
+		wholesaleCents + DOMAIN_RETAIL_MIN_MARGIN_USD_CENTS,
+	);
 }
 
 // Name.com requires a real E.164 number: "+" plus 8–15 digits.
@@ -326,7 +337,8 @@ export const domainPriceSnapshotSchema = z.object({
 	chargedAmountCents: z.int().positive(),
 	chargedCurrency: z.string().length(3),
 	// The registrar's wholesale quote at checkout time; null when the order
-	// predates quote capture. The worker re-quotes before registering anyway.
+	// predates quote capture. The registration step refuses a live quote above
+	// this value, and refuses a null value.
 	quotedWholesaleUsd: z.number().positive().nullable(),
 });
 

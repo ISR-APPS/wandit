@@ -3,11 +3,12 @@
  * While the wallet says `starterPassRequired`, it sells only the Starter pass: a fixed price, card and CIB / Edahabia only.
  * BillingModalProvider mounts it once for the whole app. It names the wallet that gets the credits.
  * Reads the wallet, the public settings, and the DZD rate. The card tab calls useCreateBillingTopupCheckout.
- * The credits on screen come from topupQuoteForUsd only. The server grants the same quote.
+ * The credits on screen come from topupQuoteForUsd, or STARTER_PASS_CREDITS for the pass. The server grants the same count.
  */
 import {
 	type CreateBillingTopupBody,
 	type ProductEventSurface,
+	STARTER_PASS_CREDITS,
 	STARTER_PASS_USD,
 	smallestTopupCovering,
 	topupQuoteForUsd,
@@ -433,8 +434,11 @@ function TopupDialogBody({
 										? t("billing.page.topup")
 										: t("billing.topup.payAction", {
 												amount: formatUsd(payAmountUsd, locale),
+												// The pass has its own credit count, not the top-up rate per USD.
 												credits: creditsText(
-													topupQuoteForUsd(payAmountUsd).credits,
+													starterMode
+														? STARTER_PASS_CREDITS
+														: topupQuoteForUsd(payAmountUsd).credits,
 												),
 											})}
 							</KeycapButton>

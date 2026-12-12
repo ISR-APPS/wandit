@@ -732,7 +732,7 @@ export const billingFinancialReconciliationOutbox = pgTable(
 /**
  * Payment history of the wallet: one row for each top-up, for every provider (Stripe, SlickPay, offline).
  * The grant of the credits writes it in the same transaction. Idempotent on `providerReference`.
- * Revenue analytics read only the `stripe` rows, so DZD money never joins the USD cash total.
+ * getRevenueBySource reads only the `stripe` rows. The margin card reads amount_usd_cents of all providers.
  */
 export const billingTopupReceipts = pgTable(
 	"billing_topup_receipts",

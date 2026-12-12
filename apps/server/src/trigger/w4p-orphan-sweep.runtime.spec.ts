@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { FakeWorkersForPlatformsClient } from "../modules/app-builder/infrastructure/cloudflare/fake-workers-for-platforms.client";
 import {
+	runDeletedRepositorySweep,
 	runW4pOrphanSweep,
 	W4P_ORPHAN_SWEEP_MAX_DELETES,
 } from "./w4p-orphan-sweep.runtime";
@@ -282,5 +283,109 @@ describe("runW4pOrphanSweep", () => {
 			}),
 		).rejects.toThrow("db down");
 		expect(workers.scripts.has(`app-${GONE}`)).toBe(true);
+	});
+});
+
+describe("runDeletedRepositorySweep", () => {
+	const NOW = new Date("2026-11-22T04:00:00.000Z");
+
+	// A store that records each delete call and throws for the ids in `failing`.
+	function fakeGitStore(failing: string[]) {
+		const attempted: string[] = [];
+		return {
+			attempted,
+			gitStore: {
+				deleteRepository: async (projectId: string) => {
+					attempted.push(projectId);
+					if (failing.includes(projectId)) {
+						throw new Error("code.storage down");
+					}
+				},
+			},
+		};
+	}
+
+	it("logs a failed delete and still deletes the other repositories", async () => {
+		const { attempted, gitStore } = fakeGitStore([uuidAt(2)]);
+		const { lines, logger } = makeLogger();
+
+		const result = await runDeletedRepositorySweep({
+			environmentType: "PRODUCTION",
+			gitStore,
+			logger,
+			now: () => NOW,
+			projects: {
+				listDeletedAppIds: async () => [uuidAt(1), uuidAt(2), uuidAt(3)],
+			},
+		});
+
+		expect(result).toEqual({
+			deleted: 2,
+			failed: 1,
+			scanned: 3,
+			skipped: null,
+		});
+		expect(attempted).toEqual([uuidAt(1), uuidAt(2), uuidAt(3)]);
+		expect(lines).toContainEqual({
+			fields: { error: "code.storage down", projectId: uuidAt(2) },
+			level: "warn",
+			message: "repository.deleted-sweep.delete-failed",
+		});
+	});
+
+	// Date math: 1 h lets the project delete run end first; 7 days ends the retries.
+	it("reads the projects deleted between 7 days and 1 hour ago, at most 50", async () => {
+		const windows: {
+			deletedAfter: Date;
+			deletedBefore: Date;
+			limit: number;
+		}[] = [];
+		const { gitStore } = fakeGitStore([]);
+		const { logger } = makeLogger();
+
+		await runDeletedRepositorySweep({
+			environmentType: "STAGING",
+			gitStore,
+			logger,
+			now: () => NOW,
+			projects: {
+				listDeletedAppIds: async (window) => {
+					windows.push(window);
+					return [];
+				},
+			},
+		});
+
+		expect(windows).toEqual([
+			{
+				deletedAfter: new Date("2026-11-15T04:00:00.000Z"),
+				deletedBefore: new Date("2026-11-22T03:00:00.000Z"),
+				limit: 50,
+			},
+		]);
+	});
+
+	// Security: a dev run reads a local database, so its ids can name repositories of another environment.
+	it("does nothing in a dev environment", async () => {
+		const { attempted, gitStore } = fakeGitStore([]);
+		const { logger } = makeLogger();
+		let listed = false;
+
+		const result = await runDeletedRepositorySweep({
+			environmentType: "DEVELOPMENT",
+			gitStore,
+			logger,
+			now: () => NOW,
+			projects: {
+				listDeletedAppIds: async () => {
+					listed = true;
+					return [uuidAt(1)];
+				},
+			},
+		});
+
+		expect(result.skipped).toBe("environment");
+		expect(listed).toBe(false);
+		expect(attempted).toEqual([]);
 	});
 });

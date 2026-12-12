@@ -14,6 +14,7 @@ import {
 	projectScopeFrom,
 } from "../../../projects/domain/project-scope";
 import {
+	CustomDomainPaidOwnerRequiredError,
 	CustomHostnameMissingError,
 	DomainNotAvailableError,
 	DomainsUnavailableError,
@@ -91,6 +92,12 @@ class FakeDomainsRepository {
 			(row) =>
 				row.projectId === inputProjectId &&
 				row.userId === inputScope.actorUserId,
+		);
+	}
+
+	async findByProjectId(inputProjectId: string) {
+		return [...this.rows.values()].filter(
+			(row) => row.projectId === inputProjectId,
 		);
 	}
 
@@ -638,7 +645,11 @@ function expectNoRegistrarMutation(provider: FakeProvider) {
 	expect(provider.lockCalls).toHaveLength(0);
 }
 
-function setup(projectDomainHook: ProjectDomainHook | null = null) {
+/** `isPaidOwner`: what the fake PaidOwnerRepository answers for every pool. */
+function setup(
+	projectDomainHook: ProjectDomainHook | null = null,
+	isPaidOwner = true,
+) {
 	vi.stubEnv("TRIGGER_SECRET_KEY", "tr_dev_test");
 	const repository = new FakeDomainsRepository();
 	const provider = new FakeProvider();
@@ -661,6 +672,7 @@ function setup(projectDomainHook: ProjectDomainHook | null = null) {
 		routing as unknown as DomainRoutingService,
 		logger,
 		dispatcher,
+		{ isPaidOwner: async () => isPaidOwner },
 		projectDomainHook,
 	);
 
@@ -1030,10 +1042,27 @@ describe("DomainsService", () => {
 		expect(zones.createZone).not.toHaveBeenCalled();
 	});
 
-	it("re-links an own detached bought domain on connect, keeps its row, and serves it", async () => {
+	it("refuses an external attach of a free owner before the registration check, the row, and the hostname", async () => {
+		const { cloudflare, dispatcher, registration, repository, service } = setup(
+			null,
+			false,
+		);
+
+		await expect(
+			service.attachExternal(scope, projectId, { name: "brand.com" }),
+		).rejects.toBeInstanceOf(CustomDomainPaidOwnerRequiredError);
+
+		expect(registration.check).not.toHaveBeenCalled();
+		expect(repository.rows.size).toBe(0);
+		expect(cloudflare.findOrCreateCustomHostname).not.toHaveBeenCalled();
+		expect(dispatcher.triggerConfiguration).not.toHaveBeenCalled();
+	});
+
+	it("re-links an own detached bought domain of a free owner on connect, keeps its row, and serves it", async () => {
 		const hook = {
 			onProjectDomainsChanged: vi.fn(async (_projectId: string) => undefined),
 		};
+		// A free owner: the paid-owner gate comes after the re-link, so the buyer keeps the domain.
 		const {
 			cloudflare,
 			dispatcher,
@@ -1041,7 +1070,7 @@ describe("DomainsService", () => {
 			repository,
 			routing,
 			service,
-		} = setup(hook);
+		} = setup(hook, false);
 		repository.serving = { engine: "v2_app", suspendedReasonCode: null };
 		const bought = repository.seed({
 			autoRenew: true,
@@ -1946,6 +1975,59 @@ describe("DomainsService", () => {
 		expect(logger.log).toHaveBeenCalledWith(
 			`Leaving Cloudflare zone zone_1 for detached domain ${row.id} in place`,
 		);
+	});
+
+	it("releases a deleted project: frees the live row, deletes the unverified attach, and keeps the hostnames of a running purchase", async () => {
+		const { cloudflare, repository, routing, service, zones } = setup();
+		const active = repository.seed({
+			cfCustomHostnameId: "cf_www_active",
+			dns: {
+				apexCustomHostnameId: "cf_apex_active",
+				records: [],
+				zoneId: "zone_active",
+			},
+			isPrimary: true,
+			name: "live-shop.com",
+			projectId,
+			provider: null,
+			source: "external",
+			status: "active",
+		});
+		const configuring = repository.seed({
+			cfCustomHostnameId: "cf_www_configuring",
+			name: "new-shop.com",
+			projectId,
+			provider: null,
+			source: "external",
+			status: "configuring",
+		});
+		// The domain-purchase task still needs this hostname to finish the paid order.
+		const purchasing = repository.seed({
+			cfCustomHostnameId: "cf_www_purchasing",
+			name: "bought-shop.com",
+			projectId,
+			providerDomainId: "bought-shop.com",
+			source: "purchased",
+			status: "configuring",
+		});
+
+		await service.releaseProjectDomains(projectId);
+
+		expect(routing.deleted).toEqual(["live-shop.com"]);
+		expect(cloudflare.deleteCustomHostname.mock.calls).toEqual([
+			["cf_www_active"],
+			["cf_apex_active"],
+			["cf_www_configuring"],
+		]);
+		expect(zones.deleteZone).not.toHaveBeenCalled();
+		// A deleted row makes the configuration run stop, so it cannot create the hostname again.
+		expect(repository.rows.has(configuring.id)).toBe(false);
+		for (const row of [active, purchasing]) {
+			expect(repository.rows.get(row.id)).toMatchObject({
+				isPrimary: false,
+				projectId: null,
+			});
+		}
 	});
 
 	it("transfer unlock returns the auth code without logging or storing it", async () => {

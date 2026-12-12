@@ -1,14 +1,22 @@
+/**
+ * Fetch calls of the admin conversations feature: chats, AI calls, failures, the usage log, turn requests, and the cost check.
+ * The hooks in conversations.queries.ts call them. Each call parses the answer with its schema from @wandit/contracts.
+ */
 import {
 	adminAiFailuresResponseSchema,
 	adminChatCallsResponseSchema,
 	adminChatDetailSchema,
 	adminChatMessagesResponseSchema,
+	adminCostCheckQuerySchema,
+	adminCostCheckResponseSchema,
 	adminGenerationAttemptDetailSchema,
 	adminGenerationSurfaceSchema,
 	adminListChatFailuresQuerySchema,
 	adminListProjectChatsResponseSchema,
 	adminListUserChatsResponseSchema,
 	adminRoutes,
+	adminTurnRequestsResponseSchema,
+	adminUsageQuerySchema,
 	paginationQuerySchema,
 } from "@wandit/contracts";
 
@@ -19,16 +27,35 @@ import type {
 	ChatCallsResponse,
 	ChatDetail,
 	ChatMessagesResponse,
+	CostCheckParams,
+	CostCheckResponse,
 	GenerationAttemptDetail,
 	GetGenerationAttemptParams,
 	ListAiFailuresParams,
 	ListChatCallsParams,
 	ListChatMessagesParams,
 	ListProjectChatsParams,
+	ListTurnRequestsParams,
+	ListUsageParams,
 	ListUserChatsParams,
 	ProjectChatsResponse,
+	TurnRequestsResponse,
+	UsageScope,
 	UserChatsResponse,
 } from "./conversations.dto";
+
+// Each scope has its own route, because the server checks a different read permission for each.
+const USAGE_ROUTES: Record<UsageScope["kind"], (id: string) => string> = {
+	user: adminRoutes.userUsage,
+	organization: adminRoutes.organizationUsage,
+	project: adminRoutes.projectUsage,
+};
+
+const COST_CHECK_ROUTES: Record<UsageScope["kind"], (id: string) => string> = {
+	user: adminRoutes.userCostCheck,
+	organization: adminRoutes.organizationCostCheck,
+	project: adminRoutes.projectCostCheck,
+};
 
 function pageQuery(input: { page?: number; pageSize?: number }) {
 	return paginationQuerySchema.parse(input);
@@ -84,6 +111,48 @@ export async function listChatCalls({
 	const payload = await apiGet<unknown>(adminRoutes.chatCalls(chatId), query);
 
 	return adminChatCallsResponseSchema.parse(payload);
+}
+
+/** One page of the usage events of a pool or a project, newest first. Each row is an AiCall, as on the chat page. */
+export async function listUsage({
+	scope,
+	...params
+}: ListUsageParams): Promise<ChatCallsResponse> {
+	const query = adminUsageQuerySchema.parse(params);
+	const payload = await apiGet<unknown>(
+		USAGE_ROUTES[scope.kind](scope.id),
+		query,
+	);
+
+	return adminChatCallsResponseSchema.parse(payload);
+}
+
+/** One page of the LLM proxy requests of one V2 builder turn, with the cost sums of the whole turn. */
+export async function listTurnRequests({
+	turnId,
+	...params
+}: ListTurnRequestsParams): Promise<TurnRequestsResponse> {
+	const query = pageQuery(params);
+	const payload = await apiGet<unknown>(
+		adminRoutes.turnRequests(turnId),
+		query,
+	);
+
+	return adminTurnRequestsResponseSchema.parse(payload);
+}
+
+/** The cost check of a pool or a project: one row per UTC day and operation, with flags. */
+export async function getCostCheck({
+	scope,
+	days,
+}: CostCheckParams): Promise<CostCheckResponse> {
+	const query = adminCostCheckQuerySchema.parse({ days });
+	const payload = await apiGet<unknown>(
+		COST_CHECK_ROUTES[scope.kind](scope.id),
+		query,
+	);
+
+	return adminCostCheckResponseSchema.parse(payload);
 }
 
 export async function listAiFailures(

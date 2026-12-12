@@ -43,6 +43,7 @@ import {
 	type BuilderTurnAction,
 	type ChatCostResponse,
 	DAILY_CAP_TURN_ERROR_CODE,
+	MEMBER_LIMIT_TURN_ERROR_CODE,
 	type PreviewTarget,
 	type ProjectChat,
 	type TurnQuestionAnswer,
@@ -667,8 +668,9 @@ function isSettledReply(message: BuilderMessage): boolean {
  * The last reply must hold an error, and the message before it must be the
  * user message of that turn. An approval answer has no user bubble, so its
  * failed reply gets no Retry. A stopped turn has no error: no Retry either.
- * The daily AI limit gets no Retry: a resend fails until 00:00 UTC. A stop
- * on no credits gets Retry only after a top-up: until then `canSend` hides
+ * The daily AI limit gets no Retry: a resend fails until 00:00 UTC. The
+ * monthly member limit gets no Retry: a resend fails until an admin raises
+ * the limit. A stop on no credits gets Retry only after a top-up: until then `canSend` hides
  * it, and the out-of-credits banner owns the upgrade action. A failed
  * security scan sends `mode: "security_scan"` again.
  */
@@ -681,7 +683,11 @@ function retryInputOf(
 	// Every other failure can be sent again, also a stop on a project credit
 	// cap: the agent then continues from the committed files.
 	const error = reply.parts.find((part) => part.type === "data-error");
-	if (error === undefined || error.data.code === DAILY_CAP_TURN_ERROR_CODE) {
+	if (
+		error === undefined ||
+		error.data.code === DAILY_CAP_TURN_ERROR_CODE ||
+		error.data.code === MEMBER_LIMIT_TURN_ERROR_CODE
+	) {
 		return null;
 	}
 	return {

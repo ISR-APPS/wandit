@@ -316,7 +316,7 @@ export type PresentPlanHostToolOutput = z.infer<
 export const webSearchHostToolInputSchema = z.object({
 	// 400 chars holds one focused question, for example an error text.
 	query: z.string().min(1).max(400),
-	// Each result adds one page of text to the Exa cost. 10 is the most that the fixed price covers.
+	// Each result adds one page of text to the Exa cost. 10 is the most that the hold of each depth (WEB_SEARCH_CREDITS, DEEP_WEB_SEARCH_CREDITS) covers.
 	numResults: z.int().min(1).max(10).default(5),
 	// Search only these sites, for example "react.dev" for the React docs.
 	// 253 chars is the DNS limit of a host name.
@@ -780,6 +780,19 @@ export const exaSearchResponseSchema = z.object({
 export type ExaSearchResponse = z.infer<typeof exaSearchResponseSchema>;
 
 /**
+ * The cost field of a 2xx Exa answer that `exaSearchResponseSchema` refuses.
+ * Exa bills that answer too, so the Exa client reads its cost with this schema.
+ * A wrong form of the field means "no cost", so the parse never fails on an object.
+ */
+export const exaSearchCostSchema = z.object({
+	// The estimated cost of this request, in US dollars.
+	costDollars: z
+		.object({ total: z.number().nonnegative() })
+		.optional()
+		.catch(undefined),
+});
+
+/**
  * The fields of an answer of Firecrawl `POST /v2/scrape` that the `web_fetch`
  * and `capture_site` tools read (https://docs.firecrawl.dev/api-reference/endpoint/scrape,
  * read 2026-11-19). Firecrawl can send more fields; zod drops them.
@@ -820,6 +833,9 @@ export const firecrawlScrapeResponseSchema = z.object({
 					statusCode: z.int().optional(),
 					// Firecrawl credits of this call. The ledger cost comes from it.
 					creditsUsed: z.number().optional(),
+					// Firecrawl id of this scrape. The usage event keeps it, so the admin can find the call.
+					// A wrong form means "no id", not a failed read.
+					scrapeId: z.string().optional().catch(undefined),
 				})
 				.optional(),
 		})

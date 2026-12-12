@@ -86,6 +86,7 @@ const HOLD: AiUsageEvent = {
 	id: "hold-1",
 	idempotencyKey: "theme_design:design-1",
 	inputTokens: null,
+	liveSpendCredits: null,
 	messageId: null,
 	model: null,
 	nextReconcileAttemptAt: null,
@@ -141,6 +142,7 @@ function setup(project: ScopedAppProject | null = PROJECT) {
 	const service = new AppThemeDesignService(
 		{ findScopedProject: async () => project },
 		metering,
+		{ isPaidOwner: async () => true },
 	);
 	return { metering, service };
 }

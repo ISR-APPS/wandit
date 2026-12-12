@@ -112,6 +112,11 @@ export const builderTurns = pgTable(
 		cacheWriteTokens: integer("cache_write_tokens"),
 		// UNIT: centi-credits. Settled cost of the turn. Null until settlement.
 		credits: integer("credits"),
+		// UNIT: micros of USD. Trigger.dev cost of the run at its cleanup tail,
+		// from usage.getCurrent().totalCostInCents. The platform pays it; no
+		// credit debit reads it. Null for a host-runner turn and for a turn that
+		// ended before this column existed.
+		computeUsdMicros: integer("compute_usd_micros"),
 		// Turn request snapshot: prompt, composer, attachments. Frozen at queue
 		// time so later edits never change what the turn meant.
 		spec: jsonb("spec").notNull(),

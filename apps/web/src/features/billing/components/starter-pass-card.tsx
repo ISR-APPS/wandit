@@ -1,15 +1,22 @@
 /**
  * The Starter pass offer: one payment of STARTER_PASS_USD (card or CIB / Edahabia) unlocks the credits of a pool.
- * StarterPassSummary is the price and the why. The top-up dialog renders it in its Starter pass mode.
+ * StarterPassSummary is the price, the why, and the Standard-model rule. The top-up dialog renders it in its Starter pass mode.
  * StarterPassCard is the /billing card. Its keycap calls `onGetPass`, which opens the dialog.
  * The card gets the action as a prop: billing-modal-provider.tsx imports this file through the dialog.
  */
 import { CoinsIcon } from "@phosphor-icons/react/Coins";
-import { STARTER_PASS_USD, topupQuoteForUsd } from "@wandit/contracts";
+import {
+	STARTER_PASS_CREDITS,
+	STARTER_PASS_USD,
+	TOPUP_MIN_AMOUNT_USD,
+} from "@wandit/contracts";
 import { cn } from "@wandit/ui/lib/utils";
 
 import { useDzdPerUsdRate } from "@/features/billing/api/billing.queries";
-import { formatUsdAndDzd } from "@/features/billing/lib/price-format";
+import {
+	formatUsd,
+	formatUsdAndDzd,
+} from "@/features/billing/lib/price-format";
 import { usePurchasesEnabled } from "@/features/billing/lib/purchases";
 import { KeycapButton } from "@/features/landing";
 import { formatNumber, useDictionary, useTranslation } from "@/lib/i18n";
@@ -19,12 +26,11 @@ type StarterPassSummaryProps = {
 	promoCredits: number;
 };
 
-/** The price in USD and DZD, why Wandit asks for it, and the credits it gives. */
+/** The price in USD and DZD, why Wandit asks for it, the credits it gives, and the top-up that opens all models. */
 export function StarterPassSummary({ promoCredits }: StarterPassSummaryProps) {
 	const { locale, t } = useTranslation();
 	const copy = useDictionary().billing.starterPass;
 	const dzdPerUsdRate = useDzdPerUsdRate();
-	const credits = topupQuoteForUsd(STARTER_PASS_USD).credits;
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -35,11 +41,17 @@ export function StarterPassSummary({ promoCredits }: StarterPassSummaryProps) {
 			<p className="font-grotesk font-semibold text-sm">
 				{t("billing.starterPass.youGet", {
 					credits: t("credits.creditUnit", {
-						count: credits,
-						countDisplay: formatNumber(credits, locale),
+						count: STARTER_PASS_CREDITS,
+						countDisplay: formatNumber(STARTER_PASS_CREDITS, locale),
 					}),
 				})}
 				{promoCredits > 0 ? ` ${copy.welcomeUnlock}` : null}
+			</p>
+			{/* Product rule (founder, 2026-11-22): the pass runs only the Standard model until a top-up of TOPUP_MIN_AMOUNT_USD. */}
+			<p className="text-muted-foreground text-sm">
+				{t("billing.starterPass.standardModels", {
+					amount: formatUsd(TOPUP_MIN_AMOUNT_USD, locale),
+				})}
 			</p>
 			<p className="text-muted-foreground text-xs">{copy.methods}</p>
 		</div>

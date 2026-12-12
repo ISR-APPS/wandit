@@ -11,9 +11,12 @@ stops and upgrade prompts. Do not lift them again without a gate on who
 can sign in.
 
 - `BACKEND_DEFAULTS.backendsPerPaidOwner` (pricing v8 section 6): a free
-  owner 0, a paid personal owner 1, a paid team 1000.
+  owner 0, a paid personal owner 1, a paid team 10. A pool stays a paid
+  owner while its top-up is not refunded: its net top-up credits must stay
+  at 100 credits or more (`paidOwnerCondition`).
 - `DEVICE_MINUTES_PER_PAID_OWNER`: a free owner 0, a paid personal owner
-  60, a paid team 180 each month.
+  60, a paid team 180 each month. These are caps. Each minute costs 0.72
+  credit.
 - `LLM_PROXY_DAILY_USER_CAP_USD`: 50.
 - `PROJECT_CREATE_LIMIT` 10 and `PROJECT_CREATE_IP_LIMIT` 30 per day.
 - `TURN_CREATE_IP_LIMIT`: 90 per 10 min.
@@ -29,16 +32,11 @@ Custom domains work only in production. Staging and production use the same wand
 
 These limits are still lifted. Restore them before V2 goes to production.
 
-- Backends: one top-up (or one old subscription) makes a paid owner for
-  all time. A hosted backend is a recurring cost that a one-time top-up
-  does not fund. Price it before V2 opens (WANDIT-153).
-- Device minutes: a paid personal owner gets 60 and a paid team 180 each
-  month, about $3.60 and $10.80 of Appetize cost, with no recurring payment.
-- Team limit: a paid team can hold 1000 backends after one top-up. Set a
-  real team limit before V2 opens.
 - Set `V2_DEFAULT_MODEL=deepseek/deepseek-v4.1-flash-1017` (Standard) on the
-  API, the Trigger worker, and harness-host. A send with no model runs this
-  default. Today it is Opus 5.5, about 13 times the cost of Standard.
+  API, the Trigger worker, and harness-host. A send with no model and no
+  chat lock runs this default for a paid owner. For a pool that is not a
+  paid owner, it runs `STANDARD_MODEL_IDS[0]`. Today the default is Opus
+  5.5, about 13 times the cost of Standard.
 
 ## Turn off one model (provider incident)
 
@@ -87,8 +85,8 @@ sends SIGKILL.
 
 Keep two terminals open: `railway connect Redis` (environment staging)
 and `psql` on the staging `DATABASE_URL`. Ask the user to click Stop
-first. Stop runs the full cleanup: it ends the row, refunds the hold,
-releases the lock, and starts the next queued turn.
+first. Stop runs the full cleanup: it ends the row, settles the hold at
+the tokens used (D39), releases the lock, and starts the next queued turn.
 
 1. Find the turn of a user:
    ```sql
@@ -465,13 +463,74 @@ keeps its wider scopes (Workers Scripts and Workers Routes). Do not put the
 narrow token of step 3 into GitHub, and do not put the CI token into
 Railway or Trigger.dev.
 
+## Hosting meter (Cloudflare usage of live apps)
+
+The hourly Trigger task `app-hosting` (minute 17, UTC) debits one
+`app_hosting` event for each live V2 app and UTC day. The price is the
+Cloudflare cost plus 20 percent. It reads the requests and the CPU time of
+each `app-<projectId>` Worker from the Cloudflare GraphQL Analytics API. A
+live app also pays three fixed lines each day: the Worker script, the
+stored builds, and the custom hostnames. The monthly rates are 0.02 USD
+per script, 0.015 USD per GB of R2 storage, and 0.10 USD per hostname. A
+hostname counts in the status `configuring` or `active`. The task bills
+each monthly rate x 12 / 365 per day (`domain/app-hosting.ts`). An app
+that is not live now (unpublished or deleted) also gets an event. It
+pays only its requests and CPU time. The task bills no UTC day before
+2026-12-01. Do these steps before that day.
+
+1. Create the token: Dashboard > My Profile > API Tokens > Create Token >
+   Custom token. Give it one permission, "Account: Account Analytics:
+   Read", on the account of the W4P namespaces only. Do not reuse another
+   token.
+2. Set `CLOUDFLARE_ANALYTICS_TOKEN` in the Trigger.dev environment, for
+   staging and for production. The task also needs `CLOUDFLARE_ACCOUNT_ID`
+   and `CLOUDFLARE_W4P_NAMESPACE` (see "Workers for Platforms"). Set the
+   token on the API service in Railway too: `GET /api/v2/health` then
+   reports it as `true`.
+3. Check on staging that Cloudflare accepts `dispatchNamespaceName` and
+   `cpuTimeUs` (UNVERIFIED in the client). Put the token in the shell
+   variable `CF_TOKEN` and the account id in `CF_ACCOUNT`, then run:
+   ```sh
+   curl -sS https://api.cloudflare.com/client/v4/graphql \
+     -H "Authorization: Bearer $CF_TOKEN" \
+     -H "Content-Type: application/json" \
+     --data "{\"query\":\"query AppHostingUsage(\$accountTag: string!, \$namespace: string!, \$start: Time!, \$end: Time!) { viewer { accounts(filter: { accountTag: \$accountTag }) { workersInvocationsAdaptive(limit: 10000, filter: { dispatchNamespaceName: \$namespace, datetime_geq: \$start, datetime_lt: \$end }) { dimensions { scriptName } sum { requests cpuTimeUs } } } } }\",\"variables\":{\"accountTag\":\"$CF_ACCOUNT\",\"namespace\":\"staging\",\"start\":\"2026-11-21T00:00:00Z\",\"end\":\"2026-11-22T00:00:00Z\"}}"
+   ```
+   A good answer has no `errors` and lists rows with a `scriptName` of the
+   form `app-<projectId>`. An error that names one of the two fields means
+   that the query is wrong. Tell engineering before the first billed day.
+
+The task runs only in the Trigger.dev PRODUCTION and STAGING environments,
+on the namespace of that environment. Log lines in Sentry:
+
+- `hosting.unconfigured`: the token, the account id, or the namespace is
+  not set. The run bills nothing.
+- `hosting.day-failed`: the usage read of one day failed. That day gets no
+  debit, and the next hour reads it again.
+- `hosting.namespace-mismatch`: `CLOUDFLARE_W4P_NAMESPACE` is not the
+  namespace of the environment. The run bills nothing.
+- `hosting.day-ceiling`: one project-day cost more than 1,000 credits. The
+  debit stops at 1,000 credits. Check the app.
+- `hosting.orphan-usage` (warning): Cloudflare reports usage of a project
+  that has no payer now (a purged project). The platform pays this usage.
+- `hosting.bill-failed`, `hosting.payment-failed`, `hosting.lift-failed`:
+  one project failed. The next hour tries it again.
+
+A payer with a settled balance of 0 or less gets 7 days of grace. Then the
+task suspends the app with the reason `billing`. A newest billed day of 1
+credit or more suspends it at once. After a top-up, the next run lifts the
+suspension.
+
 ## Backend lifecycle (WANDIT-184)
 
 The operator steps to pause or wake one backend by hand, and to test the
 daily `backend-pause-sweep` on staging, are in
 `docs/v2/backend-lifecycle.md` ("Operator steps"). The sweep needs
 `SUPABASE_PLATFORM_TOKEN` and `SUPABASE_PLATFORM_ORG_ID` in the Trigger.dev
-environment and runs only in PRODUCTION and STAGING. `BACKEND_IDLE_DAYS`
+environment. It runs every step in PRODUCTION and STAGING, and there it
+bills the hosting (`backend_hosting`). In DEVELOPMENT it runs only the
+steps that a restore can undo. There it pauses idle backends, but it never
+deletes, never bills, and never stops a published app. `BACKEND_IDLE_DAYS`
 and `BACKEND_IDLE_DAYS_PUBLISHED` override the idle windows; leave them
 unset in production until WANDIT-153 settles the numbers.
 `LLM_DAILY_CAP_OFF=true` on the API removes the $50 daily LLM spend cap per
@@ -960,7 +1019,11 @@ weekly cost check below grows.
 
 A failed build refunds its hold, but GitHub bills the runner minutes. A
 macOS minute costs $0.062. One payer has at most 2 live builds, so one payer
-can cost about $7.44 per hour (`desktop-apps.md` section 11).
+can cost about $7.44 per hour (`desktop-apps.md` section 11). A
+`self_test_failed` build is not refunded: it settles at the build price
+(D32), so this check leaves it out. The refunded event keeps the GitHub
+cost in `ai_usage_events.reconciled_cost_usd_micros` when the task read
+the job minutes.
 
 1. Each Monday, run this query on the production database. The payer comes
    from `projects`: `desktop_builds.user_id` holds the user who asked.
@@ -970,12 +1033,13 @@ can cost about $7.44 per hour (`desktop-apps.md` section 11).
    JOIN projects p ON p.id = b.project_id
    WHERE b.platform = 'macos'
      AND b.status = 'failed'
+     AND b.error_code <> 'self_test_failed'
      AND b.completed_at > now() - interval '7 days'
    GROUP BY 1, 2
    ORDER BY 3 DESC;
    ```
 2. Look for a payer with many failures of one code, for example
-   `self_test_failed` again and again.
+   `ci_failed` again and again.
 3. Count the `ci_failed` rows whose run failed in "Check the signatures and
    mount the disk image" with `hdiutil` "Resource busy". Record the rate.
 4. When the cost grows, set the flag to `false` (kill switch above), and tell

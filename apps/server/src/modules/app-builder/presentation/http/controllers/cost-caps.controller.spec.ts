@@ -13,7 +13,11 @@ import { WorkspacePermissionDeniedError } from "../../../../workspaces/domain/er
 import { V2BuilderEnabledGuard } from "../guards/v2-builder-enabled.guard";
 import { CostCapsController } from "./cost-caps.controller";
 
-const CAPS = { monthlyCapCredits: 10_000, perTurnCapCredits: 5000 };
+const CAPS = {
+	monthlyCapCredits: 10_000,
+	perTurnCapCredits: 5000,
+	appAiMonthlyCapCredits: null,
+};
 
 function setup() {
 	const appProjects = {
@@ -56,7 +60,11 @@ describe("CostCapsController", () => {
 	] as const)("%s answers 403 to an admin of a personal project", async (route) => {
 		const { appProjects, controller } = setup();
 		const access = accessOf("admin", null);
-		const body = { monthlyCapCredits: null, perTurnCapCredits: null };
+		const body = {
+			monthlyCapCredits: null,
+			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
+		};
 
 		const call =
 			route === "get"
@@ -103,7 +111,11 @@ describe("CostCapsController route metadata", () => {
 	it("rejects a per-turn cap above the reserve ceiling in the body pipe", () => {
 		expect(() =>
 			new ZodValidationPipe(updateProjectCostCapsRequestSchema).transform(
-				{ monthlyCapCredits: null, perTurnCapCredits: 250_001 },
+				{
+					monthlyCapCredits: null,
+					perTurnCapCredits: 250_001,
+					appAiMonthlyCapCredits: null,
+				},
 				{ type: "body" },
 			),
 		).toThrow(BadRequestException);

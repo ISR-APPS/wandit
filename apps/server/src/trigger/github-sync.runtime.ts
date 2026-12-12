@@ -55,6 +55,10 @@ const ACCESS_LOST_STATUSES = new Set([401, 403, 404, 422]);
 // GitHub accepts the installation token as the password of this user name.
 const GITHUB_GIT_USERNAME = "x-access-token";
 
+// code.storage bills each GB that the mirror pushes (0.06 USD) and stores, and no credit pays for it.
+// LIMIT: 300 MiB of git objects for code.storage main plus the GitHub history. A linker can still replace the mirrored history many times. Upgrade: a quota per pool.
+const GITHUB_MIRROR_MAX_BYTES = 300 * 1024 * 1024;
+
 /** Payload of one `github-sync` run, plus the retry state of Trigger. */
 export type GithubSyncInput = {
 	/** The project whose GitHub link the run reconciles. */
@@ -279,7 +283,7 @@ function isGithubRateLimit(error: GithubApiError): boolean {
 
 // Fetches both heads into the bare repo `dir`, decides, and then pushes to
 // GitHub or mirrors to code.storage.
-// LIMIT: each run fetches the full history of both sides into a new temp repo. Upgrade: a cached bare repo per worker, or a shallow negotiation.
+// LIMIT: each run fetches the full history of both sides into a new temp repo. code.storage bills the fetch at 0.15 USD per GB, about 0.05 USD for a 300 MiB repo. Upgrade: a cached bare repo per worker, or a shallow negotiation.
 async function reconcile(
 	deps: GithubSyncDeps,
 	link: ProjectGithubLinkRow,
@@ -367,6 +371,25 @@ async function reconcile(
 			// that rule must fail here, not mirror nothing.
 			if (githubHead === null) {
 				throw new GithubSyncGitError("mirror chosen without a GitHub head");
+			}
+			// Security and cost check: the worker reads the size of the fetched
+			// objects, so sandbox code cannot change it.
+			const counted = await git.must("git count-objects", [
+				"count-objects",
+				"-v",
+			]);
+			const repoBytes = repoSizeBytesOf(counted.stdout);
+			// Fail closed: Trigger retries, and the last attempt records GITHUB_SYNC_FAILED.
+			if (repoBytes === null) {
+				throw new GithubSyncGitError("git count-objects printed no size");
+			}
+			if (repoBytes > GITHUB_MIRROR_MAX_BYTES) {
+				deps.logger.warn("github-sync.mirror-too-large", {
+					linkId: link.id,
+					projectId: link.projectId,
+					repoBytes: String(repoBytes),
+				});
+				return stop(deps, link, "GITHUB_REPO_TOO_LARGE", githubHead);
 			}
 			const mirror = await deps.gitStore.issueCredential(
 				link.projectId,
@@ -469,6 +492,19 @@ async function builderChangedWorkflows(
 		);
 	}
 	return diff.exitCode === 1;
+}
+
+// The bytes of loose plus packed objects that `git count-objects -v` printed.
+// Null when one of the two size lines is missing.
+function repoSizeBytesOf(countObjectsOutput: string): number | null {
+	const looseKib = /^size: (?<kib>\d+)$/m.exec(countObjectsOutput)?.groups?.kib;
+	const packedKib = /^size-pack: (?<kib>\d+)$/m.exec(countObjectsOutput)?.groups
+		?.kib;
+	if (looseKib === undefined || packedKib === undefined) {
+		return null;
+	}
+	// git prints both sizes in KiB.
+	return (Number(looseKib) + Number(packedKib)) * 1024;
 }
 
 // `merge-base --is-ancestor` exits 0 for yes and 1 for no. A higher code is

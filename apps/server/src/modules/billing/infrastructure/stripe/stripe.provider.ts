@@ -89,6 +89,10 @@ export class StripeProvider implements PaymentProvider {
 		return customer.id;
 	}
 
+	/**
+	 * Creates the Checkout Session of a domain order. OrdersService calls it after it inserts the order row.
+	 * The order id is in the idempotency key, so a retry gets the same session.
+	 */
 	async createOrderCheckout(
 		params: CreateOrderCheckoutParams,
 	): Promise<CreateCheckoutSessionResult> {
@@ -117,6 +121,8 @@ export class StripeProvider implements PaymentProvider {
 				],
 				metadata,
 				mode: "payment",
+				// Security: a domain order pays the registrar at once. 3-D Secure moves the fraud chargeback loss to the card issuer.
+				payment_method_options: { card: { request_three_d_secure: "any" } },
 				payment_intent_data: {
 					metadata,
 				},
@@ -180,14 +186,8 @@ export class StripeProvider implements PaymentProvider {
 				payment_intent_data: { metadata },
 				// Cards only: a delayed method completes the session unpaid and blocks the owner for days.
 				payment_method_types: ["card"],
-				// Card testers try stolen cards on the $1 Starter pass. 3-D Secure on each card stops them.
-				...(params.requestThreeDSecure
-					? {
-							payment_method_options: {
-								card: { request_three_d_secure: "any" as const },
-							},
-						}
-					: {}),
+				// Security: 3-D Secure on each card moves the fraud chargeback loss to the card issuer. It also stops card testing on the $1 Starter pass.
+				payment_method_options: { card: { request_three_d_secure: "any" } },
 				success_url: `${env.CORS_ORIGIN}/billing/success?purpose=topup&session_id={CHECKOUT_SESSION_ID}`,
 			},
 			{

@@ -420,6 +420,8 @@ function createDomainInfrastructure(
 				transaction as PaymentOrderTransaction,
 			),
 		markOrderFulfilled: (orderId) => paymentOrders.markFulfilled(orderId),
+		recordPaidOrderReviewNote: (orderId, note) =>
+			paymentOrders.recordPaidOrderReviewNote(orderId, note),
 		reportError: (error, tags) => {
 			Sentry.captureException(error, { tags });
 		},

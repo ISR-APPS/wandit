@@ -8,7 +8,8 @@
  * to `ACTIVE_HEALTHY`, with one restore of a paused project. Read the keys
  * and store the service-role key. Apply the base schema. Set the auth
  * config, with the sender of the sign-up code email when the worker and the
- * template have it. Mark active. Write the `.env` of a running sandbox.
+ * template have it. Mark active, or pause the project when a delete moved
+ * the row to `deleting`. Write the `.env` of a running sandbox.
  * Write the audit row. It calls `AppBackendsRepository`,
  * `SupabaseManagementClient`, `ProjectSecretsService`,
  * `AppPublishRepository.findProject`, `SandboxProvider.findRunning`,
@@ -125,12 +126,16 @@ export type ProvisionBackendDeps = {
 		| "getProject"
 		| "getApiKeys"
 		| "getServiceRoleKey"
+		| "pauseProject"
 		| "restoreProject"
 		| "runSql"
 		| "updateAuthConfig"
 	> | null;
-	/** `desired_instance_size` of the create call, from `SUPABASE_PLATFORM_INSTANCE_SIZE`. */
-	instanceSize: SupabaseInstanceSize;
+	/**
+	 * `desired_instance_size` of the create call, from `instanceSizeFromEnv`.
+	 * Null sends no size, so Supabase creates a Nano project.
+	 */
+	instanceSize: SupabaseInstanceSize | null;
 	/** `env.PREVIEW_DOMAIN`; null skips only the auth URL fields, not the email settings. */
 	previewDomain: string | null;
 	/**
@@ -178,23 +183,24 @@ export type ProvisionBackendResult = {
 };
 
 /**
- * `SUPABASE_PLATFORM_INSTANCE_SIZE` parsed. "micro" on a missing or an
- * invalid value: the issue names `micro` as the default until the Supabase
- * for Platforms contract names a size.
+ * `SUPABASE_PLATFORM_INSTANCE_SIZE` parsed. Null means Nano: the create call
+ * sends no size, so the project can scale to zero. The rate card (Supabase
+ * for Platforms, September 2026) prices only Nano, at 0.030 USD per hour.
+ * A missing, "nano", or invalid value gives null; an invalid value logs a warn.
  */
 export function instanceSizeFromEnv(
 	value: string | undefined,
 	logger: SandboxLogger,
-): SupabaseInstanceSize {
+): SupabaseInstanceSize | null {
 	if (value === undefined) {
-		return "micro";
+		return null;
 	}
 	const parsed = supabaseInstanceSizeSchema.safeParse(value);
 	if (!parsed.success) {
 		logger.warn("supabase.provisioning.instance-size-invalid", { value });
-		return "micro";
+		return null;
 	}
-	return parsed.data;
+	return parsed.data === "nano" ? null : parsed.data;
 }
 
 /**
@@ -510,8 +516,27 @@ export async function runProvisionBackend(
 		});
 		if (!marked) {
 			// The project was deleted during provisioning: the row stays
-			// `deleting`, and the pause sweep deletes the Supabase project. Or
-			// a retry gave the row a new key, and the new run owns this ref.
+			// `deleting`, the run pauses the project now, and the sweep deletes
+			// it after the grace window. Or a retry gave the row a new key, and
+			// the new run owns this ref.
+			try {
+				const current = await deps.backends.findByProjectId(projectId);
+				// Only a deleting row with this ref is paused. A retry with a new request key can own the same ref, and its backend must keep running.
+				if (current?.status === "deleting" && current.ref === ref) {
+					await client.pauseProject({ projectId, ref });
+					deps.logger.info("supabase.provisioning.deleted-paused", {
+						projectId,
+						ref,
+					});
+				}
+			} catch (error) {
+				// The sweep pauses a running `deleting` project at its next run.
+				deps.logger.warn("supabase.provisioning.deleted-pause-failed", {
+					error: getErrorMessage(error),
+					projectId,
+					ref,
+				});
+			}
 			deps.logger.info("supabase.provisioning.skipped", {
 				projectId,
 				reason: "row-moved",
@@ -760,7 +785,8 @@ export function createProvisionBackendRuntime(db: TriggerDatabase): {
 						auditEvents,
 						env,
 					),
-					// A Trigger wait frees the machine during the 10 minute poll.
+					// A 5 s wait does not checkpoint, so the machine bills during the poll.
+					// LIMIT: at most 600 s of small-1x, about $0.02 for each backend. Upgrade: a poll interval above 5 s.
 					sleep: (ms) => wait.for({ seconds: ms / 1000 }),
 				},
 				input,

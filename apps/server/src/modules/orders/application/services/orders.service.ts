@@ -1,3 +1,8 @@
+/**
+ * Creates paid domain orders (Stripe checkout) and reconciles them with Stripe sessions and payment intents.
+ * OrdersController, the Stripe webhook (WEBHOOK_ORDER_RECONCILER), and the billing maintenance task call it.
+ * It calls DomainsService, PaymentOrdersRepository, the payment provider, and the order fulfillment and refund services.
+ */
 import { Inject, Injectable } from "@nestjs/common";
 import type { AuthUser } from "@wandit/auth";
 import {
@@ -138,8 +143,8 @@ export class OrdersService implements WebhookOrderReconciler {
 				...(body.projectId ? { projectId: body.projectId } : {}),
 				registrant: body.registrant,
 				tld: prepared.tld,
-				// WHOIS privacy is a separate paid registrar add-on with no line
-				// item in the charge, so it is never enabled implicitly.
+				// WHOIS privacy is a paid registrar add-on with no line in the charge.
+				// The contract refuses true. `?? false` covers an absent value.
 				whoisPrivacy: body.whoisPrivacy ?? false,
 			},
 			userId: user.id,

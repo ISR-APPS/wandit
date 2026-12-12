@@ -8,6 +8,7 @@
 import {
 	type DesktopEngine,
 	type DesktopPlatform,
+	type GithubWorkflowJobs,
 	type GithubWorkflowRun,
 	githubDispatchResponseSchema,
 	githubWorkflowJobsSchema,
@@ -131,6 +132,52 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 
 	/** Reads the jobs of the latest attempt of one run. Each step has its name and conclusion. */
 	async hasFailedSelfTest(runId: string): Promise<boolean> {
+		const jobs = await this.listJobs(runId);
+		// A step after a failed step has the conclusion `skipped`, not `failure`.
+		return jobs.some((job) =>
+			job.steps.some(
+				(step) => step.name === SELF_TEST_STEP && step.conclusion === "failure",
+			),
+		);
+	}
+
+	/**
+	 * Sums the job times of the latest attempt of one run. The task records the cost of the run with it.
+	 * A job that has not ended counts until now. The timeout and stop paths read a run that they just canceled.
+	 */
+	async getBilledMinutes(runId: string): Promise<number | null> {
+		let minutes = 0;
+		for (const job of await this.listJobs(runId)) {
+			// A job with no start time never ran, and GitHub does not bill it.
+			if (!job.started_at) {
+				continue;
+			}
+			// GitHub bills a canceled job until its runner stops, a few seconds after the cancel.
+			const endedAt = job.completed_at ?? new Date().toISOString();
+			// GitHub rounds each job up to a full minute.
+			minutes += Math.max(
+				0,
+				Math.ceil((Date.parse(endedAt) - Date.parse(job.started_at)) / 60_000),
+			);
+		}
+		return minutes === 0 ? null : minutes;
+	}
+
+	/** Asks GitHub to cancel one run. GitHub answers 409 for a run that already ended. */
+	async cancel(runId: string): Promise<void> {
+		const response = await this.call(
+			"cancel run",
+			`/actions/runs/${checkedRunId(runId)}/cancel`,
+			{ method: "POST" },
+		);
+		if (response.status !== 202 && response.status !== 409) {
+			throw this.failure("cancel run", response);
+		}
+	}
+
+	// The jobs of the latest attempt of one run. Each workflow file has one job,
+	// so the first page of 30 jobs holds all of them.
+	private async listJobs(runId: string): Promise<GithubWorkflowJobs["jobs"]> {
 		const response = await this.call(
 			"list jobs",
 			`/actions/runs/${checkedRunId(runId)}/jobs`,
@@ -148,24 +195,7 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 				response.status,
 			);
 		}
-		// A step after a failed step has the conclusion `skipped`, not `failure`.
-		return parsed.data.jobs.some((job) =>
-			job.steps.some(
-				(step) => step.name === SELF_TEST_STEP && step.conclusion === "failure",
-			),
-		);
-	}
-
-	/** Asks GitHub to cancel one run. GitHub answers 409 for a run that already ended. */
-	async cancel(runId: string): Promise<void> {
-		const response = await this.call(
-			"cancel run",
-			`/actions/runs/${checkedRunId(runId)}/cancel`,
-			{ method: "POST" },
-		);
-		if (response.status !== 202 && response.status !== 409) {
-			throw this.failure("cancel run", response);
-		}
+		return parsed.data.jobs;
 	}
 
 	// One request to the repo API. A network error or a timeout becomes a

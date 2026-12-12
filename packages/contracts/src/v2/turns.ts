@@ -175,8 +175,9 @@ export const createTurnRequestSchema = z
 		message: z.string().max(builderMessageMaxLength),
 		attachments: z.array(builderAttachmentSchema).max(6).optional(),
 		composer: composerMetadataSchema.optional(),
-		// The model the user picked; absent means the deploy default. Any
-		// model with a price row is legal (`GET /api/v2/models` lists them).
+		// The model the user picked; absent means V2_DEFAULT_MODEL for a paid
+		// owner, else STANDARD_MODEL_IDS[0]. Any model with a price row is
+		// legal (`GET /api/v2/models` lists them).
 		// Another id answers 400 `V2_MODEL_DENIED`. After the first turn of a
 		// chat, the chat keeps its model: absent runs on it, another id answers
 		// 409 `V2_MODEL_LOCKED`.
@@ -449,6 +450,13 @@ export type TurnErrorData = z.infer<typeof turnErrorDataSchema>;
  * shows the reset time at 00:00 UTC and no Retry.
  */
 export const DAILY_CAP_TURN_ERROR_CODE = "daily_cap";
+
+/**
+ * The `code` of a turn error when the monthly member credit limit of the
+ * workspace stops the turn. The builder-turn runtime writes it; the web
+ * shows its own sentence and no Retry, because only an admin can raise the limit.
+ */
+export const MEMBER_LIMIT_TURN_ERROR_CODE = "member_limit";
 
 /**
  * Payload of a `done` envelope event and of the `data-turn-done` browser

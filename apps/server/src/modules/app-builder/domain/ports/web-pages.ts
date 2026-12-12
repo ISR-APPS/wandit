@@ -18,7 +18,7 @@ export type WebPage = {
 
 /**
  * The answer of one page read. `failed` means that the provider answered
- * and did not read the page; its `message` is for the agent.
+ * and gave no usable page; its `message` is for the agent.
  */
 export type WebPageOutcome =
 	| {
@@ -26,11 +26,18 @@ export type WebPageOutcome =
 			page: WebPage;
 			/** Provider cost of the call, in millionths of a US dollar. Null when the provider sends no count. */
 			costUsdMicros: number | null;
+			/** Provider id of the call, for the admin. Null when the provider sends none. */
+			providerRequestId: string | null;
 	  }
 	| {
 			status: "failed";
 			/** Why the provider did not read the page. It holds no secret. */
 			message: string;
+			/**
+			 * Provider cost of a read that the provider did and billed, in millionths of a US dollar,
+			 * for example an error page. Null when the provider did not read the page, so it billed nothing.
+			 */
+			billedCostUsdMicros: number | null;
 	  };
 
 /** Reads one page as markdown. A network error, a timeout, or an abort throws. */
@@ -69,7 +76,7 @@ export type SitePageCapture = {
 
 /**
  * The answer of one capture. `failed` means that the provider answered
- * and did not capture the page; its `message` is for the agent.
+ * and gave no usable capture; its `message` is for the agent.
  */
 export type SiteCaptureOutcome =
 	| {
@@ -77,11 +84,18 @@ export type SiteCaptureOutcome =
 			capture: SitePageCapture;
 			/** Provider cost of the call, in millionths of a US dollar. Null when the provider sends no count. */
 			costUsdMicros: number | null;
+			/** Provider id of the call, for the admin. Null when the provider sends none. */
+			providerRequestId: string | null;
 	  }
 	| {
 			status: "failed";
 			/** Why the provider did not capture the page. It holds no secret. */
 			message: string;
+			/**
+			 * Provider cost of a capture that the provider did and billed, in millionths of a US dollar,
+			 * for example a page with no screenshot. Null when the provider did not open the page, so it billed nothing.
+			 */
+			billedCostUsdMicros: number | null;
 	  };
 
 /** Captures one page on one device. A network error, a timeout, or an abort throws. */

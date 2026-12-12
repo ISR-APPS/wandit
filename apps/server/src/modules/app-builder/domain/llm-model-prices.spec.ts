@@ -115,6 +115,31 @@ describe("priceUsdMicros", () => {
 		).toBe(expected);
 	});
 
+	// Haiku 5.5 bills $0.10 / $0.50 up to 100,000 prompt tokens, then 5x every rate.
+	it.each([
+		// 50,000 x $0.10 + 2,000 x $0.50.
+		{ inputTokens: 50_000, outputTokens: 2_000, expected: 6_000 },
+		// The boundary stays on the base rate.
+		{ inputTokens: 100_000, outputTokens: 0, expected: 10_000 },
+		// 100,001 x $0.50 = 50,000.5, rounded up.
+		{ inputTokens: 100_001, outputTokens: 0, expected: 50_001 },
+		// 150,000 x $0.50 + 2,000 x $2.50.
+		{ inputTokens: 150_000, outputTokens: 2_000, expected: 80_000 },
+	])("prices a Haiku 5.5 prompt of $inputTokens tokens with $outputTokens output", ({
+		inputTokens,
+		outputTokens,
+		expected,
+	}) => {
+		expect(
+			priceUsdMicros("anthropic/claude-haiku-5.5", {
+				inputTokens,
+				outputTokens,
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+			}),
+		).toBe(expected);
+	});
+
 	it("rounds a partial million-token unit up to whole micros", () => {
 		// 1 sonnet input token = $2/MTok → 2 micros exactly.
 		expect(

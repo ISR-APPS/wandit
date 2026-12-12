@@ -7,7 +7,7 @@
  * formatting leads, and building/exporting simple files.
  *
  * PageVersion types appear here for the canvas layout and download helpers;
- * the real chat message flow lives in use-project-chat.tsx and api/chat.*.
+ * the real chat message flow lives in use-ai-chat.ts and api/chat.*.
  */
 // Pure functions for the workspace feature.
 

@@ -248,7 +248,7 @@ export class TranscriptionService {
 		);
 		// Reservation-time terms are authoritative for an in-flight hold: the
 		// anchor comes from the reservation snapshot, never the live config (an
-		// AI_USD_PER_CREDIT flip mid-run must not reprice the settlement).
+		// anchor change mid-run must not reprice the settlement).
 		const usdMicrosPerCredit = reservation
 			? reservationUsdMicrosPerCredit(reservation.event)
 			: this.meteringService.usdMicrosPerCredit;

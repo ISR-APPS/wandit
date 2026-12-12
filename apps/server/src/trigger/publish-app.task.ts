@@ -15,6 +15,7 @@ import { Sentry } from "@wandit/observability/node";
 import { z } from "zod";
 
 import {
+	deleteObject,
 	getObjectBytes,
 	isR2Configured,
 	putSiteFile,
@@ -58,7 +59,7 @@ const publishAppPayloadSchema = z.object({
 	projectId: uuidSchema,
 });
 
-/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote. */
+/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote, prune. */
 export const publishAppTask = schemaTask({
 	id: "publish-app",
 	// 1 vCPU and 2 GB: the run holds the whole build output in memory twice
@@ -174,6 +175,7 @@ function composeDeps(
 		sitesSlugSuffix: env.SITES_SLUG_SUFFIX,
 		storage: isR2Configured()
 			? {
+					delete: deleteObject,
 					get: getObjectBytes,
 					put: (key, bytes) => putSiteFile(key, bytes, "application/gzip"),
 				}

@@ -1,15 +1,28 @@
+/**
+ * Rewrites the prompt of a Higgsfield image call with one helper LLM call.
+ * It sends the prompt of a new video to VideoDirectorService.
+ * McpChatToolsService calls `refineGenerationArgs` before a Higgsfield generation runs.
+ * It calls the LLM provider, MeteringService for the usage ref, and PaidOwnerRepository for the model rule.
+ */
 import { Inject, Injectable, Logger } from "@nestjs/common";
+import { modelForPool } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
+import { Sentry } from "@wandit/observability/nestjs";
 import { generateText } from "ai";
 import {
 	createLlmModel,
 	hasLlmProviderKey,
 	withLlmAttribution,
 } from "../../../ai-provider/domain/llm-provider";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import { VideoDirectorService } from "../../../media-generations/application/services/video-director";
 import { MeteringService } from "../../../metering/application/services/metering.service";
 import { llmGenerationCaptureFromError } from "../../../metering/domain/gateway-metering";
-import { helperStepUsage } from "../../../metering/domain/metering";
+import {
+	capturedGenerationRef,
+	helperStepUsage,
+} from "../../../metering/domain/metering";
 
 const PROMPT_REFINER_CAPTURE_ATTEMPTS = 3;
 const PROMPT_REFINER_UNKNOWN_MODEL = "unknown";
@@ -26,6 +39,8 @@ type HiggsfieldPromptRefinerInput = {
 	/** Set when the generation runs in an org workspace: the org is the payer. */
 	organizationId: string | null;
 	parentEventId: string | undefined;
+	/** The pool that pays, from subjectPayer. The model gate reads it. */
+	payer: CreditOwner;
 	toolName: "generate_image" | "generate_video";
 	userId: string;
 };
@@ -43,6 +58,7 @@ type PromptTarget = {
 	withRefinedPrompt: (refined: string) => Record<string, unknown>;
 };
 
+/** The refiner cost bills inside the parent chat event `parentEventId` (helper billable). */
 @Injectable()
 export class HiggsfieldPromptRefinerService {
 	private readonly logger = new Logger(HiggsfieldPromptRefinerService.name);
@@ -52,12 +68,15 @@ export class HiggsfieldPromptRefinerService {
 		private readonly meteringService: MeteringService,
 		@Inject(VideoDirectorService)
 		private readonly videoDirector: VideoDirectorService,
+		/** The paid-owner rule: a pool that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	/**
-	 * Rewrites the generation prompt inside the raw MCP arguments. Any failure
-	 * degrades to the original arguments: a refinement must never block or fail
-	 * a paid generation.
+	 * Rewrites the generation prompt inside the raw MCP arguments. A failed model
+	 * call degrades to the original arguments. A failed usage capture keeps the
+	 * refined prompt. A refinement must never block or fail a paid generation.
 	 *
 	 * New-video prompts do NOT use the generic refiner below: they go through
 	 * the one creative director (VideoDirectorService) so a Higgsfield render
@@ -91,6 +110,7 @@ export class HiggsfieldPromptRefinerService {
 				model: target.model,
 				organizationId: input.organizationId,
 				parentEventId: input.parentEventId,
+				payer: input.payer,
 				referenceMediaCount: target.referenceMediaCount,
 				...(target.talking === undefined ? {} : { talking: target.talking }),
 				userId: input.userId,
@@ -119,9 +139,14 @@ export class HiggsfieldPromptRefinerService {
 		};
 
 		try {
+			// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+			const model = modelForPool(
+				env.AI_PROMPT_REFINER_MODEL,
+				await this.paidOwners.isPaidOwner(input.payer),
+			);
 			const result = await generateText({
 				maxOutputTokens: 600,
-				model: createLlmModel(env.AI_PROMPT_REFINER_MODEL, {
+				model: createLlmModel(model, {
 					context: meteringContext,
 					reasoningEffort: "medium",
 					task: "prompt_refine",
@@ -136,11 +161,35 @@ export class HiggsfieldPromptRefinerService {
 				telemetry: { functionId: "connector.prompt_refine" },
 			});
 
+			// The gateway charged the call, so a failed capture keeps the refined prompt.
+			// The lost usage ref goes to Sentry for a manual fix.
 			if (input.parentEventId) {
-				await this.captureGeneration(input.parentEventId, {
-					providerMetadata: result.providerMetadata,
-					stepUsage: helperStepUsage("prompt_refine", result.usage),
-				});
+				try {
+					await this.captureGeneration(input.parentEventId, {
+						providerMetadata: result.providerMetadata,
+						stepUsage: helperStepUsage("prompt_refine", result.usage),
+					});
+				} catch (captureError) {
+					this.logger.warn(
+						`Higgsfield prompt refinement usage capture failed (prompt kept): ${
+							captureError instanceof Error
+								? captureError.message
+								: String(captureError)
+						}`,
+					);
+					Sentry.captureException(captureError, {
+						extra: {
+							generationId:
+								capturedGenerationRef(result.providerMetadata)?.generationId ??
+								null,
+						},
+						tags: {
+							feature: "helper-usage-capture",
+							task: "prompt_refine",
+							usageEventId: input.parentEventId,
+						},
+					});
+				}
 			}
 
 			const refined = result.text.trim();

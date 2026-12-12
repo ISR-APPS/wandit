@@ -1,6 +1,7 @@
 /**
  * TanStack query of the trophies feature. The unlock toaster, the summary card, the trophies page,
  * and the level pill of the credits chip read it. It calls trophies.services.ts.
+ * Other features invalidate `trophiesKeys` when an action ends, so the unlock toast shows at once.
  */
 import { useQuery } from "@tanstack/react-query";
 
@@ -12,9 +13,9 @@ export const trophiesKeys = {
 	list: () => [...trophiesKeys.all, "list"] as const,
 };
 
-// LIMIT: no event refreshes this query, so a new trophy shows on the next read.
-// The page and the summary card read on each mount. Other views read after 2 minutes.
-// Upgrade: invalidate trophiesKeys after a publish and a project create.
+// LIMIT: a turn end, a publish, a project create, a top-up, and a mobile or desktop build end refresh this query.
+// A lead, a referral, a feedback, a domain, a GitHub link, and a team member show on the next mount or after 2 minutes.
+// Upgrade: invalidate trophiesKeys at these actions too.
 const TROPHIES_STALE_TIME_MS = 2 * 60_000;
 
 /** The trophies of the signed-in user. The answer is the same in every workspace. */

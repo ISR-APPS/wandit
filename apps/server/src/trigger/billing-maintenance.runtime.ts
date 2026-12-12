@@ -352,6 +352,7 @@ function createOrderReconciler(
 				triggerLogger.warn(String(message), { source: DomainsService.name }),
 		},
 		domainTasks,
+		new PaidOwnerRepository(db),
 	);
 	const fulfillment = new DomainRegistrationFulfillment(
 		payment.domains,

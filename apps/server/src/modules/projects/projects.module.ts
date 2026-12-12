@@ -3,7 +3,8 @@
 // App-builder code resolves the repository and the service through the
 // exports below; the V2 cleanup starter and the V2 name hook are factories
 // so a V1 deploy never constructs them. WorkspacesModule registers the
-// exported ProjectAccessGuard as a global guard.
+// exported ProjectAccessGuard as a global guard. DomainsModule gives the
+// domain release of a project delete; it imports only DatabaseModule, so no cycle.
 import { Module } from "@nestjs/common";
 import { env } from "@wandit/env/server";
 
@@ -11,6 +12,8 @@ import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { DELETE_APP_PROJECT_TASK_STARTER } from "../app-builder/domain/ports/delete-app-project-task-starter";
 import { TriggerDeleteAppProjectTaskStarter } from "../app-builder/infrastructure/trigger/trigger-delete-app-project-task-starter";
 import { TriggerSyncBackendAuthUrlsTaskStarter } from "../app-builder/infrastructure/trigger/trigger-sync-backend-auth-urls-task-starter";
+import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
+import { DomainsModule } from "../domains/domains.module";
 import { MeteringModule } from "../metering/metering.module";
 import { ProjectAccessService } from "./application/services/project-access.service";
 import { ProjectTitleService } from "./application/services/project-title.service";
@@ -22,8 +25,11 @@ import { ProjectAccessGuard } from "./presentation/http/guards/project-access.gu
 
 @Module({
 	controllers: [ProjectsController],
-	imports: [DatabaseModule, MeteringModule],
+	imports: [DatabaseModule, DomainsModule, MeteringModule],
 	providers: [
+		// BillingModule keeps it private. ProjectsService reads the paid-owner
+		// rule to pick the chat model of the project creation hold.
+		PaidOwnerRepository,
 		ProjectAccessGuard,
 		ProjectAccessService,
 		ProjectsRepository,

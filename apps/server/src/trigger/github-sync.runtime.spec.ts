@@ -11,6 +11,7 @@ import type { ProjectGithubLinkRow } from "../modules/app-builder/infrastructure
 import type { ResolvedProjectAccess } from "../modules/projects";
 import {
 	type GithubSyncDeps,
+	type GithubSyncResult,
 	isFinalGithubPushRefusal,
 	runGithubSync,
 } from "./github-sync.runtime";
@@ -60,12 +61,19 @@ const GIT_STEPS = [
 	"merge-base",
 	"diff",
 	"ls-tree",
+	"count-objects",
 	"push",
 ] as const;
 type GitStep = (typeof GIT_STEPS)[number];
 
+// The full `git count-objects -v` text, with both sizes in KiB.
+function countObjectsOutput(looseKib: number, packedKib: number): string {
+	return `count: 3\nsize: ${looseKib}\nin-pack: 10\npacks: 1\nsize-pack: ${packedKib}\nprune-packable: 0\ngarbage: 0\nsize-garbage: 0\n`;
+}
+
 // GitHub is an ancestor of the code.storage head and no workflow changed: the run pushes.
 const DEFAULT_GIT: Record<GitStep, Partial<SandboxExecResult>> = {
+	"count-objects": { exitCode: 0, stdout: countObjectsOutput(4, 100) },
 	diff: { exitCode: 0 },
 	fetch: { exitCode: 0 },
 	"fetch-github": { exitCode: 0 },
@@ -361,6 +369,65 @@ describe("runGithubSync", () => {
 		expect(result).toEqual({ code: "GITHUB_PUSH_REJECTED", status: "stopped" });
 		expect(world.recorded).toEqual(["GITHUB_PUSH_REJECTED"]);
 		expect(world.recordedHeads).toEqual([GITHUB_HEAD]);
+	});
+
+	// Cost check: code.storage bills each mirrored GB, so a history above
+	// 300 MiB (307200 KiB) never reaches it. merge-base exit 1 makes the run mirror.
+	it.each([
+		[
+			"a history at the ceiling mirrors",
+			countObjectsOutput(0, 307_200),
+			{ sha: GITHUB_HEAD, status: "mirrored" },
+		],
+		[
+			"a pack 1 KiB above the ceiling stops",
+			countObjectsOutput(0, 307_201),
+			{ code: "GITHUB_REPO_TOO_LARGE", status: "stopped" },
+		],
+		[
+			"loose objects on top of a pack at the ceiling stop",
+			countObjectsOutput(1, 307_200),
+			{ code: "GITHUB_REPO_TOO_LARGE", status: "stopped" },
+		],
+	] satisfies [
+		string,
+		string,
+		GithubSyncResult,
+	][])("%s", async (_label, stdout, expected) => {
+		const world = makeWorld({
+			git: { "count-objects": { stdout }, "merge-base": { exitCode: 1 } },
+		});
+
+		const result = await runGithubSync(world.deps, {
+			isFinalAttempt: false,
+			projectId: LINK.projectId,
+		});
+
+		expect(result).toEqual(expected);
+		expect(world.gitSteps.includes("push")).toBe(
+			expected.status === "mirrored",
+		);
+		expect(world.recorded).toEqual(
+			expected.status === "stopped" ? [expected.code] : [],
+		);
+	});
+
+	// Fail closed: an unreadable size must not let the mirror push through.
+	it("a count-objects text with no size lines rejects and pushes nothing", async () => {
+		const world = makeWorld({
+			git: {
+				"count-objects": { stdout: "count: 3\n" },
+				"merge-base": { exitCode: 1 },
+			},
+		});
+
+		await expect(
+			runGithubSync(world.deps, {
+				isFinalAttempt: false,
+				projectId: LINK.projectId,
+			}),
+		).rejects.toThrow("git count-objects printed no size");
+		expect(world.gitSteps).not.toContain("push");
 	});
 
 	it("a push race on the last attempt records GITHUB_SYNC_FAILED and throws", async () => {

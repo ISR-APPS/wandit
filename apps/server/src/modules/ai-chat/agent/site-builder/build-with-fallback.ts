@@ -31,12 +31,15 @@ export type BuildWithFallbackResult = {
 /**
  * Retries transient provider failures through the chain for the page kind.
  * Each fallback reuses completed images from earlier runs.
+ * With `isFallbackAllowed` false, the first failure ends the build.
  */
 export async function runSiteBuildWithFallback(params: {
 	brief: string;
 	model: string;
 	pageKind: BuilderPageKind;
 	abortSignal: AbortSignal;
+	/** False for a payer that may run only the standard models: a failed run then ends the build. */
+	isFallbackAllowed: boolean;
 	runBuild: (
 		run: FallbackBuildRun,
 		onEvent: (event: BuildProgressEvent) => void,
@@ -109,12 +112,15 @@ export async function runSiteBuildWithFallback(params: {
 				throw error;
 			}
 
-			const next = fallbackBuilderModel(
-				params.pageKind,
-				runs.map((run) => run.model),
-			);
+			// Product rule (founder, 2026-11-22): the fallback chain holds premium models, so a restricted payer gets no fallback.
+			const next = params.isFallbackAllowed
+				? fallbackBuilderModel(
+						params.pageKind,
+						runs.map((run) => run.model),
+					)
+				: null;
 
-			// An exhausted chain keeps the last provider error.
+			// An exhausted chain, or no fallback, keeps the last provider error.
 			if (next === null) {
 				throw error;
 			}

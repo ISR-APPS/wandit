@@ -5,6 +5,7 @@
  * settle a turn's spend; the runtime's timing line calls
  * `firstRequestStartedAtMs`, and its end calls `capRejectionReason`.
  * `AppProjectsService` calls `sumByChat` for the cost of one chat.
+ * The reconcile sweep calls `listUnpricedGatewayRows` to look up gateway costs.
  * `sumUsdMicrosByRun` has no production caller yet.
  */
 import { Inject, Injectable } from "@nestjs/common";
@@ -48,9 +49,29 @@ export type LlmProxyTurnSum = {
 	cacheReadTokens: number;
 	cacheWriteTokens: number;
 	byModel: LlmProxyModelSum[];
+	/** Billed rows that still wait for their gateway cost. The reconcile sweep reads that cost by generation id. */
+	unpricedGatewayRows: number;
 };
 
-// Raw Postgres row for the `sumByTurn` query; bigint columns come back as
+/** One billed row of a turn that has no gateway cost yet. */
+export type LlmProxyUnpricedRow = {
+	model: string;
+	/** Gateway generation id, `gen_...`, from the `x-generation-id` header. */
+	generationId: string;
+	/** What the row bills now, in USD micros: the table price of the counts seen before the stream ended. */
+	usdMicros: number;
+};
+
+// The rows that a settle bills: an answered request, a client abort, and a
+// stream that died after the status line. The provider bills the tokens of all three.
+const billedRowFilter = sql`(${llmProxyRequests.status} in ('ok', 'client_aborted') or (${llmProxyRequests.status} = 'upstream_error' and ${llmProxyRequests.reason} = 'stream_failed'))`;
+
+// A billed row of the Vercel AI Gateway (generation id `gen_...`) whose stream
+// ended before the final event: it has no gateway cost and only partial counts.
+// starts_with, not LIKE: `_` is a LIKE wildcard.
+const unpricedGatewayRowFilter = sql`(${llmProxyRequests.gatewayUsdMicros} is null and starts_with(${llmProxyRequests.upstreamRequestId}, 'gen_') and (${llmProxyRequests.status} <> 'ok' or ${llmProxyRequests.reason} is not null))`;
+
+// Raw Postgres row of the per-model sums; bigint columns come back as
 // strings under node-postgres.
 type LlmProxyModelSumDbRow = {
 	model: string | null;
@@ -59,6 +80,21 @@ type LlmProxyModelSumDbRow = {
 	output_tokens: number | string;
 	cache_read_tokens: number | string;
 	cache_write_tokens: number | string;
+};
+
+// Raw Postgres row for the `sumByTurn` query: the per-model sums plus the
+// count of the unpriced gateway rows of the group.
+type LlmProxyTurnModelDbRow = LlmProxyModelSumDbRow & {
+	unpriced_gateway_rows: number | string;
+};
+
+// Raw Postgres row for the `listUnpricedGatewayRows` query; bigint columns
+// come back as strings under node-postgres. `model` and `generation_id` are
+// never null: the query drops a null model, and starts_with drops a null id.
+type LlmProxyUnpricedDbRow = {
+	model: string;
+	generation_id: string;
+	usd_micros: number | string;
 };
 
 // Raw Postgres row for the per-model query of `sumByChat`; bigint columns
@@ -151,24 +187,27 @@ export class LlmProxyRequestsRepository {
 	}
 
 	/**
-	 * Spend and token sums of one turn, grouped by model. Only `ok` and
-	 * `client_aborted` rows count: a client_aborted row carries the usage
-	 * the upstream streamed or buffered before the abort; rejected and
-	 * failed rows carry none. All zeros when the turn has no rows.
+	 * Spend and token sums of one turn, grouped by model. Only billed rows
+	 * count: `ok`, `client_aborted`, and `upstream_error` with reason
+	 * `stream_failed`. The last two carry the usage that the upstream sent
+	 * before the stream ended. Rejected rows and failures before the status
+	 * line carry none. Also counts the unpriced gateway rows. All zeros when
+	 * the turn has no rows.
 	 */
 	async sumByTurn(turnId: string): Promise<LlmProxyTurnSum> {
-		const result = await this.db.execute<LlmProxyModelSumDbRow>(sql`
+		const result = await this.db.execute<LlmProxyTurnModelDbRow>(sql`
 			select
 				${llmProxyRequests.model} as model,
 				coalesce(sum(${llmProxyRequests.usdMicros}), 0)::bigint as usd_micros,
 				coalesce(sum(${llmProxyRequests.inputTokens}), 0)::bigint as input_tokens,
 				coalesce(sum(${llmProxyRequests.outputTokens}), 0)::bigint as output_tokens,
 				coalesce(sum(${llmProxyRequests.cacheReadTokens}), 0)::bigint as cache_read_tokens,
-				coalesce(sum(${llmProxyRequests.cacheWriteTokens}), 0)::bigint as cache_write_tokens
+				coalesce(sum(${llmProxyRequests.cacheWriteTokens}), 0)::bigint as cache_write_tokens,
+				count(*) filter (where ${unpricedGatewayRowFilter})::bigint as unpriced_gateway_rows
 			from ${llmProxyRequests}
 			where
 				${llmProxyRequests.turnId} = ${turnId}
-				and ${llmProxyRequests.status} in ('ok', 'client_aborted')
+				and ${billedRowFilter}
 			group by ${llmProxyRequests.model}
 			order by ${llmProxyRequests.model}
 		`);
@@ -180,6 +219,7 @@ export class LlmProxyRequestsRepository {
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			byModel: [],
+			unpricedGatewayRows: 0,
 		};
 		for (const row of result.rows) {
 			// `model` is nullable (rejected rows store null); a counted row
@@ -201,8 +241,40 @@ export class LlmProxyRequestsRepository {
 			sum.outputTokens += modelSum.outputTokens;
 			sum.cacheReadTokens += modelSum.cacheReadTokens;
 			sum.cacheWriteTokens += modelSum.cacheWriteTokens;
+			sum.unpricedGatewayRows += Number(row.unpriced_gateway_rows);
 		}
 		return sum;
+	}
+
+	/**
+	 * The billed rows of one turn that wait for their gateway cost, oldest
+	 * first. The reconcile-agent-sessions sweep looks each one up at the
+	 * gateway. Empty when the turn has no such row.
+	 */
+	async listUnpricedGatewayRows(
+		turnId: string,
+	): Promise<LlmProxyUnpricedRow[]> {
+		// LIMIT: 50 rows per turn. A turn has about one such row per Stop or dead stream. Upgrade: page the read.
+		const result = await this.db.execute<LlmProxyUnpricedDbRow>(sql`
+			select
+				${llmProxyRequests.model} as model,
+				${llmProxyRequests.upstreamRequestId} as generation_id,
+				coalesce(${llmProxyRequests.usdMicros}, 0)::bigint as usd_micros
+			from ${llmProxyRequests}
+			where
+				${llmProxyRequests.turnId} = ${turnId}
+				and ${billedRowFilter}
+				and ${unpricedGatewayRowFilter}
+				and ${llmProxyRequests.model} is not null
+			order by ${llmProxyRequests.createdAt}
+			limit 50
+		`);
+		// bigint comes back as a string under node-postgres.
+		return result.rows.map((row) => ({
+			model: row.model,
+			generationId: row.generation_id,
+			usdMicros: Number(row.usd_micros),
+		}));
 	}
 
 	/**
@@ -215,7 +287,7 @@ export class LlmProxyRequestsRepository {
 		chatId: string,
 	): Promise<ChatCostResponse> {
 		// Every status counts, so a failed stream adds the usage it streamed.
-		// The settle counts only `ok` and `client_aborted` rows. A null model
+		// The settle counts ok, client_aborted and stream_failed rows. A null model
 		// marks a refused request with no tokens and no price: no entry.
 		const modelRows = await this.db.execute<LlmProxyChatModelDbRow>(sql`
 			select

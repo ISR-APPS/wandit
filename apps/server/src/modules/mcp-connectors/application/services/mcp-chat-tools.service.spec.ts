@@ -47,6 +47,7 @@ import type { MeteringSubject } from "../../../credits/domain/credit-owner";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
+import { DEFAULT_USD_MICROS_PER_CREDIT } from "../../../metering/domain/model-pricing";
 import { HIGGSFIELD_MULTISHOT_AUDIO_MODEL } from "../../domain/higgsfield-models";
 import type { ConnectorOperationEventsRepository } from "../../infrastructure/persistence/connector-operation-events.repository";
 import type {
@@ -2360,7 +2361,7 @@ describe("McpChatToolsService.resolveToolsForUser", () => {
 								estimatedUnitUsdMicros: null,
 								mode: "measured",
 								unit: "video",
-								usdMicrosPerCredit: 32_000,
+								usdMicrosPerCredit: DEFAULT_USD_MICROS_PER_CREDIT,
 							},
 							units: 1,
 						},
@@ -2374,7 +2375,7 @@ describe("McpChatToolsService.resolveToolsForUser", () => {
 								estimatedUnitUsdMicros: null,
 								mode: "measured",
 								unit: "operation",
-								usdMicrosPerCredit: 32_000,
+								usdMicrosPerCredit: DEFAULT_USD_MICROS_PER_CREDIT,
 							},
 							units: 1,
 						},
@@ -3520,8 +3521,9 @@ describe("McpChatToolsService.resolveToolsForUser", () => {
 				params: { model: "seedream", prompt: "refined prompt" },
 			});
 
+			// A member in another user's personal workspace: the owner pool pays.
 			const result = await service.resolveToolsForUser(
-				{ actorUserId: USER_ID },
+				{ actorUserId: USER_ID, payerUserId: "owner-1" },
 				"chat-event",
 			);
 			await executeTool(
@@ -3534,6 +3536,7 @@ describe("McpChatToolsService.resolveToolsForUser", () => {
 				args: { params: { model: "seedream", prompt: "a vase" } },
 				organizationId: null,
 				parentEventId: "chat-event",
+				payer: { type: "user", userId: "owner-1" },
 				toolName: "generate_image",
 				userId: USER_ID,
 			});
@@ -3627,6 +3630,7 @@ describe("McpChatToolsService.resolveToolsForUser", () => {
 				args: { params: { model: "seedream", prompt: "a vase" } },
 				organizationId: null,
 				parentEventId: "chat-event",
+				payer: { type: "user", userId: USER_ID },
 				toolName: "generate_image",
 				userId: USER_ID,
 			});

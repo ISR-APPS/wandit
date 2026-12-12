@@ -48,13 +48,14 @@ const freeRow: AdminAnalyticsMarginAfterAiRow = {
 const marginAfterAi = [starterRow, proRow, businessRow, freeRow];
 
 describe("margin after AI card", () => {
-	it("keeps the starter, pro, business, free order and fills missing plans with zeros", () => {
+	it("keeps the starter, pro, business, topup, free order and fills missing plans with zeros", () => {
 		const rows = orderMarginAfterAiRows([freeRow, proRow]);
 
 		expect(rows.map((row) => row.plan)).toEqual([
 			"starter",
 			"pro",
 			"business",
+			"topup",
 			"free",
 		]);
 		expect(rows[0]).toEqual({

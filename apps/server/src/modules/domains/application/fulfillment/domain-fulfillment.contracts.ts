@@ -121,6 +121,7 @@ export type DomainApexDnsPatch = {
 	zoneStatus?: string | null;
 };
 
+/** One `domains` row as the fulfillment steps read it. DomainsRepository.getById gives the full row. */
 export type DomainFulfillmentRow = {
 	cfCustomHostnameId: string | null;
 	dns: unknown;
@@ -130,6 +131,8 @@ export type DomainFulfillmentRow = {
 	isPrimary: boolean;
 	name: string;
 	paymentOrderId: string | null;
+	/** Raw jsonb `domains.price_snapshot`, frozen at checkout. DomainRegistrationStep parses it with domainPriceSnapshotSchema. An absent value makes the step refuse. */
+	priceSnapshot?: unknown;
 	projectId: string | null;
 	provider: string | null;
 	providerDomainId: string | null;

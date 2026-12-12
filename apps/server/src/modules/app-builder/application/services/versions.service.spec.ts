@@ -490,7 +490,7 @@ describe("VersionsService.restore", () => {
 			line.endsWith(` read-tree -u --reset ${SHA}`),
 		);
 		const clean = execs.findIndex((line) => line.endsWith(" clean -fd"));
-		const add = execs.findIndex((line) => line.endsWith(" add -A"));
+		const add = execs.findIndex((line) => line.includes(" add -A "));
 		expect(readTree).toBeGreaterThanOrEqual(0);
 		expect(clean).toBe(readTree + 1);
 		expect(add).toBe(clean + 1);
@@ -957,7 +957,7 @@ describe("VersionsService.pullFromGithub", () => {
 		);
 		expect(keepIndex).toBeGreaterThan(-1);
 		expect(keepIndex).toBeLessThan(
-			execs.findIndex((line) => line.endsWith(" add -A")),
+			execs.findIndex((line) => line.includes(" add -A ")),
 		);
 		expect(appCommits.insert).toHaveBeenCalledWith(
 			expect.objectContaining({ source: "github" }),

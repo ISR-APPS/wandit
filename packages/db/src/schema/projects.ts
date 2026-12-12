@@ -137,13 +137,19 @@ export const projects = pgTable(
 			.$type<string[]>()
 			.notNull()
 			.default(sql`'[]'::jsonb`),
-		// Staff take-down of a V2 app (WANDIT-181). Set together with
+		// Take-down of a V2 app (WANDIT-181). Staff set it, or the app-hosting
+		// task sets it with reason `billing`. Set together with
 		// `suspendedReasonCode`; publish and rollback refuse the project, and
 		// every host pointer carries the suspended state while it is set.
 		suspendedAt: timestamp("suspended_at", { withTimezone: true }),
 		suspendedReasonCode: projectSuspendedReason("suspended_reason_code"),
 		// Free text of the staff member for support. Never shown to the user.
 		suspendedNote: text("suspended_note"),
+		// Set by the app-hosting task when the payer balance is 0 or less after
+		// a hosting debit. Start of the grace period. Null when the payer can pay.
+		hostingUnpaidSince: timestamp("hosting_unpaid_since", {
+			withTimezone: true,
+		}),
 		// Soft delete marker.
 		deletedAt: timestamp("deleted_at", { withTimezone: true }),
 		// Timestamps used for dashboard sorting.

@@ -194,7 +194,7 @@ export class PublishService {
 	/**
 	 * `POST .../publish/rollback`. Writes a `queued` row that uploads the
 	 * stored output of an earlier deployment again. Only a row that was live
-	 * once (`superseded` or `unpublished`) can come back.
+	 * once (`superseded` or `unpublished`) and that still has a stored output can come back.
 	 */
 	async rollback(
 		scope: ProjectScope,
@@ -228,6 +228,18 @@ export class PublishService {
 		const source = await this.publish.findById(target.buildId);
 		if (!source || source.projectId !== projectId) {
 			throw new NotFoundException();
+		}
+		// The prune deletes the stored output of a build outside the newest 20 deployments.
+		// A rollback to it would fail late with `source_missing`.
+		const origin =
+			source.sourceBuildId === null
+				? source
+				: await this.publish.findById(source.sourceBuildId);
+		if (origin === null || origin.storedBytes === null) {
+			throw new ConflictException({
+				code: "PUBLISH_ROLLBACK_INVALID",
+				message: "This version is too old to come back",
+			});
 		}
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
@@ -499,9 +511,10 @@ export class PublishService {
 		}
 	}
 
-	// WANDIT-181: a suspended project never goes live again until staff
-	// unsuspend it, and a slug that looks like a login, bank, or wallet page
-	// never gets a public host. The task checks both again before it uploads.
+	// WANDIT-181: a suspended project never goes live again until staff or the
+	// `app-hosting` meter lift the suspension. A slug that looks like a login,
+	// bank, or wallet page never gets a public host. The task checks both again
+	// before it uploads.
 	private async assertPublishable(projectId: string): Promise<void> {
 		const project = await this.publish.findProject(projectId);
 		if (project === null) {
@@ -510,7 +523,11 @@ export class PublishService {
 		if (project.suspendedReasonCode !== null) {
 			throw new ForbiddenException({
 				code: "PROJECT_SUSPENDED",
-				message: "Wandit staff suspended this app. Contact support.",
+				// The `app-hosting` meter or staff set `billing`. A top-up lifts only the meter stop, so the text names support.
+				message:
+					project.suspendedReasonCode === "billing"
+						? "This app is offline because the account has no credits left. Add credits. If the app is still offline one hour after the top-up, contact support."
+						: "Wandit staff suspended this app. Contact support.",
 			});
 		}
 		const live = await this.publish.findLiveDeployment(projectId);

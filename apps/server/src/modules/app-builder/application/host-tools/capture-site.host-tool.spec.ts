@@ -72,7 +72,8 @@ function desktopOutcomeOf(
 			title: "Example",
 			...fields,
 		},
-		costUsdMicros: 1980,
+		costUsdMicros: 5_000,
+		providerRequestId: "scrape-desktop",
 		status: "ok",
 	};
 }
@@ -88,7 +89,8 @@ const MOBILE_OK: SiteCaptureOutcome = {
 		styleMap: null,
 		title: "Example",
 	},
-	costUsdMicros: 990,
+	costUsdMicros: 2_500,
+	providerRequestId: "scrape-mobile",
 	status: "ok",
 };
 
@@ -130,6 +132,9 @@ async function setup(
 	]);
 	const metering = {
 		refund: vi.fn<CaptureSiteMetering["refund"]>(async () => CHILD_EVENT),
+		refundWithProviderCost: vi.fn<
+			CaptureSiteMetering["refundWithProviderCost"]
+		>(async () => CHILD_EVENT),
 		reserve: vi.fn<CaptureSiteMetering["reserve"]>(async () => CHILD_EVENT),
 		settle: vi.fn<CaptureSiteMetering["settle"]>(async () => CHILD_EVENT),
 	};
@@ -207,29 +212,82 @@ describe("createCaptureSiteTool", () => {
 		expect(metering.reserve).toHaveBeenCalledTimes(3);
 	});
 
+	// The user pays nothing for a capture with no files. The event keeps the cost of the billed scrapes.
 	it.each([
 		{
 			name: "a desktop capture that the provider fails",
-			desktop: { message: "SCRAPE_SITE_ERROR", status: "failed" } as const,
+			desktop: {
+				billedCostUsdMicros: null,
+				message: "SCRAPE_SITE_ERROR",
+				status: "failed",
+			} as const,
+			// Only the good mobile scrape billed.
+			providerCostUsdMicros: 2_500,
 		},
 		{
 			name: "a capture with no page HTML",
 			desktop: desktopOutcomeOf({ rawHtml: null }),
+			providerCostUsdMicros: 7_500,
 		},
-	])("refunds and writes no file for $name", async ({ desktop }) => {
+	])("refunds with the provider cost and writes no file for $name", async ({
+		desktop,
+		providerCostUsdMicros,
+	}) => {
 		const { capture, metering, writeFiles } = await setup({ desktop });
 
 		const output = await capture();
 
 		expect(output).toMatchObject({ status: "failed" });
-		expect(metering.refund).toHaveBeenCalledTimes(1);
+		expect(metering.refundWithProviderCost).toHaveBeenCalledWith(
+			"evt_child_1",
+			providerCostUsdMicros,
+			"builder_turn_site_capture_failed",
+		);
+		expect(metering.refund).not.toHaveBeenCalled();
 		expect(metering.settle).not.toHaveBeenCalled();
 		expect(writeFiles).not.toHaveBeenCalled();
 	});
 
+	// Vendor rule: the Firecrawl cost of both scrapes plus 20 percent. One unknown cost gives the hold.
+	it.each([
+		// 7,500 x 1.2 / 1,000 is 9 cc.
+		{ mobile: MOBILE_OK, costUsdMicros: 7_500, finalCredits: 9 },
+		{
+			mobile: { ...MOBILE_OK, costUsdMicros: null },
+			costUsdMicros: null,
+			finalCredits: SITE_CAPTURE_CREDITS,
+		},
+	])("settles the child at $finalCredits cc for a scrape cost of $costUsdMicros", async ({
+		costUsdMicros,
+		finalCredits,
+		mobile,
+	}) => {
+		const { capture, metering } = await setup({ mobile });
+
+		await capture();
+
+		expect(metering.settle).toHaveBeenCalledWith(
+			"evt_child_1",
+			expect.objectContaining({
+				costUsdMicros,
+				finalCredits,
+				pricingSnapshot: expect.objectContaining({
+					creditsPerUnit: finalCredits,
+				}),
+				rawUsage: expect.objectContaining({
+					firecrawlScrapeIds: ["scrape-desktop", "scrape-mobile"],
+				}),
+			}),
+		);
+	});
+
 	it("keeps the desktop capture and settles one time when the mobile capture fails", async () => {
 		const { capture, metering } = await setup({
-			mobile: { message: "SCRAPE_TIMEOUT", status: "failed" },
+			mobile: {
+				billedCostUsdMicros: null,
+				message: "SCRAPE_TIMEOUT",
+				status: "failed",
+			},
 		});
 
 		const output = await capture();
@@ -249,12 +307,10 @@ describe("createCaptureSiteTool", () => {
 			],
 		});
 		expect(metering.settle).toHaveBeenCalledTimes(1);
+		// The failed mobile scrape billed nothing, so only the desktop cost counts: 5,000 x 1.2 / 1,000 is 6 cc.
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
-			expect.objectContaining({
-				costUsdMicros: 1980,
-				finalCredits: SITE_CAPTURE_CREDITS,
-			}),
+			expect.objectContaining({ costUsdMicros: 5_000, finalCredits: 6 }),
 		);
 		expect(metering.refund).not.toHaveBeenCalled();
 	});

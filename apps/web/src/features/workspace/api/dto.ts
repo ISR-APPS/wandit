@@ -9,9 +9,9 @@
 // Where this sits in the chat flow:
 //   - The demo chat path uses these chat types, rendered by
 //     components/chat/chat-message.tsx + generation-card.tsx.
-//   - The REAL chat path does NOT use these chat types. api/chat.services.ts
-//     and lib/use-project-chat.tsx import `ChatMessage` / `MessagePart` from
-//     @wandit/contracts instead (rendered by components/chat/real-message.tsx).
+//   - The REAL chat path does NOT use these chat types.
+//     components/chat/real-message.tsx imports `ChatMessage` from
+//     @wandit/contracts instead.
 //
 // NOTE (gotcha): that means TWO different `ChatMessage`/`MessagePart`/
 // `MessageRole` types currently coexist under the same names — this local one

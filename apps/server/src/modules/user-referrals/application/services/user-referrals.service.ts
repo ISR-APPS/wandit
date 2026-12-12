@@ -1,14 +1,16 @@
 /**
  * The user referral program: a user invites friends, and both get promo credits.
  * UserReferralsController calls `getSummary` and `claim`. The Trigger task `user-referral-sweep` calls `runSweep`.
- * It reads and writes through UserReferralsRepository, grants through CreditsService,
- * and reads the switch and the amounts from ProductSettingsService.
+ * It reads and writes through UserReferralsRepository, grants and revokes through CreditsService,
+ * and reads the switches and the amounts from ProductSettingsService.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
 	type ClaimUserReferralResponse,
 	centiCreditsToCredits,
+	isUserReferralProgramOn,
 	USER_REFERRAL_ACTIVATION_CAP,
+	USER_REFERRAL_PAID_CAP,
 	type UserReferralSummary,
 } from "@wandit/contracts";
 
@@ -25,6 +27,7 @@ import {
 	USER_REFERRAL_ACTIVATION_MIN_CENTI_CREDITS,
 	USER_REFERRAL_ACTIVATION_WINDOW_MS,
 	USER_REFERRAL_PAID_HOLD_MS,
+	USER_REFERRAL_PAID_REVOKE_WINDOW_MS,
 	type UserReferralReward,
 	userReferralStatus,
 } from "../../domain/user-referral-rules";
@@ -63,6 +66,8 @@ export type UserReferralSweepResult = {
 	activated: number;
 	/** Rewards that this run closed, with a grant or with a zero amount. */
 	delivered: number;
+	/** Paid rewards that this run took back after a refund. */
+	revoked: number;
 };
 
 /** The counters of a sweep in progress. `failed` counts the steps that threw. */
@@ -78,7 +83,7 @@ export class UserReferralsService {
 		@Inject(CreditsService)
 		private readonly credits: Pick<
 			CreditsService,
-			"grant" | "settledNetConsumedCentiCreditsByUser"
+			"grant" | "revoke" | "settledNetConsumedCentiCreditsByUser"
 		>,
 		@Inject(ProductSettingsService)
 		private readonly settings: Pick<ProductSettingsService, "get">,
@@ -86,13 +91,13 @@ export class UserReferralsService {
 
 	/**
 	 * The invite code, the totals, and the newest friends of the user.
-	 * The first call creates the code. Throws a 403 while the program is off.
+	 * The first call creates the code. Throws a 403 while the admin switch or the Starter pass gate is off.
 	 */
 	async getSummary(userId: string): Promise<UserReferralSummary> {
 		const settings = await this.settings.get();
 
-		// Kill switch: an admin turns the program off in the product settings.
-		if (!settings.userReferralsEnabled) {
+		// Kill switch: the program is off without the admin switch or without the Starter pass gate.
+		if (!isUserReferralProgramOn(settings)) {
 			throw new UserReferralsDisabledError();
 		}
 
@@ -139,14 +144,15 @@ export class UserReferralsService {
 	): Promise<ClaimUserReferralResponse> {
 		const settings = await this.settings.get();
 
-		// Kill switch: no new referral while the program is off.
-		if (!settings.userReferralsEnabled) {
+		// Product rule: the program needs the Starter pass gate.
+		// Without it, a new account spends the friend bonus with no payment.
+		if (!isUserReferralProgramOn(settings)) {
 			return { outcome: "rejected", reason: "disabled" };
 		}
 
-		// LIMIT: no same-IP rule and no device fingerprint. Carrier NAT in the target market gives
-		// false positives. A person with several Google accounts can farm small rewards up to the cap.
-		// Upgrade: a device signal at signup.
+		// LIMIT: no same-IP rule and no device fingerprint. Carrier NAT in the target market gives false positives.
+		// The friend bonus has no cap: the Starter pass gate makes each account pay 1 USD before it spends.
+		// A chain of accounts still earns one paid reward for each account. Upgrade: a device signal at signup.
 		const [referrerUserId, callerCreatedAt, existing, hasAffiliateAttribution] =
 			await Promise.all([
 				this.repository.findUserIdByCode(code),
@@ -213,45 +219,63 @@ export class UserReferralsService {
 
 	/**
 	 * One run of the Trigger task `user-referral-sweep`, each 5 minutes.
-	 * It marks first payments and activations, then delivers each due reward.
+	 * It revokes the paid rewards of refunded payments, also while the program is off.
+	 * While the program is on, it then marks first payments and activations and delivers each due reward.
 	 * Throws at the end when a step failed, so the Trigger run shows red and the next run tries again.
 	 */
 	async runSweep(now: Date): Promise<UserReferralSweepResult> {
-		const progress: SweepProgress = { activated: 0, delivered: 0, failed: 0 };
+		const progress: SweepProgress = {
+			activated: 0,
+			delivered: 0,
+			failed: 0,
+			revoked: 0,
+		};
 		const settings = await this.settings.get();
 
-		// Kill switch: while the program is off, the sweep marks nothing and pays nothing.
-		if (!settings.userReferralsEnabled) {
-			return { activated: 0, delivered: 0 };
-		}
-
-		// LIMIT: a chargeback after the 7-day hold leaves the paid reward with the referrer.
-		// Upgrade: a revoke from the billing refund hook.
-		await this.repository.markFirstPayments(now);
-
-		// LIMIT: full candidate walk each 5 min. Upgrade: mark at settle.
+		// Money rule: a refund takes the paid reward back, also while the program is off.
+		// LIMIT: a refund later than 180 days after the grant keeps the reward. Upgrade: a revoke call from the billing refund hook.
 		await this.forEachPage(
 			(after) =>
-				this.repository.listActivationCandidates({
+				this.repository.listPaidRewardRevokeCandidates({
 					after,
-					joinedAfter: new Date(
-						now.getTime() - USER_REFERRAL_ACTIVATION_WINDOW_MS,
+					grantedAfter: new Date(
+						now.getTime() - USER_REFERRAL_PAID_REVOKE_WINDOW_MS,
 					),
 					limit: SWEEP_PAGE_SIZE,
 				}),
-			(page) => this.markActivations(page, now, progress),
+			(page) => this.revokeDeadPaidRewards(page, progress),
 		);
 
-		// This walk comes after the two marks. A reward that a mark made due then goes out in the same run.
-		await this.forEachPage(
-			(after) =>
-				this.repository.listDueReferrals({
-					after,
-					limit: SWEEP_PAGE_SIZE,
-					paidOnOrBefore: new Date(now.getTime() - USER_REFERRAL_PAID_HOLD_MS),
-				}),
-			(page) => this.deliverDueRewards(page, now, progress),
-		);
+		// Kill switch: while the program is off, the sweep marks nothing and pays nothing.
+		if (isUserReferralProgramOn(settings)) {
+			await this.repository.markFirstPayments(now);
+
+			// LIMIT: full candidate walk each 5 min. Upgrade: mark at settle.
+			await this.forEachPage(
+				(after) =>
+					this.repository.listActivationCandidates({
+						after,
+						joinedAfter: new Date(
+							now.getTime() - USER_REFERRAL_ACTIVATION_WINDOW_MS,
+						),
+						limit: SWEEP_PAGE_SIZE,
+					}),
+				(page) => this.markActivations(page, now, progress),
+			);
+
+			// This walk comes after the two marks. A reward that a mark made due then goes out in the same run.
+			await this.forEachPage(
+				(after) =>
+					this.repository.listDueReferrals({
+						after,
+						limit: SWEEP_PAGE_SIZE,
+						paidOnOrBefore: new Date(
+							now.getTime() - USER_REFERRAL_PAID_HOLD_MS,
+						),
+					}),
+				(page) => this.deliverDueRewards(page, now, progress),
+			);
+		}
 
 		if (progress.failed > 0) {
 			throw new Error(
@@ -259,7 +283,11 @@ export class UserReferralsService {
 			);
 		}
 
-		return { activated: progress.activated, delivered: progress.delivered };
+		return {
+			activated: progress.activated,
+			delivered: progress.delivered,
+			revoked: progress.revoked,
+		};
 	}
 
 	/** Returns the code of the user. Creates it on the first call. */
@@ -434,6 +462,74 @@ export class UserReferralsService {
 		}
 	}
 
+	/** Revokes the paid reward of each referral of the page. One failure does not stop the others. */
+	private async revokeDeadPaidRewards(
+		page: UserReferralPageRow[],
+		progress: SweepProgress,
+	): Promise<void> {
+		for (const { referral } of page) {
+			try {
+				if (await this.revokePaidReward(referral.id)) {
+					progress.revoked += 1;
+				}
+			} catch (error) {
+				this.logSweepFailure(
+					"paid reward revoke",
+					referral.id,
+					error,
+					progress,
+				);
+			}
+		}
+	}
+
+	/**
+	 * Takes back the granted paid reward of one referral whose friend has no live payment.
+	 * The ledger revoke and the zero amount on the row are in one transaction.
+	 * Returns false when nothing is to revoke, for example after a revoke at the same time.
+	 */
+	private revokePaidReward(referralId: string): Promise<boolean> {
+		return this.repository.transaction(async (tx) => {
+			// The row lock makes two revokes of one reward run one after the other.
+			const referral = await this.repository.lockReferral(referralId, tx);
+
+			if (
+				referral === null ||
+				referral.paidGrantedAt === null ||
+				referral.paidCredits === 0 ||
+				(await this.repository.hasLivePersonalPayment(
+					referral.referredUserId,
+					tx,
+				))
+			) {
+				return false;
+			}
+
+			// The idempotency key makes a repeated revoke a no-op.
+			// The promo balance can go below zero, the same as after a top-up refund.
+			// LIMIT: a won dispute after the revoke does not pay the reward again. Upgrade: a second grant key for each cycle.
+			await this.credits.revoke(
+				userOwner(referral.referrerUserId),
+				referral.paidCredits,
+				{
+					bucket: "promo",
+					idempotencyKey: `user-referral:${referral.id}:paid:revoke`,
+					meta: {
+						reason: "user_referral_reward_revoke",
+						referralId: referral.id,
+					},
+				},
+				tx,
+			);
+			await this.repository.closePaidRewardAtZero(referral.id, tx);
+			this.logger.log(
+				`USER_REFERRAL_PAID_REWARD_REVOKED referralId=${referral.id}`,
+			);
+
+			return true;
+		});
+	}
+
 	/** Counts and logs one failed step of the sweep. The row stays due, and the next run tries it again. */
 	private logSweepFailure(
 		step: string,
@@ -452,6 +548,7 @@ export class UserReferralsService {
 	 * Closes one reward of one referral: the ledger grant and the `*_granted_at` stamp, in one transaction.
 	 * A zero amount gets the stamp and no grant, because `CreditsService.grant` refuses 0.
 	 * Returns false when the reward is not due, for example after a delivery at the same time.
+	 * Also returns false when a paid reward lost its payment in the hold: the mark is then cleared.
 	 */
 	private deliverReward(
 		referralId: string,
@@ -466,7 +563,20 @@ export class UserReferralsService {
 				return false;
 			}
 
-			const credits = await this.payableCentiCredits(referral, reward, tx);
+			// Product rule: a refund in the hold removes the payment mark.
+			// A later real payment marks the row again and starts a new hold.
+			if (
+				reward === "paid" &&
+				!(await this.repository.hasLivePersonalPayment(
+					referral.referredUserId,
+					tx,
+				))
+			) {
+				await this.repository.clearFirstPayment(referral.id, tx);
+				return false;
+			}
+
+			const credits = await this.payableCentiCredits(referral, reward, now, tx);
 
 			if (credits > 0) {
 				// One credit owner per transaction: `grant` takes the lock of this one pool.
@@ -505,10 +615,14 @@ export class UserReferralsService {
 		});
 	}
 
-	/** The final amount of one reward, in centi-credits. 0 when a product rule removes the reward. */
+	/**
+	 * The final amount of one reward, in centi-credits. 0 when a product rule removes the reward.
+	 * The caller holds the row lock of the referral. A paid reward also takes the referrer lock here.
+	 */
 	private async payableCentiCredits(
 		referral: UserReferralRow,
 		reward: UserReferralReward,
+		now: Date,
 		tx: UserReferralsTransaction,
 	): Promise<number> {
 		if (reward === "friend") {
@@ -524,23 +638,30 @@ export class UserReferralsService {
 			return 0;
 		}
 
-		// Product rule: the paid reward needs a personal top-up or plan payment with no refund after the hold.
-		if (
-			reward === "paid" &&
-			!(await this.repository.hasLivePersonalPayment(
-				referral.referredUserId,
-				tx,
-			))
-		) {
-			return 0;
-		}
-
 		// Product rule: the affiliate program wins. Its lock can land after the claim,
 		// so each referrer reward checks it again.
 		if (
 			await this.repository.hasAffiliateAttribution(referral.referredUserId, tx)
 		) {
 			return 0;
+		}
+
+		if (reward === "paid") {
+			// Lock: two deliveries must not count the cap of one referrer at the same time.
+			// The order is the referral row, then this lock. The billing financial queue runs one sweep at a time,
+			// so no other transaction takes the two locks in the other order.
+			await this.repository.lockReferrer(referral.referrerUserId, tx);
+			const payingPaidRewards = await this.repository.countPayingPaidRewards(
+				referral.referrerUserId,
+				new Date(now.getTime() - USER_REFERRAL_ACTIVATION_WINDOW_MS),
+				tx,
+			);
+
+			// Product rule: at most 10 paying paid rewards per referrer in a rolling 30 days.
+			// A second account of the referrer must not collect 100 credits for each top-up.
+			if (payingPaidRewards >= USER_REFERRAL_PAID_CAP) {
+				return 0;
+			}
 		}
 
 		return snapshot;

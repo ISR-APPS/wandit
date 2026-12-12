@@ -277,7 +277,7 @@ describe("commitTurn", () => {
 		const result = await commitTurn(sandbox, deps, INPUT);
 
 		const execs = execLog(provider);
-		expect(execs[0]).toBe(`${SAFE} add -A`);
+		expect(execs[0]).toContain(`${SAFE} add -A -- .`);
 		expect(execs[1]).toBe("git log -1 --format=%B");
 		// The fake joins command and args with a space; a real exec passes
 		// the message as one argv entry. Hooks stay off on the commit.

@@ -1051,9 +1051,19 @@ describe("CreditsService.consume admission requirePositiveBalance", () => {
 		expect(repository.rows).toHaveLength(1);
 	});
 
-	it("admits on the settled balance while a reserve hold dips the raw balance negative", async () => {
+	it.each([
+		{ outcome: "admits", parentHoldCredits: 0, requireUnheldBalance: false },
+		// The running hold is another page build.
+		{ outcome: "rejects", parentHoldCredits: 0, requireUnheldBalance: true },
+		// The running hold is the chat turn of the child page build.
+		{ outcome: "admits", parentHoldCredits: 1000, requireUnheldBalance: true },
+	])("$outcome on the settled balance while a reserve hold dips the raw balance negative (requireUnheldBalance $requireUnheldBalance, parent hold $parentHoldCredits cc)", async ({
+		outcome,
+		parentHoldCredits,
+		requireUnheldBalance,
+	}) => {
 		const { repository, service } = setup();
-		// 7 credits granted, then a 10-credit page-build hold: raw -300, settled 700.
+		// 7 credits granted, then a 10-credit hold: raw -300, settled 700.
 		repository.seed({
 			bucket: "plan",
 			delta: 700,
@@ -1074,13 +1084,21 @@ describe("CreditsService.consume admission requirePositiveBalance", () => {
 		});
 		repository.seedUsageEvent({ reservedCredits: 1000, userId: "user_1" });
 
-		await expect(
-			service.consume(userOwner("user_1"), 10, {
-				admission: "requirePositiveBalance",
-				idempotencyKey: "reserve:event_settled",
-				meta: { action: "chat" },
-			}),
-		).resolves.toMatchObject([{ delta: -10 }]);
+		const consume = service.consume(userOwner("user_1"), 10, {
+			admission: "requirePositiveBalance",
+			idempotencyKey: "reserve:event_settled",
+			meta: { action: "chat" },
+			parentHoldCredits,
+			requireUnheldBalance,
+		});
+
+		if (outcome === "admits") {
+			await expect(consume).resolves.toMatchObject([{ delta: -10 }]);
+		} else {
+			// A second page build does not start while the running hold uses the whole balance.
+			await expect(consume).rejects.toBeInstanceOf(InsufficientCreditsError);
+			expect(repository.rows).toHaveLength(3);
+		}
 	});
 
 	it("rejects below the raw stacking floor even with a positive settled balance", async () => {
@@ -1417,5 +1435,64 @@ describe("CreditsService.getSettledBalance", () => {
 			starterPassRequired: false,
 			topup: 700,
 		});
+	});
+});
+
+describe("CreditsService.assertPayerCanSpend", () => {
+	it.each([
+		["a pool with no Starter pass", 2000, true, "starter_pass_required"],
+		["a settled balance of 0", 0, false, null],
+	] as const)("refuses %s with a 402", async (_label, topup, passRequired, reason) => {
+		const { repository, service } = setup();
+		repository.seed({
+			bucket: "topup",
+			delta: topup,
+			kind: "topup",
+			userId: "user_1",
+		});
+		repository.starterPassRequired = passRequired;
+
+		const error = await service
+			.assertPayerCanSpend(userOwner("user_1"), "user_1", 1)
+			.catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(InsufficientCreditsError);
+		// SAFETY: the line above proves the class.
+		const response = (error as InsufficientCreditsError).getResponse();
+		expect(response).toMatchObject({
+			code: "INSUFFICIENT_CREDITS",
+			details: { payer: { isActor: true, kind: "user" } },
+		});
+		if (reason === null) {
+			expect(response).not.toHaveProperty("details.reason");
+		} else {
+			expect(response).toHaveProperty("details.reason", reason);
+		}
+	});
+
+	// A running hold dips the raw balance to -119 cc. The settled view still has 1 cc, so the payer passes.
+	it("admits a settled balance of 1 cc while a hold makes the raw balance negative", async () => {
+		const { repository, service } = setup();
+		repository.seed({
+			bucket: "topup",
+			delta: 1,
+			kind: "topup",
+			userId: "user_1",
+		});
+		repository.seed({
+			bucket: "topup",
+			delta: -120,
+			kind: "consume",
+			userId: "user_1",
+		});
+		repository.seedUsageEvent({
+			holdBucket: "topup",
+			reservedCredits: 120,
+			userId: "user_1",
+		});
+
+		await expect(
+			service.assertPayerCanSpend(userOwner("user_1"), "user_1", 1),
+		).resolves.toBeUndefined();
 	});
 });

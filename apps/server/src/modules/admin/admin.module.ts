@@ -32,6 +32,7 @@ import { AdminPagePreviewService } from "./application/services/admin-page-previ
 import { AdminProjectsService } from "./application/services/admin-projects.service";
 import { AdminPublicationsService } from "./application/services/admin-publications.service";
 import { AdminStatsService } from "./application/services/admin-stats.service";
+import { AdminUsageService } from "./application/services/admin-usage.service";
 import { AdminUsersService } from "./application/services/admin-users.service";
 import { AdminWebhookReplayService } from "./application/services/admin-webhook-replay.service";
 import {
@@ -48,6 +49,7 @@ import { AdminCreditGrantsRepository } from "./infrastructure/persistence/admin-
 import { AdminFunnelContactsRepository } from "./infrastructure/persistence/admin-funnel-contacts.repository";
 import { AdminOrganizationsRepository } from "./infrastructure/persistence/admin-organizations.repository";
 import { AdminOverviewRepository } from "./infrastructure/persistence/admin-overview.repository";
+import { AdminUsageRepository } from "./infrastructure/persistence/admin-usage.repository";
 import { AdminAnalyticsController } from "./presentation/http/controllers/admin-analytics.controller";
 import { AdminConversationsController } from "./presentation/http/controllers/admin-conversations.controller";
 import { AdminCostsController } from "./presentation/http/controllers/admin-costs.controller";
@@ -57,6 +59,7 @@ import { AdminOrganizationsController } from "./presentation/http/controllers/ad
 import { AdminProjectsController } from "./presentation/http/controllers/admin-projects.controller";
 import { AdminPublicationsController } from "./presentation/http/controllers/admin-publications.controller";
 import { AdminStatsController } from "./presentation/http/controllers/admin-stats.controller";
+import { AdminUsageController } from "./presentation/http/controllers/admin-usage.controller";
 import { AdminUsersController } from "./presentation/http/controllers/admin-users.controller";
 import { AdminWebhooksController } from "./presentation/http/controllers/admin-webhooks.controller";
 
@@ -72,6 +75,7 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 		AdminPublicationsController,
 		AdminUsersController,
 		AdminStatsController,
+		AdminUsageController,
 		AdminWebhooksController,
 	],
 	imports: [
@@ -105,6 +109,8 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 		AdminProjectsService,
 		AdminPublicationsService,
 		AdminStatsService,
+		AdminUsageRepository,
+		AdminUsageService,
 		AdminUsersService,
 		AdminWebhookReplayService,
 		AuditEventsRepository,

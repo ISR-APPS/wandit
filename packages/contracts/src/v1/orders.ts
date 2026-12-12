@@ -1,3 +1,8 @@
+/**
+ * Order contracts: payment order kinds and statuses, the domain order body, and the order API routes.
+ * The server orders module and the web orders feature import them.
+ * Only zod is called. Nothing here does I/O.
+ */
 import { z } from "zod";
 import { domainNameSchema, registrantSchema } from "./domains";
 import { isoDateTimeSchema, uuidSchema } from "./shared/primitives";
@@ -36,12 +41,14 @@ const checkoutReturnPathSchema = z
 		message: "Return path must not contain control characters",
 	});
 
+/** Body of POST `ordersRoutes.createDomain`. The orders controller parses it. Stored orders use their own metadata schema. */
 export const createDomainOrderBodySchema = z.object({
 	domain: domainNameSchema,
 	registrant: registrantSchema,
 	projectId: uuidSchema.optional(),
 	returnPath: checkoutReturnPathSchema.optional(),
-	whoisPrivacy: z.boolean().optional(),
+	// Product rule: the charge has no WHOIS privacy line, so the API refuses true.
+	whoisPrivacy: z.literal(false).optional(),
 });
 
 export type CreateDomainOrderBody = z.infer<typeof createDomainOrderBodySchema>;

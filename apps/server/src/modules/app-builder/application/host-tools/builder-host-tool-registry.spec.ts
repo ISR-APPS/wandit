@@ -14,6 +14,7 @@ function unusedMetering(): HostToolMetering {
 		captureGeneration: unused,
 		estimateMeasuredCost: unused,
 		refund: unused,
+		refundWithProviderCost: unused,
 		reserve: unused,
 		settle: unused,
 		usdMicrosPerCredit: 32_000,

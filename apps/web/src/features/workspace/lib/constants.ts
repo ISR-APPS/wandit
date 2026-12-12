@@ -17,7 +17,7 @@
  * workspace looks exactly how you left it. store.tsx reads/writes the first
  * key; helpers.ts + pages/workspace-page.tsx read/write the second. Nothing
  * here talks to the server — the actual chat traffic lives in
- * use-project-chat.tsx and api/chat.*.
+ * use-ai-chat.ts and api/chat.*.
  */
 
 // LucideIcon is just the TypeScript type for one icon component from the

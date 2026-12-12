@@ -35,6 +35,7 @@ import { creditsKeys } from "@/features/credits/api/credits.queries";
 import { domainKeys } from "@/features/domains/api/domains.queries";
 import { useReconcileSession } from "@/features/orders/api/orders.mutations";
 import { useOrderQuery } from "@/features/orders/api/orders.queries";
+import { trophiesKeys } from "@/features/trophies";
 import { useTranslation } from "@/lib/i18n";
 
 // The order and the top-up flows use the same cadence: one check each 3 s, for 3 min.
@@ -119,7 +120,7 @@ function PaymentReceivedFlow() {
 	);
 }
 
-/** Polls GET billing/topup/status until the webhook writes the receipt, then refreshes the balance once. */
+/** Polls GET billing/topup/status until the webhook writes the receipt, then refreshes the balance and the trophies once. */
 function TopupSuccessFlow({
 	sessionId,
 	onRetry,
@@ -147,6 +148,8 @@ function TopupSuccessFlow({
 		// The receipt and the ledger row commit in one transaction, so the balance is final now.
 		void queryClient.invalidateQueries({ queryKey: creditsKeys.all });
 		void queryClient.invalidateQueries({ queryKey: billingKeys.all });
+		// The action can unlock a trophy. The read stores it, and the toaster shows it.
+		void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 	}, [credited, queryClient]);
 
 	useEffect(() => {

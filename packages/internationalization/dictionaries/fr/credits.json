@@ -62,6 +62,8 @@
 		"web_search": "Recherche web",
 		"web_fetch": "Lecture de page web",
 		"site_capture": "Capture de site web",
+		"backend_hosting": "Hébergement du backend",
+		"app_hosting": "Hébergement de l'app",
 		"topup_adjust": "Ajustement du solde"
 	},
 	"activityStatus": {

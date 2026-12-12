@@ -4,7 +4,8 @@
  * end-of-turn promotion trigger.
  * Called by `turns.controller.ts`. It orders the side effects the issue
  * fixes: scope/engine checks first (404 before any credit moves), then the
- * clone tag check, the chat model lock, the model check (price row, disabled list), the monthly cap, the per-actor
+ * clone tag check, the chat model lock, the model check (price row, disabled list, the standard models of a
+ * payer that is not a paid owner), the monthly cap, the per-actor
  * turn limit, then the `agent_session` metering hold, then the session row, the project
  * lock, the turn row, the user message, and the task handoff. Every
  * failure after the hold refunds it.
@@ -35,13 +36,16 @@ import {
 	type CreateTurnRequest,
 	type CreateTurnResponse,
 	isActionAllowedInMode,
+	isStandardModel,
 	type ProductSettings,
+	STANDARD_MODEL_IDS,
 	type TurnEstimateResponse,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import type { V2Harness } from "@wandit/env/v2-harness";
 import { getErrorMessage } from "@wandit/observability/error";
 
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import {
 	creditPayerOf,
@@ -158,18 +162,21 @@ export const HARNESS_BY_ENV: Record<V2Harness, HarnessKind> = {
 
 /**
  * The model a new turn runs on: the pick, else `defaultModel` (null when unset).
- * `create` passes the chat lock there, else the deploy default.
+ * `create` passes the chat lock there. With no lock, it passes STANDARD_MODEL_IDS[0]
+ * for a payer that is not a paid owner, else the deploy default.
  * Throws 400 `V2_MODEL_DENIED` for a pick with no row in `LLM_MODEL_PRICES`,
  * and for a pick or default in `product_settings.v2DisabledModels`.
+ * Throws 403 `V2_MODEL_NEEDS_TOPUP` when `isStandardModelsOnly` and the model is not a standard model.
  * `create` and the V2 create-project route call it before any write.
  */
 export function resolvePickableModel(
 	pickedModel: string | undefined,
 	defaultModel: string | null,
 	disabledModels: readonly string[],
+	/** True when the payer is not a paid owner, from `PaidOwnerRepository.isPaidOwner`. */
+	isStandardModelsOnly: boolean,
 ): string | null {
-	// Product rule (pricing v8 D10): every priced model runs for every user.
-	// Credits bill the real provider cost, so a pick cannot under-bill.
+	// Credits bill the real provider cost, so a priced pick cannot under-bill.
 	if (pickedModel !== undefined && llmModelPrice(pickedModel) === undefined) {
 		throw modelDeniedError();
 	}
@@ -179,6 +186,10 @@ export function resolvePickableModel(
 	if (model !== null && disabledModels.includes(model)) {
 		throw modelDeniedError();
 	}
+	// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+	if (isStandardModelsOnly && (model === null || !isStandardModel(model))) {
+		throw modelNeedsTopupError();
+	}
 	return model;
 }
 
@@ -186,6 +197,13 @@ function modelDeniedError(): BadRequestException {
 	return new BadRequestException({
 		code: "V2_MODEL_DENIED",
 		message: "This model is not available",
+	});
+}
+
+function modelNeedsTopupError(): ForbiddenException {
+	return new ForbiddenException({
+		code: "V2_MODEL_NEEDS_TOPUP",
+		message: "Top up the wallet to use this model",
 	});
 }
 
@@ -233,6 +251,9 @@ export class TurnsService {
 		private readonly settings: {
 			get(): Promise<Pick<ProductSettings, "v2DisabledModels">>;
 		},
+		/** The paid-owner rule of the create check: a payer that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {
 		this.promoter = new TurnPromoter(this.turns, this.lock, this.starter);
 	}
@@ -249,7 +270,10 @@ export class TurnsService {
 	 * after its first turn keeps its model tier: another tier answers 409
 	 * V2_MODEL_LOCKED, a locked model with no price row 409 V2_MODEL_RETIRED.
 	 * The Fast row of the tier stays allowed in both directions, but not
-	 * while a card waits (409 V2_MODEL_LOCKED). A new
+	 * while a card waits (409 V2_MODEL_LOCKED). A payer that is not a paid
+	 * owner runs only the standard models: another model answers 403
+	 * V2_MODEL_NEEDS_TOPUP, and a send with no model and no lock runs
+	 * STANDARD_MODEL_IDS[0]. A new
 	 * message also starts an `error` or missing backend row again. With
 	 * `options.requestKey`, a retry answers the first turn before these gates.
 	 * A replay with another message answers 409 REQUEST_KEY_REUSED.
@@ -370,11 +394,17 @@ export class TurnsService {
 				});
 			}
 		}
+		const isStandardModelsOnly = !(await this.paidOwners.isPaidOwner(
+			subjectPayer(subject),
+		));
 		// A send with no model (the MCP `send_prompt` tool) runs on the lock.
+		// With no lock, a payer that is not a paid owner never falls to a premium V2_DEFAULT_MODEL.
 		const model = resolvePickableModel(
 			body.model,
-			lockedModel ?? defaultModel,
+			lockedModel ??
+				(isStandardModelsOnly ? STANDARD_MODEL_IDS[0] : defaultModel),
 			(await this.settings.get()).v2DisabledModels,
+			isStandardModelsOnly,
 		);
 		// A waiting card continues the paused process on its start model (runtime
 		// `pausedModel`). A Fast change now runs and bills on the old model.
@@ -769,6 +799,9 @@ export class TurnsService {
 			await this.recordTurnAudit("turn.end", turn.userId, turn, null, {
 				status: "canceled",
 			});
+			// Product rule (D42): the run closes its hold before its wip commit. A hold that
+			// is still reserved here belongs to a run that did not close it within the wait:
+			// a dead run, or a live run with a slow settle tail. The platform pays its tokens.
 			await this.refundHold(scope, turn.id);
 		}
 
@@ -1200,7 +1233,11 @@ export class TurnsService {
 		}
 	}
 
-	/** Refunds the still-reserved create hold; a settled one stays paid. */
+	/**
+	 * Refunds the still-reserved create hold; a settled one stays paid. A live run
+	 * settles its hold before its wip commit, so a reserved hold here belongs to a
+	 * turn that never ran or to a dead run (D42).
+	 */
 	private async refundHold(scope: ProjectScope, turnId: string): Promise<void> {
 		const event = await this.metering.findByIdempotencyKey(
 			`builder-turn:${turnId}`,

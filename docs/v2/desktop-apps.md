@@ -795,7 +795,8 @@ caller without access gets 404.
      URL of the manifest of the platform must exist (`requireBuildConfig`).
   5. Hold `DESKTOP_BUILD_CREDITS` with the idempotency key
      `desktop_build:<project id>:<request key>` (`desktop_build`, fixed
-     price, no parent).
+     price, no parent). The hold needs a spendable balance that covers the
+     full price (G6), else 402.
   6. In one transaction:
      - Take the advisory lock `desktop-builds:<credit owner>`, so two
        creates of one payer never both pass the count.
@@ -981,8 +982,9 @@ project id, so one build per project runs at a time. The task claims the
    deleted project; the task then stops and deletes the files. Then settle
    the hold.
 
-Any failure gives `failed` with a `desktopBuildErrorCodes` value and releases
-the hold. The staged and input objects are deleted.
+Any failure gives `failed` with a `desktopBuildErrorCodes` value. A
+`self_test_failed` failure settles the hold; every other failure releases
+it (section 11). The staged and input objects are deleted.
 
 macOS update archive. The macOS updater drops the first path part of each
 archive entry and unpacks it with no `..` check. Only the minisign signature
@@ -1277,23 +1279,40 @@ a redirect from the old host.
 
 ## 11. Credits
 
-One build holds `DESKTOP_BUILD_CREDITS` (operation `desktop_build`). A
-rebuild is a build, so it costs the same. `ready` settles the hold.
-`failed`, `blocked`, and `canceled` (also a canceled build of a deleted or
-suspended project) release it. The cancel route cannot stop a `signing`
-build (section 8), so a signed installer is never free. A cold Windows
-build takes about 35 minutes: 10 for tauri-cli and 25 for the shell
-(ESTIMATE). A cached Windows build takes about 8 minutes (ESTIMATE).
+One build holds `DESKTOP_BUILD_CREDITS` (operation `desktop_build`), a
+fixed value price (D32, founder answer G3). A rebuild is a build, so it
+costs the same. The create route admits the hold only when the spendable
+balance of the payer covers it (G6). `ready` settles the hold. A failed
+self-test (`self_test_failed`) also settles it: the fault is in the app
+migrations, it fails again on each retry, and GitHub bills the full run.
+Every other failure, `blocked`, and `canceled` (also a canceled build of a
+deleted or suspended project) release it. The cancel route cannot stop a
+`signing` build (section 8), so a signed installer is never free. A cold
+Windows build takes about 35 minutes: 10 for tauri-cli and 25 for the
+shell (ESTIMATE). A cached Windows build takes about 8 minutes (ESTIMATE).
 
 A macOS build has the same price (D36, `DESKTOP_BUILD_CREDITS` in
 packages/contracts). The settle row holds the platform
 (`rawUsage: { ciRunId, platform }`). A macOS runner minute costs $0.062. A
 cached macOS build takes 5 to 8 minutes, $0.31 to $0.50 (ESTIMATE). A cold
 macOS build takes 10 to 25 minutes, $0.62 to $1.55 (ESTIMATE), so it can
-cost more than its price of $0.80. A failed build refunds the hold, but
-GitHub bills the minutes. One payer has at most 2 live builds, so the worst
+cost more than its price of $0.80. A failed build (other than a failed
+self-test) refunds the hold, but GitHub bills the minutes. One payer has
+at most 2 live builds, so the worst
 case is about $7.44 per hour on macOS. The runbook counts these failures
 each week.
+
+Vendor cost record (founder rule F6). After the dispatch, the task reads
+the billed minutes of the GitHub run (`getBilledMinutes`). This value is
+the sum of the job times. GitHub rounds each job up to a full minute,
+and the task does the same. The task records minutes x
+`DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE` of the platform as the vendor
+cost. It writes this cost on the settle, and on the refund of a failure or
+of a task stop (`refundWithProviderCost`). The credits do not change.
+Before the dispatch, or when GitHub gives no job times, the cost is null
+and the refund is a plain refund. The refund of the cancel route records
+no cost. A failed read logs `desktop-build.billed-minutes-read-failed` and
+continues.
 
 The task leases the hold and renews the lease (heartbeat) after each step and
 at each poll. The lease TTL is 40 min, so the stale-hold sweep skips a live
@@ -1313,7 +1332,8 @@ Refund reasons:
   refund at once, also when staff lift the suspension before the next stop
   check (`suspension_lifted`, section 9).
 - `desktop_build_blocked`: a gate or secret finding.
-- `desktop_build_failed`: a failure of the task.
+- `desktop_build_failed`: a failure of the task, except `self_test_failed`,
+  which settles.
 
 A run that ends without a terminal write leaves the row live. The user
 cancels it, and the sweep refunds the hold after the lease ends.

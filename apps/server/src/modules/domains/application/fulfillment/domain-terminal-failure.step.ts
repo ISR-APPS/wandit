@@ -1,3 +1,10 @@
+/**
+ * Ends a domain purchase or setup that cannot succeed.
+ * It fails the row, refunds the order, and deletes the Cloudflare assets.
+ * DomainPurchaseOrchestrator, DomainConfigurationRunner, and DomainPurchaseFailureFinalizer call it.
+ * It reaches the order fence, the refund task, and the repositories through its dependencies.
+ * A domain that the registrar already registered gets a staff note and no refund.
+ */
 import type { DomainStatus } from "@wandit/contracts";
 
 import {
@@ -15,6 +22,10 @@ import {
 	domainFailureSummary,
 	MissingDomainPaymentOrderError,
 } from "./domain-fulfillment.errors";
+
+/** Row error of a registered domain whose setup failed. The customer sees it on the domain card. */
+const REGISTERED_DOMAIN_SETUP_FAILED =
+	"Domain is registered, but its setup did not finish. Support completes it.";
 
 export type DomainTerminalFailureResult = {
 	status: "active" | "failed" | "unchanged";
@@ -45,6 +56,11 @@ type DomainTerminalFailureDependencies = {
 		transaction: unknown,
 	): Promise<DomainFulfillmentOrder | null>;
 	markOrderFulfilled(orderId: string): Promise<unknown>;
+	/** Writes a staff note on an order that keeps its money. Null when the order is not `paid` or `fulfilling`. */
+	recordPaidOrderReviewNote(
+		orderId: string,
+		note: string,
+	): Promise<DomainFulfillmentOrder | null>;
 	reportError(error: unknown, tags: DomainTerminalFailureErrorTags): void;
 	updateDomainIfStatus(
 		domainId: string,
@@ -113,10 +129,14 @@ export class DomainTerminalFailureStep {
 					this.reportError(lockedDomain.id, orderId, error);
 				}
 
+				// Product rule: Name.com cannot undo a registration, and the customer keeps the name for one year.
+				// A registered domain gets a staff review, never an automatic refund.
+				const isRegistered = lockedDomain.providerDomainId !== null;
 				const needsRefund =
-					order.status === "paid" ||
-					order.status === "fulfilling" ||
-					order.status === "failed";
+					!isRegistered &&
+					(order.status === "paid" ||
+						order.status === "fulfilling" ||
+						order.status === "failed");
 
 				if (needsRefund) {
 					await this.dependencies.dispatchRefund(orderId, failure);
@@ -128,10 +148,15 @@ export class DomainTerminalFailureStep {
 						: await this.dependencies.updateDomainIfStatus(
 								lockedDomain.id,
 								["registering", "configuring"],
-								{ error: failure, isPrimary: false, status: "failed" },
+								{
+									error: isRegistered
+										? REGISTERED_DOMAIN_SETUP_FAILED
+										: failure,
+									isPrimary: false,
+									status: "failed",
+								},
 								transaction,
 							);
-
 				if (
 					needsRefund &&
 					(order.status === "paid" || order.status === "fulfilling")
@@ -155,6 +180,17 @@ export class DomainTerminalFailureStep {
 
 		if (current.status !== "failed") {
 			return { status: "unchanged" };
+		}
+
+		// The order of a registered domain keeps its money, so staff must finish the setup.
+		// The note write uses its own connection, so it must wait until the fence releases the order row.
+		// Each call writes the note. A retry after a failed write then adds it.
+		// The text does not change on a replay, so the SQL position() check keeps one copy.
+		if (current.providerDomainId !== null) {
+			await this.dependencies.recordPaidOrderReviewNote(
+				orderId,
+				`Manual review required: domain ${current.name} is registered, but its setup did not finish. No automatic refund.`,
+			);
 		}
 
 		await bestEffortDeleteCustomHostname(current, this.dependencies);

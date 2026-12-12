@@ -1,8 +1,8 @@
 /**
  * Publish contract of a V2 app: the name of its user Worker, the fields of
  * the KV host pointer, and the reason codes of a suspended app.
- * The publish-app task (WANDIT-178), the domains pipeline, and the admin
- * suspend switch (WANDIT-181) write the pointer. The edge Worker (apps/edge/src/index.ts) reads it and
+ * The publish-app task (WANDIT-178), the domains pipeline, the admin suspend
+ * switch (WANDIT-181), and the `app-hosting` task write the pointer. The edge Worker (apps/edge/src/index.ts) reads it and
  * imports this file by its path. No zod here: a schema call cannot be
  * tree-shaken, and it would put zod into the edge bundle.
  */
@@ -34,7 +34,8 @@ export const suspendedReasonCodes = [
 	"legal_notice",
 	// The app breaks the terms of service in another way.
 	"tos_violation",
-	// The account has an unpaid balance.
+	// The payer has no credits. The `app-hosting` task sets it after the grace
+	// period and lifts it after a top-up. Staff can also set it.
 	"billing",
 	// Staff hold the app while they check a report.
 	"manual_review",

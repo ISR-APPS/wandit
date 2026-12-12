@@ -9,7 +9,18 @@ import {
 	type CreditKind,
 	type PaginationQuery,
 } from "@wandit/contracts";
-import { and, desc, eq, gte, inArray, isNull, or, sql } from "@wandit/db";
+import {
+	and,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNull,
+	notInArray,
+	or,
+	type SQL,
+	sql,
+} from "@wandit/db";
 import { productSettings, starterPasses } from "@wandit/db/schema/billing";
 import {
 	aiUsageEvents,
@@ -80,6 +91,33 @@ export type CreditActivityRow =
 
 type AiUsageOperationValue = (typeof aiUsageOperation.enumValues)[number];
 type AiUsageStatusValue = (typeof aiUsageStatus.enumValues)[number];
+
+/**
+ * Fixed-price builds. A build hold settles at its full price or refunds in full, so getSpendableBalance counts it as spent.
+ * MeteringService.reserveWithReplay admits these builds only when the spendable balance covers the full hold (founder rule G6).
+ */
+export const FIXED_PRICE_BUILD_OPERATIONS: readonly AiUsageOperationValue[] = [
+	"mobile_build",
+	"desktop_build",
+];
+
+/**
+ * No budget read stops these holds, and they can spend the full hold. getSpendableBalance counts them as spent.
+ * A device session (mobile_preview) holds up to 92 minutes and never reports live spend.
+ */
+const SPENT_AT_RESERVE_OPERATIONS: readonly AiUsageOperationValue[] = [
+	...FIXED_PRICE_BUILD_OPERATIONS,
+	"mobile_preview",
+];
+
+/**
+ * These runs stop when MeteringService.reportLiveSpend reads a pool budget of 0 or less.
+ * So only their unspent part can pay a fixed-price build. getBuildAdmissionBalance adds back only these holds.
+ */
+const POOL_BUDGET_OPERATIONS: readonly AiUsageOperationValue[] = [
+	"agent_session",
+	"page_build",
+];
 
 type RawActivityRow = {
 	bucket: string | null;
@@ -367,6 +405,49 @@ export class CreditsRepository {
 			starterPassRequired: row?.starter_pass_required === true,
 			topup,
 		};
+	}
+
+	/**
+	 * The centi-credits the pool of `owner` can still spend: the ledger balance plus the unspent part
+	 * of each in-flight hold (reserved_credits - live_spend_credits). It can be below 0.
+	 * One statement gives one snapshot under READ COMMITTED. A hold with no live spend counts as fully unspent.
+	 * A build hold or a device-session hold (SPENT_AT_RESERVE_OPERATIONS) counts as spent.
+	 */
+	async getSpendableBalance(
+		owner: CreditOwner,
+		client: CreditsDbClient = this.db,
+	): Promise<number> {
+		return this.readSpendableBalance(
+			this.buildSpendableBalanceQuery(owner, "live_budget"),
+			client,
+		);
+	}
+
+	/**
+	 * The centi-credits that a fixed-price build can use (founder rule G6): the ledger balance plus the
+	 * unspent part of the holds of POOL_BUDGET_OPERATIONS only. Every other in-flight hold counts as spent.
+	 * MeteringService.reserveWithReplay reads it after the build debit. It can be below 0.
+	 */
+	async getBuildAdmissionBalance(
+		owner: CreditOwner,
+		client: CreditsDbClient = this.db,
+	): Promise<number> {
+		return this.readSpendableBalance(
+			this.buildSpendableBalanceQuery(owner, "build_admission"),
+			client,
+		);
+	}
+
+	private async readSpendableBalance(
+		query: SQL,
+		client: CreditsDbClient,
+	): Promise<number> {
+		const result = await client.execute<{
+			spendable: number | string | null;
+		}>(query);
+
+		// Postgres answers a bigint sum as a string.
+		return Number(result.rows[0]?.spendable ?? 0);
 	}
 
 	/**
@@ -836,6 +917,34 @@ export class CreditsRepository {
 					this.usageEventOwnerPredicate(owner),
 				),
 			);
+	}
+
+	// Kept as a builder so a PGlite spec can run the real statement.
+	// "live_budget": a build or a device session never reports live spend, so its hold adds nothing back.
+	// Without this filter, a running build or device session lets a second build or a turn spend the same credits.
+	// "build_admission": only a hold that stops on the pool budget adds back. Any other hold can still spend its full reserve.
+	private buildSpendableBalanceQuery(
+		owner: CreditOwner,
+		purpose: "live_budget" | "build_admission",
+	) {
+		const unspentHoldFilter =
+			purpose === "live_budget"
+				? notInArray(aiUsageEvents.operation, [...SPENT_AT_RESERVE_OPERATIONS])
+				: inArray(aiUsageEvents.operation, [...POOL_BUDGET_OPERATIONS]);
+
+		return sql`
+			select (
+				select coalesce(sum(${creditLedger.delta}), 0)
+				from ${creditLedger}
+				where ${this.ledgerOwnerPredicate(owner)}
+			) + (
+				select coalesce(sum(${aiUsageEvents.reservedCredits} - coalesce(${aiUsageEvents.liveSpendCredits}, 0)), 0)
+				from ${aiUsageEvents}
+				where ${this.inflightUsageEventPredicate()}
+					and ${this.usageEventOwnerPredicate(owner)}
+					and ${unspentHoldFilter}
+			) as spendable
+		`;
 	}
 
 	private poolOwnerPredicate(owner: CreditOwner) {

@@ -1,3 +1,9 @@
+/**
+ * Drizzle access to `payment_orders`, the one-time Stripe orders (today only domain registrations).
+ * OrdersService, OrderRefundsService, and the Trigger runtimes of domain fulfillment,
+ * order refunds, and billing maintenance call it.
+ * The fence methods take the `domain-order:` advisory lock before the row lock.
+ */
 import { Inject, Injectable } from "@nestjs/common";
 import type { PaymentOrderKind, PaymentOrderStatus } from "@wandit/contracts";
 import { and, asc, eq, inArray, isNull, or, sql } from "@wandit/db";
@@ -664,6 +670,35 @@ export class PaymentOrdersRepository {
 				and(
 					eq(paymentOrders.id, orderId),
 					eq(paymentOrders.status, "refunded"),
+				),
+			)
+			.returning();
+
+		return row ?? null;
+	}
+
+	/**
+	 * Writes a staff note on an order that keeps its money (status `paid` or `fulfilling`).
+	 * The customer also sees the note as `order.error`. An earlier note stays, and the same note is not added twice.
+	 * DomainTerminalFailureStep calls it when a registered domain fails its setup. Null when the status guard refuses.
+	 */
+	async recordPaidOrderReviewNote(
+		orderId: string,
+		note: string,
+	): Promise<PaymentOrderRow | null> {
+		const [row] = await this.db
+			.update(paymentOrders)
+			.set({
+				fulfillmentError: sql`CASE
+					WHEN coalesce(${paymentOrders.fulfillmentError}, '') = '' THEN ${note}
+					WHEN position(${note} in ${paymentOrders.fulfillmentError}) > 0 THEN ${paymentOrders.fulfillmentError}
+					ELSE ${paymentOrders.fulfillmentError} || ' ' || ${note}
+				END`,
+			})
+			.where(
+				and(
+					eq(paymentOrders.id, orderId),
+					inArray(paymentOrders.status, ["paid", "fulfilling"]),
 				),
 			)
 			.returning();

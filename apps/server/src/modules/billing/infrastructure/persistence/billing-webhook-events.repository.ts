@@ -1,5 +1,9 @@
+/**
+ * Reads and writes the `billing_webhook_events` rows through Drizzle: insert, claim, retry, dead-letter, and settle.
+ * StripeWebhookProcessor, BillingWebhookRetryService, and AdminWebhookReplayService call it.
+ */
 import { Inject, Injectable } from "@nestjs/common";
-import { and, asc, eq, isNull, lt, or, sql } from "@wandit/db";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "@wandit/db";
 import { billingWebhookEvents } from "@wandit/db/schema/billing";
 import type Stripe from "stripe";
 
@@ -11,6 +15,23 @@ import {
 export type BillingWebhookEventRow = typeof billingWebhookEvents.$inferSelect;
 export type BillingWebhookClaimOptions = {
 	maxAttempts?: number;
+};
+
+/** One row of listUnsettled. The admin Billing ops card shows it with a Replay button. */
+export type UnsettledBillingWebhookEvent = Pick<
+	BillingWebhookEventRow,
+	| "attemptCount"
+	| "createdAt"
+	| "deadLetteredAt"
+	| "error"
+	| "id"
+	| "status"
+	| "type"
+> & {
+	/** Stripe id of data.object, for example cs_, in_, ch_, or du_. Null when the payload has none. */
+	objectId: string | null;
+	/** metadata.userId of data.object. Null when the object has none. */
+	userId: string | null;
 };
 
 @Injectable()
@@ -125,6 +146,45 @@ export class BillingWebhookEventsRepository {
 			.limit(input.limit);
 	}
 
+	/**
+	 * Lists the newest events that are not settled: failed, or received or processing for too long.
+	 * The ids come from the stored Stripe payload, so the admin can find the payment and the user.
+	 */
+	listUnsettled(limit: number): Promise<UnsettledBillingWebhookEvent[]> {
+		return this.db
+			.select({
+				attemptCount: billingWebhookEvents.attemptCount,
+				createdAt: billingWebhookEvents.createdAt,
+				deadLetteredAt: billingWebhookEvents.deadLetteredAt,
+				error: billingWebhookEvents.error,
+				id: billingWebhookEvents.id,
+				objectId: sql<
+					string | null
+				>`${billingWebhookEvents.payload} #>> '{data,object,id}'`,
+				status: billingWebhookEvents.status,
+				type: billingWebhookEvents.type,
+				userId: sql<
+					string | null
+				>`${billingWebhookEvents.payload} #>> '{data,object,metadata,userId}'`,
+			})
+			.from(billingWebhookEvents)
+			.where(
+				or(
+					eq(billingWebhookEvents.status, "failed"),
+					and(
+						inArray(billingWebhookEvents.status, ["received", "processing"]),
+						// The retry sweep runs every 10 minutes. A younger received or processing row is still in its first attempt.
+						lt(
+							billingWebhookEvents.createdAt,
+							sql`now() - interval '10 minutes'`,
+						),
+					),
+				),
+			)
+			.orderBy(desc(billingWebhookEvents.createdAt))
+			.limit(limit);
+	}
+
 	async markDeadLettered(
 		eventId: string,
 		maxAttempts: number,
@@ -200,6 +260,8 @@ export class BillingWebhookEventsRepository {
 				error,
 				processedAt: new Date(),
 				status,
+				// A replay that succeeds settles the event, so it leaves the dead-letter count of the admin analytics.
+				...(status === "failed" ? {} : { deadLetteredAt: null }),
 			})
 			.where(
 				and(

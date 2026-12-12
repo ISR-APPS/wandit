@@ -151,9 +151,10 @@ export async function endLostTurn(
 			),
 		);
 	}
-	// The same rule as a failed or canceled run: the reserved hold goes back,
-	// and the checkpoint debits of the work that ran stay paid. The refund
-	// returns the credits to the pool that the hold row names.
+	// Product rule (D42): the run died, so the platform pays its tokens. The refund
+	// returns the reserve and every checkpoint debit to the pool that the hold row names.
+	// LIMIT: a dead run is free also when its tokens changed files in a warm sandbox.
+	// Upgrade: settle from the proxy rows.
 	await step("refund", async () => {
 		const hold = await deps.metering.findByIdempotencyKeyAnyPayer(
 			`builder-turn:${row.id}`,

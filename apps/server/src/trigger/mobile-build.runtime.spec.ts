@@ -7,7 +7,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { EasBuild, EasBuildStatus } from "@wandit/contracts";
+import {
+	EAS_ANDROID_BUILD_COST_USD_MICROS,
+	type EasBuild,
+	type EasBuildStatus,
+} from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
 import { statusesThatMayMoveTo } from "../modules/app-builder/domain/mobile-build";
@@ -89,6 +93,7 @@ function holdEvent(status: AiUsageEvent["status"]): AiUsageEvent {
 		id: HOLD_ID,
 		idempotencyKey: `mobile_build:${BUILD_ID}`,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -193,7 +198,12 @@ class FakeMetering {
 	readonly calls: string[] = [];
 	readonly keys: string[] = [];
 	readonly settleCalls: Parameters<MeteringService["settle"]>[] = [];
-	readonly refundCalls: { eventId: string; reason: string }[] = [];
+	/** `providerCostUsdMicros` is set only on a `refundWithProviderCost` call. */
+	readonly refundCalls: {
+		eventId: string;
+		reason: string;
+		providerCostUsdMicros?: number;
+	}[] = [];
 
 	/** Every call except the hold lookup: the lease and money writes. */
 	get writeCalls(): string[] {
@@ -248,6 +258,20 @@ class FakeMetering {
 	): Promise<AiUsageEvent> {
 		this.calls.push("refund");
 		this.refundCalls.push({ eventId, reason });
+		if (this.refundError !== null) {
+			throw this.refundError;
+		}
+		this.hold = holdEvent("refunded");
+		return this.hold;
+	}
+
+	async refundWithProviderCost(
+		eventId: string,
+		providerCostUsdMicros: number,
+		reason: string,
+	): Promise<AiUsageEvent> {
+		this.calls.push("refundWithProviderCost");
+		this.refundCalls.push({ eventId, providerCostUsdMicros, reason });
 		if (this.refundError !== null) {
 			throw this.refundError;
 		}
@@ -464,7 +488,7 @@ describe("runMobileBuild", () => {
 			[
 				HOLD_ID,
 				{
-					costUsdMicros: null,
+					costUsdMicros: EAS_ANDROID_BUILD_COST_USD_MICROS,
 					finalCredits: MOBILE_BUILD_CREDITS,
 					pricing: "direct",
 					pricingSnapshot: {
@@ -563,8 +587,13 @@ describe("runMobileBuild", () => {
 			errorCode: "eas_errored",
 			errorMessage: "Gradle build failed",
 		});
+		// EAS ran the build, so the refund keeps its cost.
 		expect(ctx.metering.refundCalls).toEqual([
-			{ eventId: HOLD_ID, reason: "mobile_build_failed" },
+			{
+				eventId: HOLD_ID,
+				providerCostUsdMicros: EAS_ANDROID_BUILD_COST_USD_MICROS,
+				reason: "mobile_build_failed",
+			},
 		]);
 		expect(ctx.metering.settleCalls).toEqual([]);
 		expect(ctx.captures.map((capture) => capture.tags)).toEqual([

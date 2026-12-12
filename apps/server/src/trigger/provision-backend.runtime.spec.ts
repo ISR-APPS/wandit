@@ -67,7 +67,7 @@ type CreateProjectCall = {
 	projectId: string;
 	region: SupabaseRegion;
 	dbPassword: string;
-	instanceSize: SupabaseInstanceSize;
+	instanceSize: SupabaseInstanceSize | null;
 };
 
 type AuthConfigCall = {
@@ -225,6 +225,7 @@ function createClientFake(statuses: SupabaseProjectStatus[]) {
 			async (_projectId: string): Promise<string | null> => null,
 		),
 		deleteProject: vi.fn(async (_scope: BackendRef) => undefined),
+		pauseProject: vi.fn(async (_scope: BackendRef) => undefined),
 		restoreProject: vi.fn(async (_scope: BackendRef) => undefined),
 		runSql: vi.fn(async (scope: BackendRef, sql: string) => {
 			sqlCalls.push({ scope, sql });
@@ -295,7 +296,7 @@ function setup(
 			return "evt-1";
 		},
 		client: options.noClient ? null : client,
-		instanceSize: "micro" as const,
+		instanceSize: null,
 		logger,
 		now: () => fakeNow,
 		previewDomain:
@@ -339,7 +340,7 @@ describe("runProvisionBackend", () => {
 		const create = client.createCalls[0];
 		expect(create?.projectId).toBe(PROJECT_ID);
 		expect(create?.region).toBe("eu-west-3");
-		expect(create?.instanceSize).toBe("micro");
+		expect(create?.instanceSize).toBeNull();
 		const dbPassword = create?.dbPassword ?? "";
 		expect(dbPassword).toHaveLength(43);
 		expect(backends.markCreated).toHaveBeenCalledWith(PROJECT_ID, REQUEST_KEY, {
@@ -571,15 +572,29 @@ describe("runProvisionBackend", () => {
 		expect(backends.markActive).not.toHaveBeenCalled();
 	});
 
-	it("answers skipped and writes no audit row when the project was deleted during provisioning", async () => {
-		const { audits, backends, deps } = setup(backendRow(), {
+	it.each([
+		// The row is `deleting` with this ref.
+		{ mover: "a project delete", moved: { status: "deleting" }, pauses: 1 },
+		// A retry owns the row and the same ref: its backend keeps running.
+		{ mover: "a retry", moved: { requestKey: "req-key-2" }, pauses: 0 },
+	] as const)("answers skipped and pauses the project $pauses times when $mover moves the row during the run", async ({
+		moved,
+		pauses,
+	}) => {
+		const row = backendRow();
+		const { audits, backends, client, deps } = setup(row, {
 			statuses: ["ACTIVE_HEALTHY"],
 		});
-		backends.markActive.mockResolvedValue(false);
+		// The move lands while the run reads the keys, before `markActive`.
+		client.getApiKeys.mockImplementationOnce(async () => {
+			Object.assign(row, moved);
+			return { anonKey: ANON_KEY };
+		});
 
 		const result = await runProvisionBackend(deps, INPUT);
 
 		expect(result).toEqual({ outcome: "skipped", failureCode: null });
+		expect(client.pauseProject).toHaveBeenCalledTimes(pauses);
 		expect(audits).toEqual([]);
 		expect(backends.markError).not.toHaveBeenCalled();
 	});
@@ -981,20 +996,20 @@ describe("runProvisionBackend sign-up code email", () => {
 });
 
 describe("instanceSizeFromEnv", () => {
-	it("parses the env value and falls back to micro", () => {
+	// Null means Nano: the only size that scales to zero and that the rate card prices.
+	it.each([
+		{ value: undefined, size: null, warns: 0 },
+		{ value: "nano", size: null, warns: 0 },
+		{ value: "huge", size: null, warns: 1 },
+		{ value: "small", size: "small", warns: 0 },
+	] as const)("maps $value to $size", ({ value, size, warns }) => {
 		const logger: SandboxLogger = {
 			error: vi.fn(),
 			info: vi.fn(),
 			warn: vi.fn(),
 		};
 
-		expect(instanceSizeFromEnv(undefined, logger)).toBe("micro");
-		expect(instanceSizeFromEnv("small", logger)).toBe("small");
-		expect(instanceSizeFromEnv("huge", logger)).toBe("micro");
-		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(logger.warn).toHaveBeenCalledWith(
-			"supabase.provisioning.instance-size-invalid",
-			{ value: "huge" },
-		);
+		expect(instanceSizeFromEnv(value, logger)).toBe(size);
+		expect(logger.warn).toHaveBeenCalledTimes(warns);
 	});
 });

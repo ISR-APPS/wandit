@@ -1,6 +1,7 @@
 /**
  * The user detail page and the dialogs for its staff actions.
  * The route /users/$userId renders it. It reads useUserQuery and gates each dialog by permission.
+ * A role with costs:read also sees the Costs card of the personal pool.
  */
 import { Link } from "@tanstack/react-router";
 import { isStaffRole } from "@wandit/contracts";
@@ -21,6 +22,7 @@ import {
 	useAdminPermission,
 } from "@/features/auth/lib/permissions";
 import { useSession } from "@/features/auth/lib/session";
+import { UsageCostsCard } from "@/features/conversations";
 import { RecordTopupDialog } from "@/features/offline-billing";
 import { useChangeUserStarterPassMutation } from "@/features/users/api/users.mutations";
 import { useUserQuery } from "@/features/users/api/users.queries";
@@ -33,6 +35,7 @@ import { UserDetailHeader } from "@/features/users/components/detail/user-detail
 import { UserDetailSkeleton } from "@/features/users/components/detail/user-detail-skeleton";
 import { UserMetrics } from "@/features/users/components/detail/user-metrics";
 import { UserSubscriptionCard } from "@/features/users/components/detail/user-subscription-card";
+import { UserTrophiesCard } from "@/features/users/components/detail/user-trophies-card";
 import { UserWorkspacesCard } from "@/features/users/components/detail/user-workspaces-card";
 import { GrantCreditsDialog } from "@/features/users/components/grant-credits-dialog";
 import { isApiClientError } from "@/lib/api-client";
@@ -57,6 +60,7 @@ export function UserDetailPage({ userId }: UserDetailPageProps) {
 	const canSetRole = useAdminPermission({ users: ["set-role"] });
 	const canBan = useAdminPermission({ users: ["ban"] });
 	const canManageBilling = useAdminPermission({ billing: ["manage"] });
+	const canReadCosts = useAdminPermission({ costs: ["read"] });
 	const starterPassMutation = useChangeUserStarterPassMutation();
 
 	if (userQuery.isLoading) {
@@ -160,11 +164,14 @@ export function UserDetailPage({ userId }: UserDetailPageProps) {
 
 			<UserWorkspacesCard workspaces={user.workspaces} />
 
-			<UserActivityPanel
-				userId={user.id}
-				projectsCount={user.projectsCount}
-				creditLedger={user.creditLedger}
-			/>
+			<UserTrophiesCard userId={user.id} />
+
+			<UserActivityPanel userId={user.id} projectsCount={user.projectsCount} />
+
+			{/* The usage and cost check routes need costs:read. The server checks it again. */}
+			{canReadCosts ? (
+				<UsageCostsCard key={user.id} scope={{ kind: "user", id: user.id }} />
+			) : null}
 
 			{canGrantCredits ? (
 				<GrantCreditsDialog

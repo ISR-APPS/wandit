@@ -1,8 +1,9 @@
 /**
  * Custom domain use cases of the API: search, purchase prep, attach, verify,
- * activation, auto-renew, primary, detach, and transfer unlock.
- * `DomainsController`, `OrdersService`, and `AdminProjectsService` call it.
- * It calls the repository, Name.com, Cloudflare, Trigger, and the domain hook.
+ * activation, auto-renew, primary, detach, transfer unlock, and the release on project delete.
+ * `DomainsController`, `OrdersService`, `AdminProjectsService`, and `ProjectsService` call it.
+ * It calls the repository, Name.com, Cloudflare, Trigger, the domain hook,
+ * and PaidOwnerRepository for the external attach gate.
  */
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable, type Logger, Optional } from "@nestjs/common";
@@ -32,6 +33,8 @@ import {
 import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 import { findPhishingTerm } from "../../../app-builder/domain/publish-gate/phishing-rules";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { ownerFromIds } from "../../../credits/domain/credit-owner";
 import {
 	type ProjectScope,
 	projectOwnerColumns,
@@ -44,6 +47,7 @@ import {
 	wwwCnameTrafficRecord,
 } from "../../domain/domain-provisioning-rules";
 import {
+	CustomDomainPaidOwnerRequiredError,
 	CustomHostnameMissingError,
 	DomainBlockedError,
 	DomainNotAvailableError,
@@ -122,6 +126,8 @@ export class DomainsService {
 		private readonly logger: DomainLogger,
 		@Inject(DOMAIN_TASK_DISPATCHER)
 		private readonly domainTaskDispatcher: DomainTaskDispatcher,
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 		@Optional()
 		@Inject(PROJECT_DOMAIN_HOOK)
 		private readonly projectDomainHook: ProjectDomainHook | null = null,
@@ -244,6 +250,16 @@ export class DomainsService {
 			return this.serveRelinkedPurchase(relinked, projectId, scope);
 		}
 
+		// Product rule: each Cloudflare hostname costs money each month, so only a paid owner connects an external domain.
+		// In a personal scope `attacher.userId` is the workspace owner, so this checks the pool of the project.
+		if (
+			!(await this.paidOwners.isPaidOwner(
+				ownerFromIds(attacher.userId, attacher.organizationId),
+			))
+		) {
+			throw new CustomDomainPaidOwnerRequiredError();
+		}
+
 		const registration = await this.domainRegistrationCheckService.check(
 			parsed.name,
 		);
@@ -262,6 +278,9 @@ export class DomainsService {
 		let customHostnameId: string | null = null;
 
 		try {
+			// LIMIT: the hosting meter bills only the hostnames of a live V2 app. The hostnames
+			// of a V1 page or of an app that is not live are a platform cost.
+			// Upgrade: a daily debit line for each of those hostnames too.
 			const hostname =
 				await this.customHostnameService.findOrCreateCustomHostname(
 					parsed.name,
@@ -508,6 +527,61 @@ export class DomainsService {
 	async detach(id: string, scope: ProjectScope): Promise<DetachDomainResponse> {
 		const row = await this.domainsRepository.getByIdForScope(id, scope);
 
+		await this.releaseHostAssets(row);
+		const updated = await this.domainsRepository.detach(id, scope);
+
+		// Only an active domain is in the login URLs of the app.
+		if (row.status === "active" && row.projectId) {
+			await this.syncProjectDomains(row.projectId, row.id);
+		}
+
+		return { domain: mapDomain(updated) };
+	}
+
+	/**
+	 * Frees the Cloudflare assets of each domain of a deleted project and unlinks the rows.
+	 * ProjectsService.delete calls it after the soft delete, for every engine.
+	 * It deletes a never-verified external row. The zone and the registration stay.
+	 */
+	async releaseProjectDomains(projectId: string): Promise<void> {
+		const rows = await this.domainsRepository.findByProjectId(projectId);
+
+		// One bad row must not keep the paid hostnames of the other rows.
+		for (const row of rows) {
+			try {
+				// Nobody proved ownership, so any account may take this name (canExternalAttachReplace).
+				// The row goes first. Then its live configuration run cannot store a new hostname.
+				if (row.source === "external" && row.status === "configuring") {
+					await this.domainsRepository.deleteById(row.id);
+					await this.releaseHostAssets(row);
+					continue;
+				}
+
+				// A registering or configuring row here is a purchase in progress. Its task needs the hostnames to finish the paid order.
+				if (row.status !== "registering" && row.status !== "configuring") {
+					await this.releaseHostAssets(row);
+				}
+
+				await this.domainsRepository.updateById(row.id, {
+					isPrimary: false,
+					projectId: null,
+				});
+			} catch (error) {
+				// A row whose pointer delete fails stays linked, as in detach.
+				this.logger.error(
+					`Failed to release domain ${row.id} of deleted project ${projectId}`,
+					getErrorMessage(error),
+				);
+			}
+		}
+	}
+
+	/**
+	 * Deletes the KV pointer of an active row and its www and apex custom hostnames.
+	 * A failed pointer delete throws. A failed hostname delete only logs.
+	 * detach and releaseProjectDomains call it.
+	 */
+	private async releaseHostAssets(row: DomainRow): Promise<void> {
 		if (row.status === "active") {
 			await this.domainRoutingService.deleteDomainPointer(row.name);
 		}
@@ -526,7 +600,7 @@ export class DomainsService {
 
 		// The domain's Cloudflare zone stays: the registry (or the owner of an
 		// external domain) still delegates to it, so deleting it would black-hole
-		// the customer's DNS. Detach only releases the project attachment, never
+		// the customer's DNS. A release only frees the project attachment, never
 		// the registration or its DNS.
 		const zoneId = customerZoneIdOf(row.dns);
 
@@ -535,15 +609,6 @@ export class DomainsService {
 				`Leaving Cloudflare zone ${zoneId} for detached domain ${row.id} in place`,
 			);
 		}
-
-		const updated = await this.domainsRepository.detach(id, scope);
-
-		// Only an active domain is in the login URLs of the app.
-		if (row.status === "active" && row.projectId) {
-			await this.syncProjectDomains(row.projectId, row.id);
-		}
-
-		return { domain: mapDomain(updated) };
 	}
 
 	async transferUnlock(
@@ -1095,8 +1160,9 @@ export class DomainsService {
 		try {
 			await this.customHostnameService.deleteCustomHostname(customHostnameId);
 		} catch (error) {
+			// The hostname id is in the text: after a row delete, this log is the only record of the paid hostname.
 			this.logger.warn(
-				`Failed to delete Cloudflare custom hostname for domain ${domainId}`,
+				`Failed to delete Cloudflare custom hostname ${customHostnameId} for domain ${domainId}`,
 				error instanceof Error ? error.message : String(error),
 			);
 		}

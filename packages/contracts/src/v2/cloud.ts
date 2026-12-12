@@ -609,6 +609,16 @@ export const cloudCountRowSchema = z.object({
 });
 
 /**
+ * The one row of the usage SQL of the backend hosting meter, cast to float8.
+ * `storage_bytes`: bytes of the database plus the Storage objects.
+ * `active_users`: auth users of the current UTC month.
+ */
+export const backendUsageRowSchema = z.object({
+	storage_bytes: z.number().nonnegative(),
+	active_users: z.number().nonnegative(),
+});
+
+/**
  * The one row of a paged query: the exact `count(*)` of the table and the
  * page as a JSON array built with `json_agg`.
  */

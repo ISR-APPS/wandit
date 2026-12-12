@@ -5,7 +5,8 @@
  * else the running sandbox. The routes sit behind the global AuthGuard and
  * the `V2BuilderEnabledGuard`; the global ProjectAccessGuard checks the
  * project role, and `CodeService` checks the scope. The tree route sets the
- * ETag and Cache-Control headers. `RedisRateLimitGuard` reads `@RateLimit`.
+ * ETag and Cache-Control headers. `RedisRateLimitGuard` reads the
+ * `@RateLimit` on each route.
  */
 import {
 	Controller,
@@ -61,6 +62,9 @@ export class CodeController {
 	 * A sandbox tree, or a tree whose archive read failed, answers `no-store`.
 	 */
 	@RequireProjectRole("viewer")
+	// A call without If-None-Match reads up to 4 MB from code.storage at 0.15 USD per GB out.
+	// The web polls at most every 3 s (20 per minute), so 60 per user per minute fits one person.
+	@RateLimit({ key: "code-tree", limit: 60, windowMs: 60_000 })
 	@Get()
 	async snapshot(
 		@Param("projectId", new ZodValidationPipe(uuidSchema))
@@ -89,6 +93,9 @@ export class CodeController {
 	}
 
 	@RequireProjectRole("viewer")
+	// Each call reads one file from code.storage, which bills the bytes out.
+	// A person opens one file per click, so 120 per user per minute fits one person.
+	@RateLimit({ key: "code-file", limit: 120, windowMs: 60_000 })
 	@Get("file")
 	file(
 		@Param("projectId", new ZodValidationPipe(uuidSchema))
@@ -105,10 +112,11 @@ export class CodeController {
 	}
 
 	// Raw attachment, not the JSON envelope: the browser saves the file under the
-	// Content-Disposition name. Each download holds up to 50 MB in the API
-	// memory, so the bucket caps the downloads of one user.
+	// Content-Disposition name.
 	@RequireProjectRole("viewer")
-	@RateLimit({ key: "code-archive", limit: 10, windowMs: 60_000 })
+	// Each download reads up to 50 MB from code.storage at 0.15 USD per GB out.
+	// It also holds the bytes in the API memory, so one user gets 10 downloads per hour.
+	@RateLimit({ key: "code-archive", limit: 10, windowMs: 60 * 60_000 })
 	@Get("archive")
 	@SkipResponseEnvelope()
 	async archive(

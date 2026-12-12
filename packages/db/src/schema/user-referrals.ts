@@ -53,7 +53,8 @@ export const userReferrals = pgTable(
 		friendCredits: integer("friend_credits").notNull(),
 		// UNIT: centi-credits. The reward of the referrer when the friend builds. 0 = no reward.
 		activationCredits: integer("activation_credits").notNull(),
-		// UNIT: centi-credits. The reward of the referrer when the friend pays. 0 = no reward.
+		// UNIT: centi-credits. The reward of the referrer when the friend pays.
+		// 0 = no reward, or a reward that a refund took back.
 		paidCredits: integer("paid_credits").notNull(),
 		// The time the friend bonus is in the ledger, or the time a zero bonus is closed.
 		friendGrantedAt: timestamp("friend_granted_at", { withTimezone: true }),
@@ -64,6 +65,7 @@ export const userReferrals = pgTable(
 			withTimezone: true,
 		}),
 		// The time the sweep sees the first real payment of the friend. The hold starts here.
+		// The sweep clears it when the payment is refunded in the hold.
 		firstPaidAt: timestamp("first_paid_at", { withTimezone: true }),
 		// The time the paid reward is in the ledger, or the time a zero reward is closed.
 		paidGrantedAt: timestamp("paid_granted_at", { withTimezone: true }),

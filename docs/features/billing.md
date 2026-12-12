@@ -33,6 +33,9 @@ Their invoices, refunds, and disputes still work.
   (`TOPUP_PRESET_AMOUNTS_USD`, `TOPUP_MIN_AMOUNT_USD` = 10, `TOPUP_MAX_AMOUNT_USD` = 1000,
   `TOPUP_CREDITS_PER_USD` = 10, `topupCreditsForUsd`). The web count is display only.
   `STARTER_PASS_USD` = 1 is below the minimum on purpose. Only a `starterPass: true` body uses it.
+- **AI anchor:** 1 credit = $0.035 of AI-provider cost, the code constant
+  `DEFAULT_USD_MICROS_PER_CREDIT`. Vendors that are not an LLM bill at cost + 20 percent
+  (`vendorCostToCentiCredits`). See pricing v8 section 15.
 - **Stripe top-ups use `price_data`.** No lookup-key Price and no seed is necessary for a top-up.
 - **Webhooks are the source of truth** for payment state. The return page only reads the result.
 - **Currency:** Stripe is USD and cards only. SlickPay is DZD. Offline receipts keep the currency
@@ -43,7 +46,7 @@ Their invoices, refunds, and disputes still work.
 ### Stripe flow (`BillingService.topup`)
 
 1. The body is `{ amountUsd }` (whole USD, 10 to 1000), or `{ starterPass: true }`. The Starter
-   pass amount is always `STARTER_PASS_USD` (1 USD, 10 credits). For one release the API also accepts
+   pass amount is always `STARTER_PASS_USD` (1 USD, `STARTER_PASS_CREDITS` = 21 credits). For one release the API also accepts
    `{ packId }` from a cached v7 web bundle. The API maps the pack to its USD price (25, 100,
    250) and then uses the same 10-credits-for-1-USD rate.
 2. Open attempt of the same owner (before the lock, then under the owner lock):
@@ -61,9 +64,11 @@ Their invoices, refunds, and disputes still work.
    `payment_method_types: ["card"]`, `adaptive_pricing` off, metadata `attemptId`, `purpose`,
    `userId`, and `organizationId` on the session and on the payment intent. The success URL is
    `/billing/success?purpose=topup&session_id={CHECKOUT_SESSION_ID}`. The Stripe idempotency key
-   comes from the attempt row only, so a replay sends the same request. A Starter pass session also
-   sets `payment_method_options.card.request_three_d_secure = "any"`. Card testers try stolen
-   cards on a 1 USD price, and 3-D Secure stops them.
+   comes from the attempt row only, so a replay sends the same request. Every card top-up session
+   sets `payment_method_options.card.request_three_d_secure = "any"`. The domain order session
+   (`createOrderCheckout`) sets it too. 3-D Secure moves the fraud chargeback loss to the card
+   issuer, and it stops card testing on the 1 USD pass. A Radar rule that blocks cards with no
+   3-D Secure support is a Stripe dashboard setting, not code.
 5. The webhook verifies the session (see "Webhooks") and grants the credits of the attempt row.
    It never reads credits from Stripe metadata.
 6. The return page polls `GET /billing/topup/status?sessionId=` until the status is `credited`.
@@ -95,12 +100,16 @@ receipt. It is null for a receipt with no charge id.
 
 ### Paid owner
 
-`PaidOwnerRepository.isPaidOwner(owner)` is true when the pool has a ledger row of kind `topup`
-of `PAID_OWNER_MIN_TOPUP_CENTI_CREDITS` or more (100 credits, the credits of a 10 USD top-up), or a
-`subscriptions` row whose status is not `incomplete` or `incomplete_expired`. V2 backends,
-V2 device minutes, the project move, the page badge gate, and the lifecycle dispatcher read it.
-A full refund of the only top-up keeps the owner paid. The 1 USD Starter pass does not make a
-paid owner. The admin users list has a SQL copy of the rule with the same constant.
+`PaidOwnerRepository.isPaidOwner(owner)` is true when the pool has a `subscriptions` row whose
+status is not `incomplete` or `incomplete_expired`. Else it needs two things: a ledger row of kind
+`topup` of `PAID_OWNER_MIN_TOPUP_CENTI_CREDITS` or more (100 credits, the credits of a 10 USD
+top-up), and net top-up credits of the same amount or more. Net = the sum of `delta` in bucket
+`topup` over the `topup` rows, the `revoke` rows, and the `clawback_restore` grants. So a full
+refund, a lost dispute, or a "Reverse top-up" of the only top-up makes the pool free again. A won
+dispute makes it paid again. V2 backends, V2 device minutes, the project move, the page badge
+gate, the external domain attach, the model rule, and the lifecycle dispatcher read it. The 1 USD
+Starter pass does not make a paid owner. A pool that is not a paid owner runs only
+`STANDARD_MODEL_IDS`. The admin users list has a SQL copy of the rule with the same constant.
 
 ### Starter pass
 
@@ -214,6 +223,38 @@ Bootstrap gets `rawBody: true` (Nest native support on the Fastify adapter); the
 
 Failed inbox events are retried by a scheduled Trigger.dev task with capped exponential backoff; `POST /api/v1/admin/webhooks/:id/replay` dispatches an idempotent on-demand Trigger task for one durable event. Metering reconciliation and recovery, affiliate approval and attribution retry, signup-grant recovery, financial reconciliation, the SlickPay sweep, and model-price refresh also run in Trigger.dev. These billing jobs do not depend on `QUEUE_ENABLED`, Redis, or `apps/worker`.
 
+### Dead-lettered webhook
+
+After 8 failed attempts (`BILLING_WEBHOOK_MAX_ATTEMPTS`), the retry sweep dead-letters the event.
+It then sends the Sentry issue "Billing webhook dead-lettered", with the event id and type. The
+Trigger.dev worker sends no log line to Sentry, so this issue is the only alert.
+
+`GET /api/v1/admin/webhooks/unsettled` (`billing: manage`) lists the newest 50 events that are not
+processed: each `failed` row, and each `received` or `processing` row older than 10 minutes. Each
+item has the Stripe object id (`data.object.id`) and the `metadata.userId` of the object. A replay
+that succeeds clears `dead_lettered_at`.
+
+Runbook:
+
+1. Open the Sentry issue "Billing webhook dead-lettered".
+2. In admin Settings, open the "Billing ops" card. Find the event in the list of unsettled events.
+3. Read the error of the event, and fix the cause.
+4. Click "Replay".
+5. When you cannot fix the cause, refund the payment in Stripe. This is the safe path.
+   The `charge.refunded` event then also dead-letters with "has no payment order or credit grant
+   yet". This is expected. Do not replay either event.
+6. The other path, instead of the refund, is "Record top-up" in admin Offline billing. Use it
+   only when both are true: Stripe stopped its retries, and the cause is permanent.
+   Put the Stripe Checkout session id in `reference`.
+   After that, never click "Replay" on this event.
+   If Stripe later refunds or disputes this charge, click "Reverse top-up" on the offline receipt
+   with this reference. It takes back all credits of the receipt. The refund or dispute event then
+   dead-letters. Do not replay it.
+
+Why step 6 has these limits: "Record top-up" writes its own key (`offline:{idempotencyKey}`).
+It shares no key with the Stripe grant. A later replay or a Stripe redelivery that succeeds
+then grants the credits a second time.
+
 The signup-grant handoff is only an accelerator: failed grants remain in `signup_grant_outbox` and the scheduled database sweep is authoritative. Affiliate-attribution retry is different because the signed signup token is intentionally not persisted in our database: its globally idempotent Trigger handoff is the durable retry. A missing or temporarily unavailable Trigger API key must not make the API fail to boot, but then attribution has only its inline attempt; production must configure the key before accepting attributed signups.
 
 `apps/worker` and Redis remain only for four non-billing BullMQ queue contracts. The AI queue's `generate-copy` consumer performs chat streaming and settles the durable reservation carried by that job (`generate-site` and `revise-site` remain reserved job names). The media-generation, lead-processing, and publishing consumers are currently scaffolds that acknowledge jobs with `processed: false`; they do not perform product or billing side effects. The worker runs no billing maintenance schedule.
@@ -287,7 +328,8 @@ Server (`packages/env/src/server.ts`), also in the Trigger.dev dashboard for the
 
 Each key is optional at local boot. A billing endpoint fails on use when its provider is not
 configured. The top-up and offline switches are admin settings, not env vars. Pricing v8 adds
-no env var.
+no env var. Pricing v8.2 removes `AI_USD_PER_CREDIT`: the anchor is a code constant. On Railway
+production, the API does not boot with a SlickPay sandbox host or a user key (see `slickpay.md`).
 
 ## Does not own
 
@@ -379,10 +421,11 @@ The old ids `topup_250`, `topup_1000`, and `topup_2500` remain parseable only fo
 receipts, ledger metadata, and other history. Top-ups never expire and burn after plan and
 promo credits.
 
-The configurable signup grant is **20 promo credits = 2000 centi-credits = $0.64 of
-AI-provider cost** and is disabled by default. Existing free users keep grants already issued;
-there is no claw-back. Token-metered actions use the pricing-v7 anchor of $0.032 of
-AI-provider cost per whole credit. Fixed per-operation costs remain superseded by measured
+The configurable signup grant is **20 promo credits = 2000 centi-credits = $0.70 of
+AI-provider cost (at $0.035 per credit)** and is disabled by default. Existing free users keep grants already issued;
+there is no claw-back. Token-metered actions used the pricing-v7 anchor of $0.032 of
+AI-provider cost per whole credit. The current anchor is $0.035 (see
+[`pricing-v8-pay-as-you-go.md`](pricing-v8-pay-as-you-go.md) section 15). Fixed per-operation costs remain superseded by measured
 provider cost; see `pricing-v5-usd-anchor.md`.
 
 #### Credit ↔ token costing: starting point + how to tune

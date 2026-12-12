@@ -1,9 +1,10 @@
 /**
  * The V2 LLM proxy application service.
  * `LlmProxyController` feeds each inbound request. The service verifies the
- * run token, rejects a revoked run, and checks the model (allow-list and
- * the admin disabled list), the rate limit, and the spend caps. It
- * forwards the body to the provider and streams the answer back. A Paper body loses the blocks that Paper refuses.
+ * run token, rejects a revoked run, and checks the model (allow-list, the
+ * admin disabled list, and the turn-model pin), the rate limit, and the
+ * spend caps. It forwards the body to the provider and streams the answer
+ * back. A Paper body loses the blocks that Paper refuses.
  * A body for a model with text-only hosts (`zai/`) gets text in place of each
  * image and PDF block: a vision model describes the image, and unpdf extracts the PDF.
  * Every body loses the Claude Code identity: the persona line, the model
@@ -12,8 +13,11 @@
  * `deep` raises it, and `balanced` keeps the effort of Claude Code.
  * A Claude 400 for a foreign thinking signature gets one retry without the
  * thinking of earlier turns.
- * It writes one `llm_proxy_requests` row per request. With the Langfuse
- * keys set, it also sends one Langfuse generation for each Messages call.
+ * It writes one `llm_proxy_requests` row per request, and one more row
+ * (reason `image_description`) for each new image description. Each row bills
+ * the gateway cost when the gateway reports it, else the price-table cost.
+ * With the Langfuse keys set, it also sends one Langfuse generation for
+ * each Messages call.
  * A second controller for the OpenAI-compatible inbound format can reuse
  * it unchanged.
  */
@@ -47,8 +51,13 @@ import {
 	messageFromAnthropicJson,
 	usageFromAnthropicJson,
 } from "../../domain/anthropic-sse-usage";
-import { llmModelPrice, priceUsdMicros } from "../../domain/llm-model-prices";
 import {
+	baseModelIdOf,
+	llmModelPrice,
+	priceUsdMicros,
+} from "../../domain/llm-model-prices";
+import {
+	isAnthropicModel,
 	LLM_PROXY_ENV,
 	type LlmProxyEnv,
 	type LlmUpstream,
@@ -435,7 +444,8 @@ export class LlmProxyService {
 
 	/**
 	 * Steps 1c to 6 of `proxyAnthropic`: the revoke flag, the model
-	 * allow-list, the rate limit, both spend caps, then the upstream call.
+	 * allow-list, the disabled list, the turn-model pin, the rate limit,
+	 * both spend caps, then the upstream call.
 	 * Every path that writes a row writes it before it returns.
 	 */
 	private async checkAndForward(
@@ -457,8 +467,9 @@ export class LlmProxyService {
 			return;
 		}
 
-		// 2. Model check (pricing v8 D10): every priced model is open to every
-		// user, and the API does not read `claims.plan`. An absent model means
+		// 2. Model check (pricing v8 D10): every priced model is open to a paid
+		// owner, and the API does not read `claims.plan`. Step 2c keeps a pool
+		// with no top-up on its turn model. An absent model means
 		// the deploy default. A named model with no price row gets a 403 and a
 		// `model_denied` row here. Claude Code resolves its aliases to dated
 		// bare ids (`claude-haiku-4-5-20251001`); normalize them onto the
@@ -495,6 +506,29 @@ export class LlmProxyService {
 				code: "V2_MODEL_DISABLED",
 				message: "This model is turned off for now",
 				reason: `disabled:${modelId}`,
+				rowStatus: "model_denied",
+				headers: { "x-should-retry": "false" },
+			});
+			return;
+		}
+
+		// 2c. Security check. For a turn model that is not Claude, the harness
+		// pins every Claude Code alias to the turn model. A call to another
+		// model is then not a harness call: a Bash curl with the run token can
+		// send it. The pin also keeps a pool with no top-up on its standard
+		// turn model (founder rule, 2026-11-22). The message is not the step 2
+		// text: `SESSION_BOUND_FAILURE_PATTERN` matches that text and resets
+		// the session.
+		if (
+			claims.model !== undefined &&
+			!isAnthropicModel(claims.model) &&
+			baseModelIdOf(modelId) !== baseModelIdOf(claims.model)
+		) {
+			await this.reject(reply, claims, input, startedAt, {
+				status: 403,
+				code: "V2_MODEL_DENIED",
+				message: "This run may not call that model",
+				reason: `turn_model:${modelId}`,
 				rowStatus: "model_denied",
 				headers: { "x-should-retry": "false" },
 			});
@@ -786,6 +820,7 @@ export class LlmProxyService {
 	/**
 	 * Bills one describer call to the turn: one more `llm_proxy_requests` row,
 	 * which the turn settle sums with the other rows, and the spend counters.
+	 * The counters run also when the insert fails, as in `finish`.
 	 */
 	private async recordImageDescription(
 		input: LlmProxyInboundRequest,
@@ -807,6 +842,7 @@ export class LlmProxyService {
 				cacheReadTokens: description.usage.cacheReadTokens,
 				cacheWriteTokens: description.usage.cacheWriteTokens,
 				usdMicros: description.usdMicros,
+				gatewayUsdMicros: description.gatewayUsdMicros,
 				status: "ok",
 				reason: IMAGE_DESCRIPTION_ROW_REASON,
 				upstreamRequestId: description.generationId,
@@ -815,6 +851,10 @@ export class LlmProxyService {
 			});
 		} catch (error) {
 			// A lost row loses the charge, so alert. The request still goes on with the description.
+			// The counters below still run, so the caps see this spend.
+			// LIMIT: a lost row loses its charge at the settle, because the
+			// settle reads the rows. Upgrade: settle at the higher of the row
+			// sum and the Redis run counter.
 			this.logger.error(
 				`llm_proxy_requests describer insert failed for run ${claims.runId}`,
 				getErrorMessage(error),
@@ -822,7 +862,6 @@ export class LlmProxyService {
 			Sentry.captureException(error, {
 				tags: { feature: "llm-proxy", runId: claims.runId },
 			});
-			return;
 		}
 		if (description.usdMicros !== null && description.usdMicros > 0) {
 			await this.addSpend(claims, description.usdMicros);
@@ -1236,6 +1275,10 @@ export class LlmProxyService {
 			reader.releaseLock();
 			reply.end();
 		}
+		// LIMIT: on api.anthropic.com, Paper, and OpenRouter, an aborted or dead
+		// stream bills only the counts seen before its end, often 0 output
+		// tokens. These hosts have no cost lookup per request.
+		// Upgrade: estimate the output from the relayed delta bytes.
 		let status: LlmProxyRequestStatus = "ok";
 		let reason: string | null = null;
 		if (clientAborted) {
@@ -1245,8 +1288,9 @@ export class LlmProxyService {
 			status = "upstream_error";
 			reason = "stream_failed";
 		} else {
-			// The status stays `ok`: the settle bills only ok and client_aborted
-			// rows, and the provider bills the tokens before the problem.
+			// The status stays `ok`, so the settle bills the row: the provider
+			// bills the tokens before the problem. The settle also bills a
+			// `stream_failed` row, but no other `upstream_error` row.
 			const end = parser.streamEnd();
 			reason =
 				end.errorType !== null
@@ -1442,8 +1486,9 @@ export class LlmProxyService {
 		reply.end();
 	}
 
-	// Row insert runs before the counters so a failed insert never inflates
-	// spend. The table is the billing source of truth (WANDIT-174 reconciles).
+	// The row insert runs first. The counters run also when the insert fails,
+	// so a lost row still counts against the run cap and the daily cap.
+	// The `llm_proxy_requests` rows stay the billing source of truth.
 	private async finish(
 		input: LlmProxyInboundRequest,
 		claims: LlmProxyTokenClaims,
@@ -1461,18 +1506,22 @@ export class LlmProxyService {
 			message: AnthropicAssistantMessage | null;
 			// The upstream body of a non-2xx answer; null on every other path.
 			upstreamErrorBody: string | null;
-			// Real cost from `provider_metadata.gateway`. Only a 2xx answer has
-			// it; absent or null writes null. Billing never reads it.
+			// Real cost from `provider_metadata.gateway`. Only a 2xx answer that
+			// reached its final event has it. When present, the row bills it.
 			gatewayCost?: LlmGatewayCost | null | undefined;
 		},
 	): Promise<void> {
+		// A forwarded model always has a price row: the service rejects
+		// unpriced models before fetch.
+		const tableUsdMicros = priceUsdMicros(modelId, result.usage) ?? 0;
 		// Anthropic's count_tokens endpoint is free: the row keeps the token
-		// count but charges 0 and skips the counters. A forwarded model always
-		// has a price row — the service rejects unpriced models before fetch.
+		// count but charges 0 and skips the counters.
+		// Product rule (F5): the gateway cost is what the provider charged us,
+		// so it wins. The price table bills only a row without a gateway cost.
 		const usdMicros =
 			input.endpoint === "count_tokens"
 				? 0
-				: (priceUsdMicros(modelId, result.usage) ?? 0);
+				: (result.gatewayCost?.usdMicros ?? tableUsdMicros);
 		// Langfuse gets each Messages call before the row insert, so a failed
 		// insert still traces. The proxy skips count_tokens: Langfuse would
 		// count its input twice. send() never throws and never waits.
@@ -1519,7 +1568,11 @@ export class LlmProxyService {
 				latencyMs: result.latencyMs,
 			});
 		} catch (error) {
-			// The response already left; a lost row loses the charge, so alert.
+			// The answer already left. The counters below still run, so the caps
+			// see this spend.
+			// LIMIT: a lost row loses its charge at the settle, because the
+			// settle reads the rows. Upgrade: settle at the higher of the row
+			// sum and the Redis run counter.
 			this.logger.error(
 				`llm_proxy_requests insert failed for run ${claims.runId}`,
 				error instanceof Error ? error.message : String(error),
@@ -1527,7 +1580,6 @@ export class LlmProxyService {
 			Sentry.captureException(error, {
 				tags: { feature: "llm-proxy", runId: claims.runId },
 			});
-			return;
 		}
 		if (usdMicros > 0) {
 			await this.addSpend(claims, usdMicros);
@@ -1545,6 +1597,8 @@ export class LlmProxyService {
 			cacheReadTokens: result.usage.cacheReadTokens,
 			cacheWriteTokens: result.usage.cacheWriteTokens,
 			usdMicros,
+			// The table price next to the billed cost, so a log search can compare them.
+			tableUsdMicros,
 			gatewayUsdMicros: result.gatewayCost?.usdMicros ?? null,
 			gatewayProvider: result.gatewayCost?.provider ?? null,
 			status: result.status,

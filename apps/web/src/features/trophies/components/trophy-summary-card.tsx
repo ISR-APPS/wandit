@@ -31,6 +31,7 @@ export function TrophySummaryCard({ className }: { className?: string }) {
 
 	return (
 		<section className={cn("p-5 sm:p-6", className)}>
+			{/* A failed refetch, for example a 429, keeps the last answer on screen. The error shows only when no answer exists. */}
 			{trophiesQuery.isPending ? (
 				<div aria-hidden className="grid gap-4">
 					<div className="flex items-center gap-4">
@@ -42,7 +43,7 @@ export function TrophySummaryCard({ className }: { className?: string }) {
 					</div>
 					<Skeleton className="h-36 w-full rounded-2xl" />
 				</div>
-			) : trophiesQuery.isError ? (
+			) : trophiesQuery.data === undefined ? (
 				<p role="alert" className="text-muted-foreground text-sm">
 					{t("trophies.summary.loadError")}
 				</p>

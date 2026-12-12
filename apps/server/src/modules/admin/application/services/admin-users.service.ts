@@ -21,6 +21,7 @@ import {
 	type AdminSetRoleInput,
 	type AdminStarterPassBody,
 	type AdminStarterPassResponse,
+	type AdminUserCreditLedgerResponse,
 	type AdminUserDetail,
 	type AdminUserPage,
 	type AdminUserPagesQuery,
@@ -31,6 +32,7 @@ import {
 	isAdminRole,
 	isStaffRole,
 	normalizeStoredRole,
+	type PaginationQuery,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 
@@ -39,6 +41,7 @@ import { CreditsService } from "../../../credits/application/services/credits.se
 import { userOwner } from "../../../credits/domain/credit-owner";
 import { canonicalDomainHost } from "../../../domains/domain/domain-hosts";
 import {
+	mapAdminCreditLedgerEntry,
 	mapAdminStarterPass,
 	mapAdminUserDetail,
 	mapAdminUserProject,
@@ -56,7 +59,6 @@ import {
 } from "../../infrastructure/persistence/admin-view-grants.repository";
 
 const RECENT_PROJECTS_LIMIT = 25;
-const RECENT_LEDGER_LIMIT = 50;
 
 @Injectable()
 export class AdminUsersService {
@@ -126,6 +128,30 @@ export class AdminUsersService {
 		};
 	}
 
+	/**
+	 * One page of the personal pool ledger, newest first. An unknown user gets an empty page.
+	 * The list and the count are two reads, so a new row between them can change the total.
+	 */
+	async listUserCreditLedger(
+		userId: string,
+		query: PaginationQuery,
+	): Promise<AdminUserCreditLedgerResponse> {
+		const [rows, total] = await Promise.all([
+			this.adminRepository.listCreditLedger(userId, {
+				limit: query.pageSize,
+				offset: (query.page - 1) * query.pageSize,
+			}),
+			this.adminRepository.countCreditLedger(userId),
+		]);
+
+		return {
+			items: rows.map(mapAdminCreditLedgerEntry),
+			page: query.page,
+			pageSize: query.pageSize,
+			total,
+		};
+	}
+
 	async getUserDetail(userId: string): Promise<AdminUserDetail> {
 		// One repeatable-read snapshot for the financial reads: the money numbers on
 		// the detail card can never mix two moments of the ledger.
@@ -142,35 +168,23 @@ export class AdminUsersService {
 							.findViews(userId, tx)
 							.then(filterKnownAdminViews)
 					: Promise.resolve(null);
-			const [
-				subscription,
-				projects,
-				creditLedger,
-				memberships,
-				aiSpend,
-				adminViews,
-			] = await Promise.all([
-				this.adminRepository.findLatestSubscription(userId, tx),
-				this.adminRepository.listRecentProjects(
-					userId,
-					RECENT_PROJECTS_LIMIT,
-					tx,
-				),
-				this.adminRepository.listRecentCreditLedger(
-					userId,
-					RECENT_LEDGER_LIMIT,
-					tx,
-				),
-				this.adminOrganizationsRepository.listUserMemberships(userId, tx),
-				this.adminRepository.sumAiSpendForUser(userId, tx),
-				adminViewsPromise,
-			]);
+			const [subscription, projects, memberships, aiSpend, adminViews] =
+				await Promise.all([
+					this.adminRepository.findLatestSubscription(userId, tx),
+					this.adminRepository.listRecentProjects(
+						userId,
+						RECENT_PROJECTS_LIMIT,
+						tx,
+					),
+					this.adminOrganizationsRepository.listUserMemberships(userId, tx),
+					this.adminRepository.sumAiSpendForUser(userId, tx),
+					adminViewsPromise,
+				]);
 
 			return mapAdminUserDetail(
 				row,
 				subscription,
 				projects,
-				creditLedger,
 				memberships,
 				aiSpend,
 				adminViews,

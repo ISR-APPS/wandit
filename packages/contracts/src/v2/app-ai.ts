@@ -284,6 +284,9 @@ export const appAiStatusSchema = z.object({
 	monthCredits: z.int().nonnegative(),
 	// Billed gateway calls since the UTC month start.
 	monthRequests: z.int().nonnegative(),
+	// Budget of this UTC month in centi-credits: the owner value, or the default.
+	// Nonnegative: the database check accepts 0, which stops every call.
+	monthCapCredits: z.int().nonnegative(),
 	defaultModel: appAiModelSchema,
 	models: z.array(appAiModelSchema),
 	// Media models of each kind; the first id of each list is the default.

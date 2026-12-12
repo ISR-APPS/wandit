@@ -38,6 +38,24 @@ const PATCH_MAX_BYTES = 1_048_576;
 // link. Upgrade: scale the TTL with the pack size.
 const PUSH_CREDENTIAL_TTL_SECONDS = 120;
 
+// Security: the agent can edit .gitignore. So the server keeps the build
+// output of the three templates and the sandbox env file out of every
+// full-tree commit.
+// Only the exact name .env: the templates track .env.example, and the server
+// writes only <workspaceDir>/.env.
+// LIMIT: a file that the agent force-adds to the index, or that an old commit
+// already tracks, stays in git. The clean check does not see a force-added
+// file, so the next commit takes it. Upgrade: git rm -r --cached on these
+// paths before the commit.
+const FULL_TREE_PATHSPEC = [
+	".",
+	":(exclude,glob)**/node_modules/**",
+	":(exclude,glob)**/dist/**",
+	":(exclude,glob)**/.wrangler/**",
+	":(exclude,glob)**/.expo/**",
+	":(exclude,glob)**/.env",
+] as const;
+
 /** What `commitTurn` persists; `VersionsService` answers it on restore. */
 export type CommitTurnResult = {
 	sha: string;
@@ -105,7 +123,8 @@ export type CommitTurnInput = {
 	summary: string;
 	restoredFromSha?: string;
 	/**
-	 * Worktree paths that the commit holds. Without it, the commit holds every change (`git add -A`).
+	 * Worktree paths that the commit holds. Without it, the commit holds every change (`git add -A`)
+	 * except the build output and the `.env` files that `FULL_TREE_PATHSPEC` excludes.
 	 * The theme save names only src/styles/theme.json, so the files of a failed turn stay uncommitted.
 	 * Each path is a file name, never a glob or a pathspec magic word.
 	 */
@@ -159,7 +178,7 @@ export async function commitTurn(
 	// Security: the fixed labels keep the paths and the summary out of logs and Sentry. MCP agents send both.
 	await exec(
 		input.paths === undefined
-			? ["add", "-A"]
+			? ["add", "-A", "--", ...FULL_TREE_PATHSPEC]
 			: [...literal, "add", ...pathspec],
 		"git add",
 	);
@@ -308,8 +327,9 @@ export async function commitTurn(
 
 /**
  * The builder-turn commit: `commitTurn`, or null when the turn changed no
- * file. A text-only turn then costs one sandbox command and one row read
- * instead of about 7 s of git, R2, and push work. A failed status read
+ * file outside the `FULL_TREE_PATHSPEC` excludes. A text-only turn then
+ * costs one sandbox command and one row read instead of about 7 s of git,
+ * R2, and push work. A failed status read
  * commits as before: an unknown tree must not lose work. The restore also
  * calls it to save uncommitted files before its reset.
  */
@@ -321,9 +341,15 @@ export async function commitTurnUnlessClean(
 	// One command: `git status` lists every changed or new file, and the
 	// marker line carries HEAD. An empty list plus the stored head means
 	// the code.storage history already holds this tree.
+	// The status uses the same excludes as the add. Without them, an un-ignored node_modules makes
+	// each turn look changed, and each text-only turn then pushes an empty commit.
+	// No list value holds a single quote, so the quotes are safe.
 	const state = await sandbox.exec(
 		"sh",
-		["-c", 'git status --porcelain && echo "HEAD=$(git rev-parse HEAD)"'],
+		[
+			"-c",
+			`git status --porcelain -- ${FULL_TREE_PATHSPEC.map((spec) => `'${spec}'`).join(" ")} && echo "HEAD=$(git rev-parse HEAD)"`,
+		],
 		{ cwd: sandbox.workspaceDir },
 	);
 	const lines = state.stdout.split("\n").filter((line) => line.trim() !== "");

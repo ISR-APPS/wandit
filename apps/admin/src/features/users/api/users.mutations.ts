@@ -26,7 +26,7 @@ import {
 	setUserBanned,
 } from "./users.services";
 
-/** Grants promo credits to a user. A success also refreshes the credit grant log. */
+/** Grants promo credits to a user. A success also refreshes the credit grant log and the ledger pages of the user. */
 export function useGrantCreditsMutation() {
 	const queryClient = useQueryClient();
 
@@ -34,6 +34,10 @@ export function useGrantCreditsMutation() {
 		mutationFn: (input: GrantUserCreditsInput) => grantUserCredits(input),
 		onSuccess: (user) => {
 			syncUserQueries(queryClient, user);
+			// The grant writes a ledger row, and the detail answer holds no ledger.
+			void queryClient.invalidateQueries({
+				queryKey: userKeys.creditLedger(user.id),
+			});
 			void queryClient.invalidateQueries({ queryKey: creditGrantKeys.all });
 		},
 	});

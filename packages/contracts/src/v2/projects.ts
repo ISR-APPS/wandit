@@ -52,8 +52,8 @@ export const appLanguageSchema = z.enum(appLanguages);
 export type AppLanguage = z.infer<typeof appLanguageSchema>;
 
 /**
- * Body of `POST /api/v2/projects`. Same admission rule as V1: a non-empty
- * prompt or at least one attachment, never both empty.
+ * Body of `POST /api/v2/projects`. It needs a non-empty prompt, at least one
+ * attachment, or a clone_site tag. A clone_site tag needs a build turn of a web project.
  * `desktopEngine` is valid only with the target platform "desktop".
  */
 export const createAppProjectRequestSchema = z
@@ -70,7 +70,8 @@ export const createAppProjectRequestSchema = z
 		// The mode of the first turn: the Plan toggle of the prompt box. Absent: `build`.
 		mode: builderTurnModeSchema.optional(),
 		// The model of the first turn, same rule as `model` of the create-turn
-		// body. The session row stores it. Absent: the deploy default.
+		// body. The session row stores it. Absent: V2_DEFAULT_MODEL for a paid
+		// owner, else STANDARD_MODEL_IDS[0].
 		model: z.string().min(1).optional(),
 		// The thinking level of the first turn, same rule as `thinking` of the
 		// create-turn body. Absent: "balanced".

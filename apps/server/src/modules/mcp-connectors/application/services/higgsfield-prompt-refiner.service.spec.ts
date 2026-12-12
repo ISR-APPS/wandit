@@ -1,7 +1,9 @@
 import { Logger } from "@nestjs/common";
+import { STANDARD_MODEL_IDS } from "@wandit/contracts";
 import { generateText } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import {
 	HIGGSFIELD_EDIT_MODEL,
 	HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
@@ -26,8 +28,11 @@ const REFINED_PROMPT =
 	"A sunlit studio product photo of a matte ceramic vase, soft rim light, shallow depth of field";
 const DIRECTED_PROMPT =
 	"Slow dolly-in on a matte ceramic vase as morning light sweeps across it, settling into a hero close-up";
+const PAYER: CreditOwner = { type: "user", userId: "user_1" };
 
-function setup() {
+function setup(
+	isPaidOwner: (owner: CreditOwner) => Promise<boolean> = async () => true,
+) {
 	const meteringService = {
 		captureGeneration: vi.fn(
 			async (): Promise<{ id: string } | null> => ({ id: "generation_ref_1" }),
@@ -46,6 +51,7 @@ function setup() {
 		service: new HiggsfieldPromptRefinerService(
 			meteringService as never,
 			videoDirector as never,
+			{ isPaidOwner },
 		),
 		videoDirector,
 	};
@@ -62,11 +68,13 @@ function mockRefinement(text: string): void {
 function refineImage(
 	service: HiggsfieldPromptRefinerService,
 	args: unknown,
+	payer: CreditOwner = PAYER,
 ): Promise<unknown> {
 	return service.refineGenerationArgs({
 		args,
 		organizationId: null,
 		parentEventId: "usage_event_1",
+		payer,
 		toolName: "generate_image",
 		userId: "user_1",
 	});
@@ -123,6 +131,27 @@ describe("HiggsfieldPromptRefinerService", () => {
 		);
 	});
 
+	it("runs the standard model when the actor pool is paid and the payer pool is not", async () => {
+		mockRefinement(REFINED_PROMPT);
+		// The member topped up. The owner of the shared personal workspace did not.
+		const { service } = setup(
+			async (owner) => owner.type === "user" && owner.userId === "user_1",
+		);
+
+		await refineImage(
+			service,
+			{ params: { prompt: "a vase" } },
+			{
+				type: "user",
+				userId: "owner_1",
+			},
+		);
+
+		expect(generateText).toHaveBeenCalledWith(
+			expect.objectContaining({ model: STANDARD_MODEL_IDS[0] }),
+		);
+	});
+
 	it("routes a video generation through the ONE creative director, never the generic refiner", async () => {
 		const { service, videoDirector } = setup();
 
@@ -138,6 +167,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				},
 				organizationId: "org_1",
 				parentEventId: "usage_event_1",
+				payer: PAYER,
 				toolName: "generate_video",
 				userId: "user_1",
 			}),
@@ -157,6 +187,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: "org_1",
 			parentEventId: "usage_event_1",
+			payer: PAYER,
 			userId: "user_1",
 		});
 		expect(generateText).not.toHaveBeenCalled();
@@ -181,6 +212,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				args,
 				organizationId: "org_1",
 				parentEventId: "usage_event_1",
+				payer: PAYER,
 				toolName: "generate_video",
 				userId: "user_1",
 			}),
@@ -205,6 +237,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				args,
 				organizationId: null,
 				parentEventId: undefined,
+				payer: PAYER,
 				toolName: "generate_video",
 				userId: "user_1",
 			}),
@@ -235,6 +268,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				},
 				organizationId: "org_1",
 				parentEventId: "usage_event_1",
+				payer: PAYER,
 				toolName: "generate_video",
 				userId: "user_1",
 			}),
@@ -261,6 +295,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: "org_1",
 			parentEventId: "usage_event_1",
+			payer: PAYER,
 			talking: false,
 			userId: "user_1",
 			voiceoverLanguage: "fr",
@@ -281,6 +316,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 			},
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			toolName: "generate_video",
 			userId: "user_1",
 		});
@@ -303,6 +339,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 			},
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			toolName: "generate_video",
 			userId: "user_1",
 		});
@@ -328,6 +365,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 			},
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			toolName: "generate_video",
 			userId: "user_1",
 		});
@@ -346,6 +384,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				args,
 				organizationId: null,
 				parentEventId: undefined,
+				payer: PAYER,
 				toolName: "generate_video",
 				userId: "user_1",
 			}),
@@ -462,6 +501,7 @@ describe("HiggsfieldPromptRefinerService", () => {
 				args: { params: { prompt: "a vase" } },
 				organizationId: null,
 				parentEventId: undefined,
+				payer: PAYER,
 				toolName: "generate_image",
 				userId: "user_1",
 			}),
@@ -469,16 +509,17 @@ describe("HiggsfieldPromptRefinerService", () => {
 		expect(meteringService.captureGeneration).not.toHaveBeenCalled();
 	});
 
-	it("keeps the original arguments when reference capture remains unavailable", async () => {
+	it("keeps the refined prompt when the usage capture fails 3 times", async () => {
 		vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
 		mockRefinement(REFINED_PROMPT);
 		const { meteringService, service } = setup();
 		meteringService.captureGeneration.mockRejectedValue(
 			new Error("database unavailable"),
 		);
-		const args = { params: { prompt: "a vase" } };
 
-		await expect(refineImage(service, args)).resolves.toBe(args);
+		await expect(
+			refineImage(service, { params: { prompt: "a vase" } }),
+		).resolves.toEqual({ params: { prompt: REFINED_PROMPT } });
 		expect(generateText).toHaveBeenCalledTimes(1);
 		expect(meteringService.captureGeneration).toHaveBeenCalledTimes(3);
 	});

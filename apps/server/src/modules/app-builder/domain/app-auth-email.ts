@@ -25,6 +25,8 @@ export const APP_AUTH_SMTP_USER = "resend";
 /** Subject of the sign-up code email. It holds no app name, so no user text. */
 export const APP_AUTH_CONFIRMATION_SUBJECT = "Confirm your email";
 
+// LIMIT: the auth emails use the shared Resend account, and the platform pays them. At most 100 an hour for each backend,
+// about 72,000 a month or $65 (0.90 USD for each 1,000). Upgrade: add the sent emails to the `backend_hosting` event of `backend-hosting-meter.ts`.
 /**
  * Emails per hour for one app backend. Supabase gives 30 with custom SMTP,
  * which stops sign-up on a launch day.

@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CreditsService } from "../../../credits/application/services/credits.service";
+import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import { MemberCreditLimitError } from "../../../credits/domain/errors/member-credit-limit.error";
 import type { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import type { OrganizationLimitsRepository } from "../../../workspaces/infrastructure/persistence/organization-limits.repository";
-import type { AiUsageEvent, MeteringGateway } from "../../domain/metering";
+import {
+	type AiUsageEvent,
+	type MeteringGateway,
+	ProjectSpendCapError,
+} from "../../domain/metering";
 import { OPERATION_REGISTRY } from "../../domain/operation-registry";
 import type { MeteringRepository } from "../../infrastructure/persistence/metering.repository";
 import { MeteringService } from "./metering.service";
@@ -14,13 +19,20 @@ const ACTOR = "user_member";
 const OWNER = "user_owner";
 
 type LimitsSetup = {
+	/** The row that `findEventById` returns: a parent event, or a hold that is not reserved any more. */
+	eventById?: Partial<AiUsageEvent> | null;
 	limitCredits?: number | null;
-	parentEvent?: Record<string, unknown> | null;
+	/** The row that `reportLiveSpend` returns. Undefined means the hold is not reserved. */
+	liveSpendEvent?: Partial<AiUsageEvent>;
 	/** Id of the owner's personal workspace. Its limit rows bind the pool members. */
 	personalOrganizationId?: string;
+	/** The project spend of the operation that `operationSpendCredits` returns, in cc. */
+	projectSpent?: number;
 	spent?: number;
+	/** The spendable balance and the build admission balance of the pool before any reserve, in cc. A fake reserve debit lowers it. */
+	spendable?: number;
 	/** The row that the idempotency-key lookup returns. */
-	storedEvent?: Pick<AiUsageEvent, "organizationId" | "payerUserId" | "userId">;
+	storedEvent?: Partial<AiUsageEvent>;
 };
 
 function buildService(setup: LimitsSetup) {
@@ -29,22 +41,28 @@ function buildService(setup: LimitsSetup) {
 
 	const repository = {
 		acquireOperationLock: vi.fn(async () => undefined),
-		findEventById: vi.fn(async () => setup.parentEvent ?? null),
+		findEventById: vi.fn(async () => setup.eventById ?? null),
 		findEventByIdempotencyKey: vi.fn(async () => setup.storedEvent ?? null),
 		insertEvent: vi.fn(async (input: Record<string, unknown>) => {
 			insertedEvents.push(input);
 			return { ...input, createdAt: new Date() };
 		}),
+		operationSpendCredits: vi.fn(async () => setup.projectSpent ?? 0),
+		reportLiveSpend: vi.fn(async () => setup.liveSpendEvent ?? null),
 		transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
 			fn({ tx: true }),
 		),
 	} as unknown as MeteringRepository;
 
+	let spendable = setup.spendable ?? 0;
 	const credits = {
-		consume: vi.fn(async (...args: unknown[]) => {
+		consume: vi.fn(async (...args: Parameters<CreditsService["consume"]>) => {
 			consumeCalls.push(args);
+			spendable -= args[1];
 			return [];
 		}),
+		getBuildAdmissionBalance: vi.fn(async () => spendable),
+		getSpendableBalance: vi.fn(async () => spendable),
 	} as unknown as CreditsService;
 
 	const limits = {
@@ -206,7 +224,7 @@ describe("metering member limits + org subjects", () => {
 
 	it("rejects a cross-payer parent (org child of a personal parent)", async () => {
 		const { service } = buildService({
-			parentEvent: {
+			eventById: {
 				id: "parent-1",
 				operation: "chat",
 				organizationId: null,
@@ -230,7 +248,7 @@ describe("metering member limits + org subjects", () => {
 
 	it("accepts a same-org parent even when a different member continues", async () => {
 		const { service } = buildService({
-			parentEvent: {
+			eventById: {
 				id: "parent-1",
 				operation: "chat",
 				organizationId: ORG_ID,
@@ -353,6 +371,165 @@ describe("metering member limits + org subjects", () => {
 			await expect(lookup).resolves.toEqual(storedEvent);
 		} else {
 			await expect(lookup).rejects.toThrow(/another payer/);
+		}
+	});
+});
+
+describe("project spend cap", () => {
+	const PROJECT_ID = "33333333-3333-4333-8333-333333333333";
+	const capEstimate = {
+		credits: 1_000,
+		idempotencyKey: "app-ai:call-1",
+		projectId: PROJECT_ID,
+		projectSpendCap: {
+			capCredits: 10_000,
+			sinceUtc: new Date("2026-11-01T00:00:00.000Z"),
+		},
+	};
+	// The first reserve of the same key, stored before the project reached the cap.
+	const firstEvent = {
+		attemptRef: null,
+		chatId: null,
+		estimatedCostUsdMicros: null,
+		id: "event-first",
+		idempotencyKey: capEstimate.idempotencyKey,
+		messageId: null,
+		model: null,
+		operation: "app_ai_gateway" as const,
+		organizationId: null,
+		parentEventId: null,
+		payerUserId: null,
+		projectId: PROJECT_ID,
+		provider: null,
+		reservedCredits: 1_000,
+		status: "reserved" as const,
+		userId: ACTOR,
+	};
+
+	it.each([
+		{ outcome: "reserves", projectSpent: 9_000, storedEvent: undefined },
+		{ outcome: "refuses", projectSpent: 9_001, storedEvent: undefined },
+		{ outcome: "replays", projectSpent: 10_000, storedEvent: firstEvent },
+	])("$outcome a 1_000 cc hold when the project spent $projectSpent of 10_000 cc", async ({
+		outcome,
+		projectSpent,
+		storedEvent,
+	}) => {
+		const { consumeCalls, insertedEvents, service } = buildService({
+			projectSpent,
+			storedEvent,
+		});
+
+		const reserve = service.reserveWithReplay(
+			"app_ai_gateway",
+			{ actorUserId: ACTOR },
+			capEstimate,
+		);
+
+		if (outcome === "refuses") {
+			await expect(reserve).rejects.toEqual(
+				new ProjectSpendCapError(PROJECT_ID, 10_000, 9_001),
+			);
+			// The throw rolls the debit back with the transaction; no event exists.
+			expect(insertedEvents).toHaveLength(0);
+		} else if (outcome === "replays") {
+			await expect(reserve).resolves.toMatchObject({
+				event: { id: "event-first" },
+				replayed: true,
+			});
+			expect(consumeCalls).toHaveLength(0);
+		} else {
+			await expect(reserve).resolves.toMatchObject({ replayed: false });
+			expect(insertedEvents).toHaveLength(1);
+		}
+	});
+});
+
+describe("live spend budget", () => {
+	const openOrgHold = {
+		createdAt: new Date(),
+		id: "event-turn",
+		liveSpendCredits: 600,
+		organizationId: ORG_ID,
+		payerUserId: null,
+		reservedCredits: 1_400,
+		status: "reserved" as const,
+		userId: ACTOR,
+	};
+
+	it.each([
+		{
+			budget: { memberCredits: 4_400, poolCredits: 2_000 },
+			name: "adds the unspent part of an open org hold back to the member budget",
+			setup: { liveSpendEvent: openOrgHold, spent: 1_400 },
+		},
+		{
+			budget: { memberCredits: null, poolCredits: 2_000 },
+			name: "gives the personal owner no member budget",
+			setup: {
+				liveSpendEvent: { ...openOrgHold, organizationId: null, userId: OWNER },
+				spent: 1_400,
+			},
+		},
+		{
+			budget: { memberCredits: 3_600, poolCredits: 2_000 },
+			name: "adds nothing back for an open hold of an earlier month",
+			setup: {
+				liveSpendEvent: {
+					...openOrgHold,
+					createdAt: new Date("2000-01-31T23:59:00.000Z"),
+				},
+				spent: 1_400,
+			},
+		},
+		{
+			budget: { memberCredits: 4_000, poolCredits: 2_000 },
+			name: "adds nothing back for a settled hold",
+			setup: {
+				eventById: { ...openOrgHold, finalCredits: 1_000, status: "settled" },
+				spent: 1_000,
+			},
+		},
+	] satisfies {
+		budget: { memberCredits: number | null; poolCredits: number };
+		name: string;
+		setup: LimitsSetup;
+	}[])("$name", async ({ budget, setup }) => {
+		const { service } = buildService({
+			...setup,
+			limitCredits: 5_000,
+			spendable: 2_000,
+		});
+
+		await expect(service.reportLiveSpend("event-turn", 600)).resolves.toEqual(
+			budget,
+		);
+	});
+});
+
+describe("fixed build reserve", () => {
+	it.each([
+		{ outcome: "refuses", spendable: 2_000 },
+		{ outcome: "reserves", spendable: 2_500 },
+	])("$outcome a 2_500 cc desktop_build hold when the pool can spend $spendable cc", async ({
+		outcome,
+		spendable,
+	}) => {
+		const { insertedEvents, service } = buildService({ spendable });
+
+		const reserve = service.reserveWithReplay(
+			"desktop_build",
+			{ actorUserId: ACTOR },
+			{ credits: 2_500, idempotencyKey: "desktop-build:request-1" },
+		);
+
+		if (outcome === "refuses") {
+			await expect(reserve).rejects.toBeInstanceOf(InsufficientCreditsError);
+			// The throw rolls the debit back with the transaction; no event exists.
+			expect(insertedEvents).toHaveLength(0);
+		} else {
+			await expect(reserve).resolves.toMatchObject({ replayed: false });
+			expect(insertedEvents).toHaveLength(1);
 		}
 	});
 });

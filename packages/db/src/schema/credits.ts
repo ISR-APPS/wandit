@@ -66,6 +66,10 @@ export const aiUsageOperation = pgEnum("ai_usage_operation", [
 	"web_fetch",
 	// One Firecrawl page capture for a site clone in a V2 builder turn, at a fixed price, under the turn hold.
 	"site_capture",
+	// One UTC day of a running V2 backend (Supabase): provider cost plus 20 percent.
+	"backend_hosting",
+	// One UTC day of hosting of a live V2 app: Worker requests, CPU, script fee, R2, hostnames. Written by the app-hosting task.
+	"app_hosting",
 	"topup_adjust",
 ]);
 
@@ -317,6 +321,10 @@ export const aiUsageEvents = pgTable(
 		// UNIT: centi-credits (metering reserve/settle amounts).
 		reservedCredits: integer("reserved_credits").notNull(),
 		finalCredits: integer("final_credits"),
+		// UNIT: centi-credits. Live spend of a running hold. The builder turn pulse
+		// and the page build step write it. Null before the run reports. Read only
+		// while the event is in flight.
+		liveSpendCredits: integer("live_spend_credits"),
 		estimatedCostUsdMicros: integer("estimated_cost_usd_micros"),
 		reconciledCostUsdMicros: integer("reconciled_cost_usd_micros"),
 		inputTokens: integer("input_tokens"),
@@ -394,6 +402,11 @@ export const aiUsageEvents = pgTable(
 		index("ai_usage_events_reserved_status_idx")
 			.on(table.status)
 			.where(sql`${table.status} = 'reserved'`),
+		// The admin chat and usage views read the child events of a parent.
+		// Most rows have no parent, so the index skips them.
+		index("ai_usage_events_parentEventId_idx")
+			.on(table.parentEventId)
+			.where(sql`${table.parentEventId} IS NOT NULL`),
 		index("ai_usage_events_reconcile_failed_retry_idx")
 			.on(table.nextReconcileAttemptAt)
 			.where(
@@ -428,7 +441,7 @@ export const aiUsageGenerationRefs = pgTable(
 
 // Which external provider transport produced a piece of cost evidence.
 // `vercel`/`openrouter` exist for optional mirroring of gateway generations;
-// the evidence writers today emit serper/higgsfield/mcp/appetize rows only.
+// the evidence writers emit serper/higgsfield/mcp/appetize/supabase/cloudflare rows.
 export const aiCostTransport = pgEnum("ai_cost_transport", [
 	"vercel",
 	"openrouter",
@@ -437,6 +450,10 @@ export const aiCostTransport = pgEnum("ai_cost_transport", [
 	"mcp",
 	// Appetize device minutes of the mobile preview (WANDIT-196).
 	"appetize",
+	// Hosting of a V2 backend: compute minutes, storage, function calls, auth users.
+	"supabase",
+	// Hosting usage of a live V2 app, read from the Cloudflare GraphQL Analytics API.
+	"cloudflare",
 ]);
 
 export const aiCostStatus = pgEnum("ai_cost_status", [

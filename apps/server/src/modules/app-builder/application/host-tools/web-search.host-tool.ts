@@ -2,12 +2,14 @@
  * The `web_search` host tool of the builder turn. The agent uses it to
  * confirm a current doc, API, version, or error text. `BuilderHostToolRegistry`
  * builds it once per turn, only when `EXA_API_KEY` exists. It runs in the task
- * process, so the Exa key stays out of the sandbox. Each call reserves a fixed
- * price child under the turn hold (the price of its depth), calls Exa through
- * `searchWeb`, then settles or refunds the child. A "deep" call also returns
+ * process, so the Exa key stays out of the sandbox. Each call holds the worst
+ * case price of its depth as a child of the turn hold and calls Exa through `searchWeb`.
+ * A result settles the child at the Exa cost plus 20 percent. A failure refunds it,
+ * and keeps the cost of a search that Exa billed. A "deep" call also returns
  * the Exa answer. The chat shows each result as a source with its favicon.
  */
 import {
+	vendorCostToCentiCredits,
 	type WebSearchHostToolInput,
 	type WebSearchHostToolOutput,
 	webSearchHostToolInputSchema,
@@ -20,6 +22,7 @@ import { InsufficientCreditsError } from "../../../credits/domain/errors/insuffi
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import {
 	DEEP_WEB_SEARCH_CREDITS,
+	exaDocumentedCostUsdMicros,
 	WEB_SEARCH_CREDITS,
 } from "../../../metering/domain/operation-registry";
 import type { HostToolContext } from "../../domain/ports/host-tools";
@@ -72,7 +75,10 @@ export type SearchWeb = (
 /** What the registry hands the web search tool factory. */
 export type WebSearchHostToolDeps = {
 	/** The `MeteringService` slice the tool bills through; specs fake it. */
-	metering: Pick<MeteringService, "refund" | "reserve" | "settle">;
+	metering: Pick<
+		MeteringService,
+		"refund" | "refundWithProviderCost" | "reserve" | "settle"
+	>;
 	searchWeb: SearchWeb;
 	logger: Pick<Console, "info" | "warn">;
 };
@@ -184,12 +190,22 @@ export function createWebSearchTool(
 			}
 
 			// A refund failure only logs: the stale-hold sweep refunds a reserved hold after 40 min.
-			const refundChild = async (): Promise<void> => {
+			// `providerCostUsdMicros` is the Exa cost of a search that Exa billed; null when Exa billed nothing.
+			const refundChild = async (
+				providerCostUsdMicros: number | null,
+			): Promise<void> => {
 				try {
-					await deps.metering.refund(
-						childEventId,
-						"builder_turn_web_search_failed",
-					);
+					// The user pays nothing. The event keeps the billed cost, so the admin sees the platform cost.
+					await (providerCostUsdMicros === null
+						? deps.metering.refund(
+								childEventId,
+								"builder_turn_web_search_failed",
+							)
+						: deps.metering.refundWithProviderCost(
+								childEventId,
+								providerCostUsdMicros,
+								"builder_turn_web_search_failed",
+							));
 				} catch (error) {
 					deps.logger.warn("host-tool.web_search.refund-failed", {
 						eventId: childEventId,
@@ -213,7 +229,8 @@ export function createWebSearchTool(
 				);
 			} catch (error) {
 				// A network error, a timeout, or an abort: the user did not get a result, so the user does not pay.
-				await refundChild();
+				// LIMIT: a timeout or an abort after Exa got the request can bill the platform, at most $0.022 (deep). The event then has no cost. Upgrade: an Exa request id or cost on the abort.
+				await refundChild(null);
 				return finish({
 					message: `Web search failed: ${redactProviderText(getErrorMessage(error)).slice(0, THROWN_MESSAGE_MAX_CHARS)}`,
 					status: "failed",
@@ -221,7 +238,15 @@ export function createWebSearchTool(
 			}
 
 			if (outcome.status === "failed") {
-				await refundChild();
+				// Only a 2xx answer that the schema refuses has a billed cost: the Exa answer changed form.
+				if (outcome.billedCostUsdMicros !== null) {
+					// LIMIT: the platform pays a search whose answer the schema refuses, at most $0.022 (deep). The event has no Exa request id. Upgrade: fix the schema when this warn log shows.
+					deps.logger.warn("host-tool.web_search.unreadable-answer", {
+						eventId: childEventId,
+						turnId: context.turnId,
+					});
+				}
+				await refundChild(outcome.billedCostUsdMicros);
 				return finish({ message: outcome.message, status: "failed" });
 			}
 
@@ -246,17 +271,27 @@ export function createWebSearchTool(
 				WEB_SEARCH_ANSWER_MAX_CHARS,
 			);
 			const costDollars = outcome.response.costDollars?.total;
+			const costUsdMicros =
+				costDollars === undefined
+					? null
+					: Math.round(costDollars * USD_MICROS_PER_DOLLAR);
 
 			try {
+				// Vendor rule (F2): the real Exa cost plus 20 percent. Without a cost from Exa, the documented
+				// price of this request plus 20 percent. A fixed snapshot refuses a unit price of 0, so a cost of 0 gets that price too.
+				const finalCredits =
+					costUsdMicros === null || costUsdMicros === 0
+						? // Exa bills the text of each page that it returns, not of each page that the agent asked for.
+							vendorCostToCentiCredits(
+								exaDocumentedCostUsdMicros(exaSearchType, results.length),
+							)
+						: vendorCostToCentiCredits(costUsdMicros);
 				await deps.metering.settle(childEventId, {
-					costUsdMicros:
-						costDollars === undefined
-							? null
-							: Math.round(costDollars * USD_MICROS_PER_DOLLAR),
-					finalCredits: credits,
+					costUsdMicros,
+					finalCredits,
 					pricing: "direct",
 					pricingSnapshot: {
-						creditsPerUnit: credits,
+						creditsPerUnit: finalCredits,
 						mode: "fixed",
 						operation: "web_search",
 						source: "operation_registry",

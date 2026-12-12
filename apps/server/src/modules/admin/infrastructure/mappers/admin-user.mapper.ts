@@ -1,6 +1,6 @@
 /**
  * Maps admin user rows of the repositories to the admin API contract.
- * AdminUsersService calls it. AdminOrganizationsService calls `mapAdminStarterPass`.
+ * AdminUsersService calls it, also for the paged credit ledger. AdminOrganizationsService calls `mapAdminStarterPass`.
  * Ledger sums go from centi-credits to decimal credits here.
  */
 import {
@@ -72,11 +72,11 @@ export function mapAdminStarterPass(
 	};
 }
 
+/** Builds the user detail answer from the reads of one read transaction in AdminUsersService.getUserDetail. */
 export function mapAdminUserDetail(
 	row: AdminUserDetailRow,
 	subscription: AdminSubscriptionRow | null,
 	projects: AdminProjectRow[],
-	creditLedger: AdminCreditLedgerRow[],
 	memberships: AdminUserMembershipRow[],
 	aiSpend: AdminAiSpendRow,
 	adminViews: AdminUserDetail["adminViews"],
@@ -88,7 +88,6 @@ export function mapAdminUserDetail(
 		banReason: row.banReason,
 		subscription: subscription ? mapAdminUserSubscription(subscription) : null,
 		projects: projects.map(mapAdminUserProject),
-		creditLedger: creditLedger.map(mapAdminCreditLedgerEntry),
 		workspaces: memberships.map(mapAdminUserWorkspace),
 		aiSpend: mapAdminAiSpend(aiSpend),
 	};
@@ -138,7 +137,8 @@ export function mapAdminUserProject(row: AdminProjectRow): AdminUserProject {
 	};
 }
 
-function mapAdminCreditLedgerEntry(
+/** Maps one personal ledger row. Delta goes from centi-credits to decimal credits. AdminUsersService.listUserCreditLedger calls it. */
+export function mapAdminCreditLedgerEntry(
 	row: AdminCreditLedgerRow,
 ): AdminCreditLedgerEntry {
 	return {

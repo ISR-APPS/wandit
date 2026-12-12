@@ -42,6 +42,7 @@ import {
 	type InsertSectionInput,
 	type InsertSectionOutput,
 	insertSectionInputSchema,
+	modelForPool,
 	type ReadAttachmentInput,
 	type ReadAttachmentOutput,
 	type ReadElementsInput,
@@ -60,6 +61,7 @@ import {
 	replaceSectionInputSchema,
 	type ScrapeLeadsInput,
 	type ScrapeLeadsOutput,
+	STANDARD_MODEL_IDS,
 	scrapeLeadsInputSchema,
 } from "@wandit/contracts";
 import { allowedCorsWebOrigin } from "@wandit/env/cors-origins";
@@ -87,6 +89,7 @@ import {
 	toClientAiError,
 } from "../../../ai-errors/domain";
 import { llmProviderForTask } from "../../../ai-provider/domain/llm-provider";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { ConnectorGenerationsRepository } from "../../../connector-generations/infrastructure/persistence/connector-generations.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import {
@@ -185,13 +188,28 @@ type StreamedAiErrorData = AiErrorData & {
 	provider?: string | null;
 };
 
+/**
+ * The result of prepareStream that the controller passes to stream.
+ * It holds the credit hold of the turn and the paid-owner state of the payer.
+ */
 export type PreparedAiChatStream = {
+	/** Id of the `ai_usage_events` hold of this turn. Null when billing is off. */
 	readonly eventId: string | null;
+	/**
+	 * True when the payer has a top-up of 10 USD or more, or a subscription.
+	 * prepareStream reads it one time; stream uses it for the chat model and the page builder model.
+	 */
+	readonly isPaidOwner: boolean;
 	/** Execution-lease token when this request owns the hold's lease. */
 	readonly leaseToken: string | null;
+	/** Frees the stream slot and the turn key of this request. */
 	readonly release: () => void;
 };
 
+/**
+ * Admits, streams, and settles one V1 chat turn. The stream slots and the turn keys live in memory,
+ * so they are per API replica. The credit hold and its lease are the cross-replica guards.
+ */
 @Injectable()
 export class AiChatService {
 	private readonly logger = new Logger(AiChatService.name);
@@ -223,6 +241,8 @@ export class AiChatService {
 		private readonly leadsRepository: LeadsRepository,
 		@Inject(CreditsService)
 		private readonly creditsService: CreditsService,
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	/**
@@ -268,6 +288,11 @@ export class AiChatService {
 		scope: ProjectScope;
 	}): Promise<PreparedAiChatStream> {
 		const subject = meteringSubjectFrom(options.scope);
+		const isPaidOwner = await this.paidOwners.isPaidOwner(
+			subjectPayer(subject),
+		);
+		// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+		const chatModel = modelForPool(env.AI_CHAT_MODEL, isPaidOwner);
 		// Concurrency is per ACTOR, not per payer: one org member streaming must
 		// not block another member's slot.
 		const releaseSlot = this.acquireStreamSlot(options.scope.actorUserId);
@@ -296,6 +321,9 @@ export class AiChatService {
 			release = this.claimTurnKey(operationKey, releaseSlot);
 
 			try {
+				// LIMIT: the creation hold keeps the model that ProjectsService picked at create time.
+				// A top-up or a full refund before the first stream changes only the model of the settle.
+				// Upgrade: refund and reserve again when creationEvent.model is not chatModel.
 				const creationEvent =
 					await this.meteringService.claimBundledReservation({
 						chatId: options.chatId,
@@ -318,7 +346,12 @@ export class AiChatService {
 					// the cross-replica proof no other stream is using it right now.
 					const leaseToken = await this.acquireStreamLease(creationEvent.id);
 
-					return { eventId: creationEvent.id, leaseToken, release };
+					return {
+						eventId: creationEvent.id,
+						isPaidOwner,
+						leaseToken,
+						release,
+					};
 				}
 			} catch (error) {
 				if (error instanceof MeteringStateConflictError) {
@@ -361,7 +394,7 @@ export class AiChatService {
 				}
 
 				await this.deleteRegenerationTargetAfterAdmission(options);
-				return { eventId: null, leaseToken: null, release };
+				return { eventId: null, isPaidOwner, leaseToken: null, release };
 			}
 
 			const estimate = await this.estimateReservation(
@@ -375,17 +408,20 @@ export class AiChatService {
 					selectedSkills: options.metadata?.composer?.skills ?? [],
 					tracking: null,
 				}),
+				chatModel,
 			);
 			const admitted = await this.admitTurnReservation(subject, operationKey, {
 				chatId: options.chatId,
 				credits: estimate.credits,
 				estimatedCostUsdMicros: estimate.costUsdMicros,
 				messageId,
+				model: chatModel,
 			});
 			await this.deleteRegenerationTargetAfterAdmission(options);
 
 			return {
 				eventId: admitted.event.id,
+				isPaidOwner,
 				leaseToken: admitted.leaseToken,
 				release,
 			};
@@ -485,6 +521,8 @@ export class AiChatService {
 			credits: number;
 			estimatedCostUsdMicros: number | null;
 			messageId: string;
+			/** Gateway id of the chat brain: modelForPool(AI_CHAT_MODEL, isPaidOwner) from prepareStream. */
+			model: string;
 		},
 	): Promise<{ event: AiUsageEvent; leaseToken: string }> {
 		for (
@@ -507,7 +545,7 @@ export class AiChatService {
 						estimatedCostUsdMicros: reservation.estimatedCostUsdMicros,
 						idempotencyKey,
 						messageId: reservation.messageId,
-						model: env.AI_CHAT_MODEL,
+						model: reservation.model,
 					},
 				);
 			} catch (error) {
@@ -527,7 +565,8 @@ export class AiChatService {
 				) {
 					// Shape mismatch on a crashed hold: the retry's re-estimate no
 					// longer matches what the dead attempt reserved (model pricing
-					// refreshed, or AI_CHAT_MODEL changed between attempts). The
+					// refreshed, or the chat model changed between attempts: a new
+					// AI_CHAT_MODEL, or a top-up that made the payer a paid owner). The
 					// turn never completed and is not live in this process (the
 					// turn key is ours), so void the stale hold and walk on rather
 					// than reproduce the bricked-turn 409.
@@ -669,6 +708,8 @@ export class AiChatService {
 		// are actor-scoped even when the org pool pays.
 		const userId = scope.actorUserId;
 		const subject = meteringSubjectFrom(scope);
+		// The same rule as prepareStream, so the hold, the stream, and the settle name one model.
+		const chatModel = modelForPool(env.AI_CHAT_MODEL, prepared.isPaidOwner);
 		// Internal aborter: a lost execution lease must stop the stream itself
 		// (settlement stays safe — settle replays are idempotent under the
 		// event lock), not just its admission bookkeeping.
@@ -836,17 +877,23 @@ export class AiChatService {
 						generatedAssetsFromAnnotatedMessages(agentMessages),
 					conversationUserLinks,
 					// Composer's model picker: per-message builder override, validated
-					// against the allow-list; undefined = env default.
-					builderModel: resolveBuilderModelOption(
-						metadata?.composer?.options?.builderModel,
-					),
+					// against the allow-list; undefined = env default. Product rule
+					// (founder, 2026-11-22): a payer that is not a paid owner ignores
+					// the pick and builds with the first standard model.
+					builderModel: prepared.isPaidOwner
+						? resolveBuilderModelOption(
+								metadata?.composer?.options?.builderModel,
+							)
+						: STANDARD_MODEL_IDS[0],
 					// Composer's reasoning picker: per-message effort override,
 					// validated the same way; undefined = env fallback ("auto").
 					builderReasoning: resolveBuilderReasoningOption(
 						metadata?.composer?.options?.builderReasoning,
 					),
 					chatId,
+					chatModel,
 					imageGenerationsRepository: this.imageGenerationsRepository,
+					isStandardModelsOnly: !prepared.isPaidOwner,
 					leadScrapesRepository: this.leadScrapesRepository,
 					leadsRepository: this.leadsRepository,
 					marketingAssetsRepository: this.marketingAssetsRepository,
@@ -893,7 +940,7 @@ export class AiChatService {
 				overrides: Partial<AiErrorContext> = {},
 			): AiErrorContext => ({
 				abortSignal,
-				model: env.AI_CHAT_MODEL,
+				model: chatModel,
 				providerMetadata: lastProviderMetadata,
 				route,
 				surface: "chat",
@@ -1185,7 +1232,7 @@ export class AiChatService {
 								part,
 							}): AiChatMessageMetadata | undefined => {
 								if (part.type === "start") {
-									return { model: env.AI_CHAT_MODEL };
+									return { model: chatModel };
 								}
 
 								if (part.type === "finish-step") {
@@ -1198,7 +1245,10 @@ export class AiChatService {
 									removeAbortListener?.();
 									removeAbortListener = null;
 									finalUsage = part.totalUsage;
-									const provider = providerFromAiMetadata(lastProviderMetadata);
+									const provider = providerFromAiMetadata(
+										lastProviderMetadata,
+										chatModel,
+									);
 									const gatewayGenerationId =
 										gatewayGenerationIdFromAiMetadata(lastProviderMetadata);
 									const lastStepUsage = stepUsages.at(-1);
@@ -1235,7 +1285,7 @@ export class AiChatService {
 										...(lastStepUsage
 											? { lastStepUsage: toAiChatMessageUsage(lastStepUsage) }
 											: {}),
-										model: env.AI_CHAT_MODEL,
+										model: chatModel,
 										...(provider ? { provider } : {}),
 										...(part.rawFinishReason !== undefined
 											? { rawFinishReason: part.rawFinishReason }
@@ -1287,7 +1337,7 @@ export class AiChatService {
 									settled = await this.meteringService.settle(
 										prepared.eventId,
 										{
-											modelId: env.AI_CHAT_MODEL,
+											modelId: chatModel,
 											pricing: "token",
 											rawUsage: finalUsage ?? stepUsages,
 											usage,
@@ -1452,7 +1502,7 @@ export class AiChatService {
 			// as stream errors instead of making every provider failure an issue.
 			const normalized = classifyAiError(error, {
 				abortSignal,
-				model: env.AI_CHAT_MODEL,
+				model: chatModel,
 				route,
 				surface: "chat",
 			});
@@ -1669,14 +1719,18 @@ export class AiChatService {
 		throw lastError;
 	}
 
-	/** `credits` is integer centi-credits: quote vs the 10 cc (0.10) chat floor. */
+	/**
+	 * `credits` is integer centi-credits: quote vs the 10 cc (0.10) chat floor.
+	 * `chatModel` is the gateway id that the hold names: modelForPool(AI_CHAT_MODEL, isPaidOwner).
+	 */
 	private async estimateReservation(
 		modelBoundMessages: readonly WanditUIMessage[],
-		contextBlock: string | null = null,
+		contextBlock: string | null,
+		chatModel: string,
 	): Promise<{ costUsdMicros: number | null; credits: number }> {
 		try {
 			const quote = await this.modelPricingService.quoteTokenUsage(
-				env.AI_CHAT_MODEL,
+				chatModel,
 				estimateAiChatTokenUsage(modelBoundMessages, contextBlock),
 			);
 
@@ -1693,7 +1747,7 @@ export class AiChatService {
 			}
 
 			this.logger.warn(
-				`Chat pricing unavailable for ${env.AI_CHAT_MODEL}; reserving the registry floor`,
+				`Chat pricing unavailable for ${chatModel}; reserving the registry floor`,
 			);
 
 			return {
@@ -1799,7 +1853,14 @@ function isMaskedStreamError(error: unknown): boolean {
 	);
 }
 
-function providerFromAiMetadata(providerMetadata: unknown): string | null {
+/**
+ * The final provider of the last step for the message metadata.
+ * Falls back to the prefix of `chatModel` (the gateway id that ran) when the metadata names none.
+ */
+function providerFromAiMetadata(
+	providerMetadata: unknown,
+	chatModel: string,
+): string | null {
 	const metadata = unknownRecord(providerMetadata);
 	const gateway = unknownRecord(metadata?.gateway);
 	const routing = unknownRecord(gateway?.routing);
@@ -1819,7 +1880,7 @@ function providerFromAiMetadata(providerMetadata: unknown): string | null {
 		return openrouterProvider.trim();
 	}
 
-	const modelProvider = env.AI_CHAT_MODEL.split("/", 1)[0]?.trim();
+	const modelProvider = chatModel.split("/", 1)[0]?.trim();
 	return modelProvider || null;
 }
 

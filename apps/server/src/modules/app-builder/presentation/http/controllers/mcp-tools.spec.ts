@@ -204,6 +204,7 @@ function toolsWith(fakes: ToolFakes = {}): McpTools {
 		fakes.rateLimits ?? {
 			hit: async () => ({ count: 1, ttlMs: 600_000 }),
 			release: async () => {},
+			reserve: async () => true,
 		},
 	);
 }
@@ -511,6 +512,7 @@ const RUNNING_TURN: BuilderTurnRow = {
 	cacheWriteTokens: null,
 	chatId: "chat-1",
 	completedAt: null,
+	computeUsdMicros: null,
 	createdAt: new Date(0),
 	credits: null,
 	error: null,
@@ -557,6 +559,7 @@ describe("McpTools get_turn", () => {
 					release: async () => {
 						heldSlots = Math.max(0, heldSlots - 1);
 					},
+					reserve: async () => true,
 				},
 				turns: {
 					assertStreamAccess: async () => {

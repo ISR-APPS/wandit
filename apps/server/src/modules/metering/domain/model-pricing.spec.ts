@@ -27,7 +27,6 @@ import {
 	parseGatewayModelsResponse,
 	perTokenDollarsStringToUsdMicrosPerMTok,
 	priceAtPromptSize,
-	pricingSnapshot,
 	speechEstimateUsdMicros,
 	tokenUsageCostUsdMicros,
 	transcriptionEstimateUsdMicros,
@@ -44,8 +43,7 @@ const REPO_DEFAULT_MODEL_IDS = [
 	"openai/gpt-4o-mini-transcribe",
 	"openai/gpt-5.6-luna",
 	"anthropic/claude-sonnet-5",
-	// The defensive fallback in project-title.service.ts remains catalogued even
-	// though AI_TITLE_MODEL currently has its own environment default.
+	// An older title default. Its seed row stays priced for the stored usage history.
 	"deepseek/deepseek-v4-flash",
 ] as const;
 
@@ -610,15 +608,11 @@ describe("model pricing math", () => {
 	});
 
 	it("applies max(1, ceil(cost * 100 / usdPerWholeCredit)) in centi-credits", () => {
-		expect(usdMicrosToCentiCredits(0)).toBe(1);
-		expect(usdMicrosToCentiCredits(320)).toBe(1);
-		expect(usdMicrosToCentiCredits(321)).toBe(2);
-		expect(usdMicrosToCentiCredits(32_000)).toBe(100);
+		expect(usdMicrosToCentiCredits(0, 32_000)).toBe(1);
+		expect(usdMicrosToCentiCredits(320, 32_000)).toBe(1);
+		expect(usdMicrosToCentiCredits(321, 32_000)).toBe(2);
+		expect(usdMicrosToCentiCredits(32_000, 32_000)).toBe(100);
 		expect(usdMicrosToCentiCredits(125_000, 50_000)).toBe(250);
-	});
-
-	it("stamps the default $0.032 anchor into pricing snapshots", () => {
-		expect(pricingSnapshot(modelPrice()).usdMicrosPerCredit).toBe(32_000);
 	});
 
 	it("prices provider image cost per successful image", () => {
@@ -627,16 +621,6 @@ describe("model pricing math", () => {
 });
 
 describe("ModelPricingService", () => {
-	it("defaults the credit anchor to $0.032 (32,000 micros) when env is unset", () => {
-		const repository = new FakeModelPricesRepository();
-		const service = new ModelPricingService(
-			repository as unknown as ModelPricesRepository,
-			{ seedResponse: seed() },
-		);
-
-		expect(service.usdMicrosPerCredit).toBe(32_000);
-	});
-
 	it("reads through the database and retains an entry until its one-hour TTL", async () => {
 		let now = GENERATED_AT;
 		const repository = new FakeModelPricesRepository(
@@ -713,6 +697,7 @@ describe("ModelPricingService", () => {
 		const repository = new FakeModelPricesRepository();
 		const service = new ModelPricingService(
 			repository as unknown as ModelPricesRepository,
+			{ usdMicrosPerCredit: 32_000 },
 		);
 
 		expect(await service.get("openai/whisper-1")).toMatchObject({

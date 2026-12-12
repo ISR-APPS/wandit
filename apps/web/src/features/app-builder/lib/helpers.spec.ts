@@ -588,20 +588,67 @@ describe("previewSrcFor", () => {
 describe("toCostCapsBody", () => {
 	// The fields hold credits with at most 2 decimals; the API stores centi-credits (1 credit = 100 cc).
 	it.each([
-		["50", "", { perTurnCapCredits: 5_000, monthlyCapCredits: null }],
-		["", " 1000 ", { perTurnCapCredits: null, monthlyCapCredits: 100_000 }],
-		["2500", "", { perTurnCapCredits: 250_000, monthlyCapCredits: null }],
-		["2501", "", null],
-		["0", "", null],
-		["", "-3", null],
-		["1.5", "123.45", { perTurnCapCredits: 150, monthlyCapCredits: 12_345 }],
-		["0.01", "", { perTurnCapCredits: 1, monthlyCapCredits: null }],
-		["1.234", "", null],
-		["", "21474836.48", null],
-		["", "ten", null],
-		["", "1e3", null],
-	])("turns %j and %j into %j", (perTurnCredits, monthlyCredits, body) => {
-		expect(toCostCapsBody({ perTurnCredits, monthlyCredits })).toEqual(body);
+		[
+			"50",
+			"",
+			"",
+			{
+				perTurnCapCredits: 5_000,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		[
+			"",
+			" 1000 ",
+			"",
+			{
+				perTurnCapCredits: null,
+				monthlyCapCredits: 100_000,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		[
+			"2500",
+			"",
+			"",
+			{
+				perTurnCapCredits: 250_000,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		["2501", "", "", null],
+		["0", "", "", null],
+		["", "-3", "", null],
+		[
+			"1.5",
+			"123.45",
+			" 100 ",
+			{
+				perTurnCapCredits: 150,
+				monthlyCapCredits: 12_345,
+				appAiMonthlyCapCredits: 10_000,
+			},
+		],
+		[
+			"0.01",
+			"",
+			"0.01",
+			{
+				perTurnCapCredits: 1,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: 1,
+			},
+		],
+		["1.234", "", "", null],
+		["", "21474836.48", "", null],
+		["", "ten", "", null],
+		["", "", "1e3", null],
+	])("turns %j, %j, and %j into %j", (perTurnCredits, monthlyCredits, appAiMonthlyCredits, body) => {
+		expect(
+			toCostCapsBody({ perTurnCredits, monthlyCredits, appAiMonthlyCredits }),
+		).toEqual(body);
 	});
 
 	it("reads back a stored part-credit cap as a valid field text", () => {
@@ -611,8 +658,13 @@ describe("toCostCapsBody", () => {
 			toCostCapsBody({
 				perTurnCredits: costCapToDraft(12_345),
 				monthlyCredits: costCapToDraft(null),
+				appAiMonthlyCredits: costCapToDraft(null),
 			}),
-		).toEqual({ perTurnCapCredits: 12_345, monthlyCapCredits: null });
+		).toEqual({
+			perTurnCapCredits: 12_345,
+			monthlyCapCredits: null,
+			appAiMonthlyCapCredits: null,
+		});
 	});
 });
 

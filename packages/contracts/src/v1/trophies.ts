@@ -26,7 +26,10 @@ export const trophyRarities = ["common", "rare", "epic", "legendary"] as const;
 
 export type TrophyRarity = (typeof trophyRarities)[number];
 
-/** Points of one trophy for each rarity. The 40 trophies give 1,420 points in total. */
+/**
+ * Points of one trophy for each rarity. The server stores the value in user_trophies.points at the unlock.
+ * An edit changes later unlocks only.
+ */
 export const TROPHY_POINTS = {
 	common: 10,
 	rare: 25,
@@ -44,7 +47,7 @@ export type TrophyFacts = {
 	targetPlatforms: number;
 	/** Different `projects.starter_template_id` values. */
 	starterTemplates: number;
-	/** Settled `agent_session` and `page_build` usage events. */
+	/** Settled `agent_session` and `page_build` usage events that billed credits. */
 	builds: number;
 	/** Largest `builder_turns.turn_number` in one project of the user. */
 	maxProjectTurns: number;
@@ -54,15 +57,15 @@ export type TrophyFacts = {
 	liveProjects: number;
 	/** Domains of the user with `status = 'active'`. */
 	activeDomains: number;
-	/** Settled `mobile_build` usage events. */
+	/** Settled `mobile_build` usage events that billed credits. */
 	mobileBuilds: number;
-	/** Settled `desktop_build` usage events. */
+	/** Settled `desktop_build` usage events that billed credits. */
 	desktopBuilds: number;
-	/** Settled `theme_design` usage events. */
+	/** Settled `theme_design` usage events that billed credits. */
 	themeDesigns: number;
-	/** Settled `image` usage events. */
+	/** Settled `image` usage events that billed credits. */
 	images: number;
-	/** Settled `web_search` usage events. */
+	/** Settled `web_search` usage events that billed credits. */
 	webSearches: number;
 	/** `app_commits` rows with `source = 'restore'` in the user's projects. */
 	restores: number;
@@ -84,7 +87,10 @@ export type TrophyFacts = {
 	feedbackAdopted: number;
 	/** Longest run of ISO build weeks (UTC) in a row. */
 	bestBuildWeekStreak: number;
-	/** Decimal display credits: net lifetime spend of the personal wallet. */
+	/**
+	 * Decimal display credits: net lifetime spend of the personal wallet, open holds included.
+	 * A Fuel trophy unlocks on settled spend only.
+	 */
 	spentCredits: number;
 	/** Personal top-up receipts that are not reversed. */
 	topups: number;
@@ -116,8 +122,10 @@ const FUEL_RARITIES = {
 } as const satisfies Record<SpendBadgeId, TrophyRarity>;
 
 /**
- * The 40 trophies, in display order inside each track. A row id is also the `user_trophies.trophy_id` value.
- * Never rename an id: a stored unlock with an unknown id is dropped from the answer.
+ * The trophy catalog, in display order inside each track. The only place that defines a trophy.
+ * A row id is also the `user_trophies.trophy_id` value.
+ * Never rename an id: the stored unlock of the old id keeps its points, and the new id unlocks again.
+ * How to add, change, or remove a trophy: docs/features/pricing-v8-pay-as-you-go.md section 8.
  */
 export const TROPHIES = [
 	// Build
@@ -416,6 +424,12 @@ export const TROPHIES = [
 /** Id of one TROPHIES row. Also the `user_trophies.trophy_id` value. */
 export type TrophyId = (typeof TROPHIES)[number]["id"];
 
+/** Id of a TROPHIES row with `hidden: true`. The web needs one riddle for each. */
+export type HiddenTrophyId = Extract<
+	(typeof TROPHIES)[number],
+	{ hidden: true }
+>["id"];
+
 /** One catalog row with a known id. */
 export type TrophyDefinition = TrophyDefinitionOf<TrophyId>;
 
@@ -427,7 +441,7 @@ export const trophyIds: readonly TrophyId[] = TROPHIES.map(
 /** Parses one trophy id from a request body. An id outside the catalog fails. */
 export const trophyIdSchema = z.enum(trophyIds);
 
-/** The 7 levels, lowest first. A level starts at `minPoints` points. */
+/** The levels, lowest first. A level starts at `minPoints` points. A new or renamed level id deploys web before API. */
 export const TROPHY_LEVELS = [
 	{ id: "kindle", minPoints: 0 },
 	{ id: "flicker", minPoints: 40 },
@@ -470,20 +484,10 @@ export function earnedTrophyIds(facts: TrophyFacts): TrophyId[] {
 	);
 }
 
-/** Sum of TROPHY_POINTS for the given ids. A repeated id counts one time. */
-export function trophyPointsFor(ids: readonly TrophyId[]): number {
-	const idSet = new Set(ids);
-	return TROPHIES.reduce(
-		(points, trophy) =>
-			idSet.has(trophy.id) ? points + TROPHY_POINTS[trophy.rarity] : points,
-		0,
-	);
-}
-
 /** The level of a points total in the API answer. */
 export const trophyLevelSchema = z.object({
 	id: z.enum(trophyLevelIds),
-	// Position in TROPHY_LEVELS, from 1 (kindle) to 7 (nova). The web shows it in the level ring.
+	// Position in TROPHY_LEVELS, from 1. The web shows it in the level ring.
 	index: z.int().min(1).max(TROPHY_LEVELS.length),
 	minPoints: z.int().nonnegative(),
 	// Points where the next level starts. Null at the top level.
@@ -513,7 +517,7 @@ export const TROPHY_RECENT_BUILD_WEEKS = 12;
 
 /**
  * Answer of GET trophiesRoutes.list for the session user. It does not read the workspace header.
- * Points and the level come from the stored trophies, so they never go down.
+ * Points are the sum of the stored points, so a catalog edit or a lower fact never lowers them.
  */
 export const trophiesResponseSchema = z.object({
 	points: z.int().nonnegative(),
@@ -529,7 +533,9 @@ export const trophiesResponseSchema = z.object({
 	// One item per TROPHIES row, in TROPHIES order.
 	trophies: z.array(
 		z.object({
-			id: trophyIdSchema,
+			// A string, not trophyIdSchema: an API with a newer catalog can send an id that this web bundle does not know.
+			// toTrophyViews skips it.
+			id: z.string().min(1),
 			// Progress toward the target, capped at the target. Null for a hidden trophy that is locked.
 			current: z.number().nonnegative().nullable(),
 			// Time of the first unlock. Null while the trophy is locked.
@@ -541,6 +547,27 @@ export const trophiesResponseSchema = z.object({
 });
 
 export type TrophiesResponse = z.infer<typeof trophiesResponseSchema>;
+
+/** Answer of GET adminRoutes.userTrophies: the stored trophies of one user, newest first. The read stores nothing. */
+export const adminUserTrophiesResponseSchema = z.object({
+	points: z.int().nonnegative(),
+	level: trophyLevelSchema,
+	trophies: z.array(
+		z.object({
+			// Text: a stored id can be outside the catalog after a catalog edit.
+			trophyId: z.string().min(1),
+			// Points stored at the unlock.
+			points: z.int().nonnegative(),
+			unlockedAt: isoDateTimeSchema,
+			// Time the web showed the unlock toast. Null: not shown yet.
+			seenAt: isoDateTimeSchema.nullable(),
+		}),
+	),
+});
+
+export type AdminUserTrophiesResponse = z.infer<
+	typeof adminUserTrophiesResponseSchema
+>;
 
 /** Body of POST trophiesRoutes.seen. The web sends the ids of the new trophies after it shows their toasts. */
 export const markTrophiesSeenBodySchema = z.strictObject({

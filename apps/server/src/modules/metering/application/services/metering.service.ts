@@ -1,9 +1,10 @@
 /**
  * Reserves, checkpoints, settles, reconciles, and refunds AI-usage credit
- * holds on `ai_usage_events`, and records zero-credit usage with a known
- * provider cost. Called by controllers, the chat and generation services,
- * and the Trigger tasks. Writes rows through `MeteringRepository` and
- * ledger entries through `CreditsService`.
+ * holds on `ai_usage_events`. It records zero-credit usage with a known
+ * provider cost, debits post-paid hosting usage, and returns the live budget
+ * of a running hold. Called by controllers, the chat and generation
+ * services, and the Trigger tasks. Writes rows through `MeteringRepository`
+ * and ledger entries through `CreditsService`.
  */
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -21,7 +22,9 @@ import {
 	subjectPayer,
 	subjectPayerUserId,
 } from "../../../credits/domain/credit-owner";
+import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import { MemberCreditLimitError } from "../../../credits/domain/errors/member-credit-limit.error";
+import { FIXED_PRICE_BUILD_OPERATIONS } from "../../../credits/infrastructure/persistence/credits.repository";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { OrganizationLimitsRepository } from "../../../workspaces/infrastructure/persistence/organization-limits.repository";
 import { snapshotCheckpointProgress } from "../../domain/checkpoint-progress";
@@ -36,6 +39,7 @@ import {
 	type DirectMeteringSettlementRequest,
 	GatewayUsagePendingError,
 	type GenerationRefSource,
+	gatewayGenerationCostUsd,
 	isBundledReservationComplete,
 	isBundledReservationPending,
 	isBundledUnmeteredStepUsage,
@@ -53,6 +57,7 @@ import {
 	type MeteringSettlement,
 	MeteringStateConflictError,
 	type PreparedMeteringSettlement,
+	ProjectSpendCapError,
 	type TokenMeteringSettlement,
 } from "../../domain/metering";
 import {
@@ -69,6 +74,7 @@ import {
 	operationPricing,
 	type PerMinuteOperationPricing,
 	TRANSCRIPTION_MAX_DURATION_SECONDS,
+	UNSTACKED_RESERVE_OPERATIONS,
 } from "../../domain/operation-registry";
 import {
 	type AiProviderCallEvidence,
@@ -109,12 +115,27 @@ export const RECONCILE_DEAD_LETTER_CAP = 10;
 export const RECONCILE_RETRY_BASE_DELAY_MS = 5 * 60_000;
 export const RECONCILE_RETRY_MAX_DELAY_MS = 6 * 60 * 60_000;
 
+// 3 tries. A lost settle leaves the hold reserved, and the stale-hold sweep
+// then refunds delivered work.
+const SETTLE_ATTEMPTS = 3;
+
 /**
  * Lease TTL of an `agent_session` hold. The builder-turn runtime takes the
  * lease at start and renews it on every 30 s pulse; a landed checkpoint
  * renews it too. Same 5 minutes as the chat stream lease.
  */
 export const AGENT_SESSION_LEASE_TTL_MS = 5 * 60_000;
+
+/**
+ * What a running hold can still spend, in cc. MeteringService.reportLiveSpend returns it.
+ * Both values already have the live spend of the hold subtracted.
+ */
+export type RunBudget = {
+	/** The spendable balance of the payer pool. It can be below 0. */
+	poolCredits: number;
+	/** The rest of the monthly member limit of the actor. Null when no limit applies. */
+	memberCredits: number | null;
+};
 
 /** Settlement snapshot flags that ask for an admin review of the charge. */
 export type MeteringReviewFlag = "gateway_zero_cost" | "no_catalog_rate";
@@ -222,15 +243,64 @@ export class MeteringService {
 	}
 
 	/**
-	 * The project's `agent_session` spend since `monthStartUtc`, in cc; a
-	 * reserved hold counts at its reserve. The builder-turn runtime and the
-	 * `turns.service.ts` create read it for the monthly-cap stop rule.
+	 * The project's builder spend since `monthStartUtc`, in cc: the `agent_session` holds and the tool
+	 * charges under them. A reserved hold counts at its reserve. An `app_ai_gateway` row has no parent and stays out.
+	 * The builder-turn runtime and the `turns.service.ts` create read it for the monthly-cap stop rule.
 	 */
 	async monthlySpendCredits(
 		projectId: string,
 		monthStartUtc: Date,
 	): Promise<number> {
 		return this.repository.monthlySpendCredits(projectId, monthStartUtc);
+	}
+
+	/**
+	 * The tool charges under one turn hold, in cc. An open child counts at its reserve.
+	 * The builder-turn pulse adds it to the LLM spend for the per-turn cap and the monthly cap.
+	 */
+	async childSpendCredits(
+		projectId: string,
+		parentEventId: string,
+	): Promise<number> {
+		return this.repository.childSpendCredits(projectId, parentEventId);
+	}
+
+	/**
+	 * Writes the live spend of a running hold and returns its pool budget and member budget.
+	 * The builder turn calls it at start and on each pulse, the page build after each step.
+	 * A hold that is not reserved writes nothing, and the budget then reads its final state.
+	 */
+	async reportLiveSpend(
+		eventId: string,
+		liveSpendCredits: number,
+	): Promise<RunBudget> {
+		this.assertNonNegativeCredits(liveSpendCredits, "live spend credits");
+		const event =
+			(await this.repository.reportLiveSpend(eventId, liveSpendCredits)) ??
+			(await this.requireEvent(eventId));
+		const poolCredits = await this.credits.getSpendableBalance(
+			this.eventPayer(event),
+		);
+		const usage = await this.memberLimitUsage(meteringSubjectOfEvent(event));
+
+		if (usage === null) {
+			return { memberCredits: null, poolCredits };
+		}
+
+		// The month sum counts an open hold of this UTC month at reserved_credits, so its unspent part goes back.
+		const now = new Date();
+		const isOpenHoldOfThisMonth =
+			event.status === "reserved" &&
+			event.createdAt >=
+				new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+		const ownUnspent = isOpenHoldOfThisMonth
+			? event.reservedCredits - (event.liveSpendCredits ?? 0)
+			: 0;
+
+		return {
+			memberCredits: usage.limit - usage.spent + ownUnspent,
+			poolCredits,
+		};
 	}
 
 	/**
@@ -248,6 +318,16 @@ export class MeteringService {
 			operation,
 			monthStartUtc,
 		);
+	}
+
+	/**
+	 * The final charge in cc of each event that exists for `idempotencyKeys`.
+	 * The app-hosting task reads it to skip a billed day and to read the charge of the last billed day.
+	 */
+	async findChargesByKeys(
+		idempotencyKeys: readonly string[],
+	): Promise<{ idempotencyKey: string; finalCredits: number | null }[]> {
+		return this.repository.findChargesByKeys(idempotencyKeys);
 	}
 
 	/**
@@ -514,6 +594,11 @@ export class MeteringService {
 		return outcome.event;
 	}
 
+	/**
+	 * Debits a credit hold and inserts its `reserved` event in one transaction.
+	 * A repeat of the key returns the first event. It throws MemberCreditLimitError
+	 * or ProjectSpendCapError after the debit, so the debit rolls back.
+	 */
 	async reserveWithReplay(
 		operation: MeteredOperation,
 		subject: MeteringSubject,
@@ -549,6 +634,8 @@ export class MeteringService {
 			}
 
 			let minimumReserve = pricing.reserveFloorCredits;
+			// The open reserve of the parent, in cc. The raw-balance floor of an unstacked child adds it back.
+			let parentHoldCredits = 0;
 
 			if (estimate.parentEventId) {
 				const parent = await this.requireEvent(
@@ -565,6 +652,15 @@ export class MeteringService {
 				}
 
 				assertOperationParentAllowed(operation, parent.operation);
+
+				// The chat turn of a page build or a marketing asset is its parent, not a parallel hold.
+				// Its reserve can take the raw balance below 0 by an overdraft at admission.
+				if (
+					UNSTACKED_RESERVE_OPERATIONS.includes(operation) &&
+					parent.status === "reserved"
+				) {
+					parentHoldCredits = parent.reservedCredits;
+				}
 
 				// A connector child renders on the user's own provider subscription
 				// (zero provider cost to us), so the media floor does not apply.
@@ -594,6 +690,7 @@ export class MeteringService {
 					actorUserId: subject.actorUserId,
 					// Ruling 5: any positive balance admits the full reserve (the
 					// remainder overdrafts); zero-or-negative refuses new work.
+					// A page build or a marketing asset also needs a raw balance above 0, with its open parent hold added back.
 					admission: "requirePositiveBalance",
 					idempotencyKey: this.reserveLedgerKey(eventId),
 					meta: {
@@ -601,10 +698,33 @@ export class MeteringService {
 						reason: "ai_usage_reserve",
 						usageEventId: eventId,
 					},
+					parentHoldCredits,
 					planHold: "active",
+					requireUnheldBalance:
+						UNSTACKED_RESERVE_OPERATIONS.includes(operation),
 				},
 				transaction,
 			);
+
+			// Product rule G6: a fixed-price build starts only when the spendable balance covers the full hold.
+			// A build has a value price, so an overdraft at reserve is a debt.
+			// The payer lock of the debit above makes concurrent reserves wait. The throw rolls the debit back.
+			if (FIXED_PRICE_BUILD_OPERATIONS.includes(operation)) {
+				// The read sees the debit above. Every hold counts as spent, except a running turn or page build.
+				// Those stop on the pool budget, so their unspent part is free. The read is what stays after this hold.
+				const spendableAfterReserve =
+					await this.credits.getBuildAdmissionBalance(payer, transaction);
+
+				if (spendableAfterReserve < 0) {
+					// The 402 shows the spendable balance before this hold as available.
+					throw new InsufficientCreditsError(
+						estimate.credits,
+						spendableAfterReserve + estimate.credits,
+						undefined,
+						creditPayerOf(payer, subject.actorUserId),
+					);
+				}
+			}
 
 			// Member-limit gate AFTER the debit, inside the same transaction: the
 			// owner lock consume() just took serializes concurrent member reserves,
@@ -612,6 +732,32 @@ export class MeteringService {
 			// consume would need the owner lock first and deadlock a same-key
 			// replay race against the consume-op lock ordering.
 			await this.enforceMemberLimit(subject, estimate.credits, transaction);
+
+			// Product rule: one project spends at most its monthly cap on this operation.
+			// The payer lock of the debit above makes concurrent reserves wait, so the sum is exact.
+			if (estimate.projectSpendCap) {
+				if (!estimate.projectId) {
+					throw new Error(`${operation} project spend cap needs a project id`);
+				}
+
+				const spentCredits = await this.repository.operationSpendCredits(
+					estimate.projectId,
+					operation,
+					estimate.projectSpendCap.sinceUtc,
+					transaction,
+				);
+
+				if (
+					spentCredits + estimate.credits >
+					estimate.projectSpendCap.capCredits
+				) {
+					throw new ProjectSpendCapError(
+						estimate.projectId,
+						estimate.projectSpendCap.capCredits,
+						spentCredits,
+					);
+				}
+			}
 
 			const inserted = await this.repository.insertEvent(
 				{
@@ -681,14 +827,28 @@ export class MeteringService {
 	 * Shared limit arithmetic for the hard reserve gate and the soft
 	 * settlement re-check. The spend sums already count the current event at
 	 * COALESCE(final, reserved), so `spent + delta` is the exact
-	 * post-adjustment month total. A team pool reads the limit rows of its
-	 * org. A personal pool reads the limit rows of the owner's personal
-	 * workspace (workspaces-sharing.md 4).
+	 * post-adjustment month total.
 	 */
 	private async resolveMemberLimitBreach(
 		subject: MeteringSubject,
 		requiredCredits: number,
 		transaction: MeteringTransaction,
+	): Promise<{ limit: number; spent: number } | null> {
+		const usage = await this.memberLimitUsage(subject, transaction);
+
+		return usage !== null && usage.spent + requiredCredits > usage.limit
+			? usage
+			: null;
+	}
+
+	/**
+	 * The monthly member limit of the actor and the spend of this UTC month, in cc. Null when no limit applies.
+	 * A team pool reads the limit rows of its org. A personal pool reads the limit rows of the owner's
+	 * personal workspace (workspaces-sharing.md 4).
+	 */
+	private async memberLimitUsage(
+		subject: MeteringSubject,
+		transaction?: MeteringTransaction,
 	): Promise<{ limit: number; spent: number } | null> {
 		const payer = subjectPayer(subject);
 
@@ -738,9 +898,7 @@ export class MeteringService {
 						transaction,
 					);
 
-		return spent + requiredCredits > resolved.limitCredits
-			? { limit: resolved.limitCredits, spent }
-			: null;
+		return { limit: resolved.limitCredits, spent };
 	}
 
 	/**
@@ -763,6 +921,11 @@ export class MeteringService {
 		return owner.type === "org" ? `org:${owner.organizationId}` : owner.userId;
 	}
 
+	/**
+	 * Settles a reserved hold at its final price in one transaction. It tries
+	 * the transaction up to SETTLE_ATTEMPTS (3) times, but never again after a
+	 * state conflict. Then it throws the last error.
+	 */
 	async settle(
 		eventId: string,
 		settlement: MeteringSettlement,
@@ -796,15 +959,36 @@ export class MeteringService {
 			settlement,
 			settlementUsdMicrosPerCredit,
 		);
+		let lastError: unknown;
 
-		return this.repository.transaction((transaction) =>
-			this.lockAndSettlePreparedEvent(
-				eventId,
-				settlement,
-				prepared,
-				transaction,
-			),
-		);
+		// A repeat with the same input is safe: a settled event answers from the
+		// replay check and writes nothing.
+		for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+			try {
+				return await this.repository.transaction((transaction) =>
+					this.lockAndSettlePreparedEvent(
+						eventId,
+						settlement,
+						prepared,
+						transaction,
+					),
+				);
+			} catch (error) {
+				// A state conflict is final: the hold is refunded or failed, and a
+				// repeat cannot change it.
+				if (error instanceof MeteringStateConflictError) {
+					throw error;
+				}
+
+				lastError = error;
+			}
+		}
+
+		throw lastError instanceof Error
+			? lastError
+			: new Error(`AI usage event ${eventId} settle failed`, {
+					cause: lastError,
+				});
 	}
 
 	/**
@@ -961,10 +1145,15 @@ export class MeteringService {
 				throw new Error(`AI usage event ${eventId} is not an agent session`);
 			}
 
-			const targetCredits = usdMicrosToCentiCredits(
-				input.costUsdMicros,
-				this.reconciliationUsdMicrosPerCredit(event),
-			);
+			// The 1 cc floor prices work that ran. A turn with no provider cost pays
+			// nothing, like creditsFromRows in the turn runtime.
+			const targetCredits =
+				input.costUsdMicros === 0
+					? 0
+					: usdMicrosToCentiCredits(
+							input.costUsdMicros,
+							this.reconciliationUsdMicrosPerCredit(event),
+						);
 			const current = event.finalCredits ?? event.reservedCredits;
 			const adjustment = await this.applyCreditAdjustment(
 				event,
@@ -1480,6 +1669,115 @@ export class MeteringService {
 		});
 	}
 
+	/**
+	 * Debits hosting usage that already happened: one `reconciled` event, one
+	 * consume, and one evidence row, in one transaction. No hold exists. A repeat
+	 * with the same `idempotencyKey` returns the first event and debits nothing.
+	 * The backend sweep and the app-hosting task call it.
+	 */
+	async recordPostpaidUsage(
+		operation: "app_hosting" | "backend_hosting",
+		subject: MeteringSubject,
+		usage: {
+			/** Unique per billed window, for example `backend-hosting:<ref>:<window start ISO>`. */
+			idempotencyKey: string;
+			projectId: string | null;
+			/** Id of the billed vendor resource or of the billed UTC day. */
+			attemptRef: string;
+			/** Vendor plan of the resource, for example `nano`. Null when the vendor has no plan. */
+			model: string | null;
+			/** The debit in centi-credits, a positive integer. The caller skips a window with no cost. */
+			credits: number;
+			/** Pass-through JSON for the admin view: the cost lines and the units. No code reads it. */
+			snapshot: Record<string, number | string | null>;
+			/** Vendor ids of the billed resource. They go to `raw_usage` for the admin event log. */
+			vendorRefs: { supabaseProjectRef?: string; workerScriptName?: string };
+			/** The vendor receipt. A reconciled event needs its cost, so `chargedUsdMicros` is required. */
+			evidence: ProviderCallEvidenceInput & { chargedUsdMicros: number };
+		},
+	): Promise<{ event: AiUsageEvent; replayed: boolean }> {
+		this.assertNonEmpty(usage.idempotencyKey, "postpaid usage idempotency key");
+		this.assertPositiveCredits(usage.credits, "postpaid credits");
+		assertProviderCallEvidenceInput(usage.evidence);
+		if (usage.evidence.costStatus === "pending") {
+			throw new Error("Postpaid usage needs a known provider cost");
+		}
+
+		// A debit above the event ceiling is the shape of a pricing-unit bug. The
+		// usage already happened, so the debit stops at the ceiling for an admin review.
+		const ceiling = maxFinalCreditsCeiling(operation, 0);
+		const isCapped = usage.credits > ceiling;
+		const credits = isCapped ? ceiling : usage.credits;
+		if (isCapped) {
+			this.logger.error(
+				`Postpaid usage ${usage.idempotencyKey} of ${usage.credits} centi-credits exceeds its sanity ceiling of ${ceiling}; debit capped for admin review`,
+			);
+		}
+		const eventId = randomUUID();
+		const now = new Date();
+
+		return this.repository.transaction(async (transaction) => {
+			const event = await this.repository.insertEvent(
+				{
+					attemptRef: usage.attemptRef,
+					finalCredits: credits,
+					id: eventId,
+					idempotencyKey: usage.idempotencyKey,
+					model: usage.model,
+					operation,
+					organizationId: subject.organizationId ?? null,
+					payerUserId: subjectPayerUserId(subject),
+					pricingSnapshot: isCapped
+						? {
+								...usage.snapshot,
+								sanityCeiling: { attempted: usage.credits, ceiling },
+							}
+						: usage.snapshot,
+					projectId: usage.projectId,
+					provider: usage.evidence.transport,
+					rawUsage: usage.vendorRefs,
+					reconciledAt: now,
+					reconciledCostUsdMicros: usage.evidence.chargedUsdMicros,
+					reservedCredits: 0,
+					settledAt: now,
+					status: "reconciled",
+					userId: subject.actorUserId,
+				},
+				transaction,
+			);
+
+			// On a key conflict the insert answers the first event, which already holds its debit.
+			if (event.id !== eventId) {
+				return { event, replayed: true };
+			}
+
+			// The vendor cost is already spent, so the debit may overdraft, like a settle.
+			// No member-limit check: hosting is a cost of the pool, not of one member.
+			await this.credits.consume(
+				subjectPayer(subject),
+				credits,
+				{
+					actorUserId: subject.actorUserId,
+					allowOverdraft: true,
+					idempotencyKey: `settle:${event.id}`,
+					meta: {
+						action: operation,
+						reason: "ai_usage_settle",
+						usageEventId: event.id,
+					},
+				},
+				transaction,
+			);
+			await this.repository.insertProviderCallEvidence(
+				{ ...usage.evidence, usageEventId: event.id },
+				transaction,
+			);
+			await this.enqueueCreditThresholds(event, transaction);
+
+			return { event, replayed: false };
+		});
+	}
+
 	/** Durable provider receipts of one event (read-only). */
 	async listProviderCallEvidence(
 		eventId: string,
@@ -1635,7 +1933,7 @@ export class MeteringService {
 
 			return result.value;
 		});
-		const rawCostsUsd = generationInfos.map((info) => info.totalCost);
+		const rawCostsUsd = generationInfos.map(gatewayGenerationCostUsd);
 		const costAllocation = allocateGatewayCostMicros(rawCostsUsd);
 		const costs = costAllocation.perGenerationUsdMicros;
 		// Evidence rows are integer micros already; they join after the bigint-
@@ -3022,8 +3320,9 @@ export class MeteringService {
 			// row must stop hiding the hold — but the reserve is a worst-case
 			// estimate, not a bill. Charge only what local evidence proves (unit or
 			// duration step usage on the generation refs, settled provider-call
-			// receipts) and refund the rest of the hold; with no priceable evidence
-			// the whole hold is refunded — the run produced nothing we can price.
+			// receipts) and refund the rest of the hold. A token hold with a
+			// billable gateway ref keeps its reserve. Only a hold with no priceable
+			// evidence is refunded in full.
 			// The row keeps status reconcile_failed with the dead-letter marker
 			// (NULL next attempt) for admin review either way.
 			let finalCredits = event.finalCredits;
@@ -3079,10 +3378,11 @@ export class MeteringService {
 	 * centi-credits. Reuses the reconcile path's evidence readers: fixed and
 	 * measured operations price their step-usage unit counts, per-minute
 	 * operations their duration evidence, and settled customer-billable
-	 * provider-call receipts price next to either. Token holds carry no
-	 * locally priceable step usage (only the gateway knows their cost), so
-	 * their refs contribute nothing. Returns 0 when nothing local can price
-	 * the run.
+	 * provider-call receipts price next to either. Only the gateway knows the
+	 * cost of a token hold. A token hold keeps its reserve only when one billable
+	 * ref (not bundled, not a refunded failure) has token counts above 0.
+	 * A helper ref (a title, a prompt refine, a tool repair) has its counts in `providerUsage`.
+	 * Returns 0 when nothing local can price the run.
 	 */
 	private deadLetterEvidenceCredits(
 		event: AiUsageEvent,
@@ -3128,6 +3428,34 @@ export class MeteringService {
 							pricing.creditsPerMinute,
 					);
 				}
+			} else if (
+				pricing.mode === "token" &&
+				refs.some((ref) => {
+					if (
+						isBundledUnmeteredStepUsage(ref.stepUsage) ||
+						isRefundedFailureStepUsage(ref.stepUsage) ||
+						!isRecord(ref.stepUsage)
+					) {
+						return false;
+					}
+
+					// helperStepUsage() keeps the SDK token counts under `providerUsage`, not at the top level.
+					const tokenUsage = isHelperBillableStepUsage(ref.stepUsage)
+						? ref.stepUsage.providerUsage
+						: ref.stepUsage;
+
+					return (
+						isRecord(tokenUsage) &&
+						[tokenUsage.outputTokens, tokenUsage.inputTokens].some((tokens) =>
+							Number.isSafeInteger(finitePositiveNumber(tokens)),
+						)
+					);
+				})
+			) {
+				// Token counts on a billable ref prove that the provider did billable work.
+				// Only the gateway can price it, so the hold that the payer accepted stands.
+				// A ref with no token counts (for example a gateway-error capture) proves no work and refunds.
+				refCredits = event.reservedCredits;
 			}
 
 			return evidenceCredits + refCredits;
@@ -3216,7 +3544,14 @@ export class MeteringService {
 		return common;
 	}
 
-	private reconciliationUsdMicrosPerCredit(event: AiUsageEvent): number {
+	/**
+	 * USD micros per whole credit that the hold of this event was admitted with.
+	 * It reads the pricing snapshot, then the nested reservation snapshot. An
+	 * event with no stored anchor gets the current anchor. It throws when the
+	 * stored value is not a positive integer. It is public so that the
+	 * builder-turn runtime can convert the spend of a turn at its hold anchor.
+	 */
+	reconciliationUsdMicrosPerCredit(event: AiUsageEvent): number {
 		const snapshot = isRecord(event.pricingSnapshot)
 			? event.pricingSnapshot
 			: null;

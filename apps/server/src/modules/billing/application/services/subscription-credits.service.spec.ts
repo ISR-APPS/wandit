@@ -491,14 +491,23 @@ function invoice(input: {
 				? 1000
 				: fullPriceMinor
 			: 0);
+	// A fixture with no charge models an invoice that the customer balance
+	// paid in full. That is the only $0 create or cycle invoice that grants.
+	const customerBalance =
+		input.customerBalance ??
+		(input.amountPaid === undefined &&
+		!input.fundingChargeId &&
+		input.reason !== "subscription_update"
+			? { ending: 0, starting: -fullPriceMinor }
+			: undefined);
 
 	return {
 		amount_paid: amountPaid,
 		billing_reason: input.reason,
-		...(input.customerBalance
+		...(customerBalance
 			? {
-					ending_balance: input.customerBalance.ending,
-					starting_balance: input.customerBalance.starting,
+					ending_balance: customerBalance.ending,
+					starting_balance: customerBalance.starting,
 				}
 			: {}),
 		...(input.total !== undefined ? { total: input.total } : {}),
@@ -1076,6 +1085,7 @@ describe("Subscription credit policy", () => {
 			foreign.service.grantForPaidInvoice(foreignInvoice),
 		).rejects.toThrow("only usd invoices grant credits");
 
+		// $0 paid and no customer balance applied: no trial exists, so it dead-letters.
 		const trial = setup();
 		const trialInvoice = invoice({
 			amountPaid: 0,
@@ -1084,10 +1094,9 @@ describe("Subscription credit policy", () => {
 			reason: "subscription_create",
 		});
 		addInvoice(trial, trialInvoice);
-		await expect(trial.service.grantForPaidInvoice(trialInvoice)).resolves.toBe(
-			true,
-		);
-		expect((await trial.credits.getBalance(OWNER)).plan).toBe(25_000);
+		await expect(
+			trial.service.grantForPaidInvoice(trialInvoice),
+		).rejects.toThrow("paid 0 minor units but the catalog price");
 	});
 
 	it("grants cycle credits when Stripe pays part of the invoice from the customer balance", async () => {
@@ -1112,8 +1121,7 @@ describe("Subscription credit policy", () => {
 		);
 		expect((await context.credits.getBalance(OWNER)).plan).toBe(25_000);
 
-		// Fully covered by the balance: amount_paid 0 is the trial path and
-		// still grants.
+		// The customer balance covers the full price, so the invoice grants.
 		const covered = setup();
 		const coveredInvoice = invoice({
 			amountPaid: 0,

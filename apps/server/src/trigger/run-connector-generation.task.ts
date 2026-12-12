@@ -17,8 +17,12 @@
 // long silent generate call is not killed mid-flight.
 import "./undici-timeouts";
 
-import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
-import { logger, metadata, task } from "@trigger.dev/sdk";
+import {
+	type CallToolResult,
+	createMCPClient,
+	type MCPClient,
+} from "@ai-sdk/mcp";
+import { logger, metadata, task, wait } from "@trigger.dev/sdk";
 import { and, createDb, eq, inArray } from "@wandit/db";
 import { connectorGenerationAttempts } from "@wandit/db/schema/connector-generation-attempts";
 
@@ -69,17 +73,23 @@ export type RunConnectorGenerationPayload = {
 	userId?: string;
 };
 
+// LIMIT: the platform pays the machine time of this run. That is the first minute and
+// one short wake for each later poll, about $0.003 for each generation.
+// Upgrade: bill the run cost from usage.getCurrent() on the connector event.
+/** Trigger task. mcp-chat-tools.service.ts enqueues it after the API reserves the connector holds. */
 export const runConnectorGenerationTask = task({
 	id: "run-connector-generation",
-	// Personal Clipper gets a 50-minute follow window; the ceiling leaves ten
-	// minutes for submission and settlement. The stale-row self-heal stays
-	// above the queue delay plus this full runtime.
+	// maxDuration counts machine time and not the Trigger waits, so it does not limit the wall time.
+	// Wall time is the queue delay, the submit call, followDeadlineFor, and settlement.
+	// That sum must stay below the stale-row windows in connector-generations.repository.ts:
+	// 25 min of follow against 38 min, and 50 min of Personal Clipper follow against 68 min.
 	maxDuration: 3600,
 	retry: { maxAttempts: 1 },
 	run: async (payload: RunConnectorGenerationPayload, { ctx, signal }) => {
 		// Fresh pool per run; ended in `finally` so the worker process can be
 		// reused without leaking Postgres connections.
-		const db = createDb();
+		// Idle sockets close before a checkpointed wait, so a restored run opens new ones.
+		const db = createDb({ idleTimeoutMillis: 10_000 });
 		let client: MCPClient | undefined;
 		// Only the run that WON the claim may settle the row on error — a
 		// duplicate run losing the race must not fail the live attempt.
@@ -358,6 +368,8 @@ export const runConnectorGenerationTask = task({
 					attempt.toolName,
 					result,
 					signal,
+					// A Trigger wait frees the machine during the provider render.
+					(ms) => wait.for({ seconds: ms / 1000 }),
 					async (providerResult) => {
 						providerCompleted =
 							(await captureConnectorGenerationResult(
@@ -771,13 +783,16 @@ function assertBillingPayload(
 
 // How the provider job is followed. The status checks live INSIDE this
 // background task — the chat stream, the model, and the browser never poll.
-const FOLLOW_POLL_INTERVAL_MS = 5_000;
+// Most image jobs end in the first minute, so the loop polls fast in that window.
+const FOLLOW_FAST_POLL_INTERVAL_MS = 5_000;
+const FOLLOW_FAST_POLL_WINDOW_MS = 60_000;
+// A Trigger wait above 5 s checkpoints, so the machine does not bill during the wait.
+const FOLLOW_SLOW_POLL_INTERVAL_MS = 30_000;
 // A status-endpoint hiccup (gateway 5xx, "Something went wrong. Please try
-// again.") is indistinguishable in shape from a job verdict, but a hiccup
-// heals on the next poll while a verdict repeats — one bad poll must not
-// sink (and refund) a job that is still rendering. 12 polls ≈ one minute of
-// continuous errors before the job's fate is declared unknowable.
-const MAX_CONSECUTIVE_STATUS_ERRORS = 12;
+// again.") has the same shape as a job verdict. A hiccup heals on the next
+// poll, and a verdict repeats. One bad poll must not sink (and refund) a job
+// that still renders. One minute of continuous errors makes the job's fate unknown.
+const STATUS_ERROR_WINDOW_MS = 60_000;
 const ID_KEY_PATTERN =
 	/(^|_)(job_set|jobset|job|generation|request|task)?_?ids?$/i;
 const FAILED_STATE_PATTERN = /fail|error|cancel|nsfw|moderat/i;
@@ -914,6 +929,8 @@ async function followProviderJob(
 	submittedToolName: string,
 	submitResult: unknown,
 	signal: AbortSignal,
+	/** Waits between two status polls. The task passes a Trigger wait. */
+	sleep: (ms: number) => Promise<void>,
 	onResult: (result: unknown) => Promise<void>,
 ): Promise<unknown | null> {
 	const statusRoute = statusToolFor(connectorSlug, submittedToolName);
@@ -983,27 +1000,46 @@ async function followProviderJob(
 		arguments: argumentsValue,
 	});
 
-	const deadline = Date.now() + followDeadlineFor(submittedToolName);
+	const followStartedAt = Date.now();
+	const deadline = followStartedAt + followDeadlineFor(submittedToolName);
 	let settledSince: number | null = null;
 	let lastSettledStatus: unknown = null;
 	let lastMediaStatus: unknown = null;
 	let consecutiveStatusErrors = 0;
+	// Time of the first error in the current series of status errors. A good poll clears it.
+	let statusErrorsSince: number | null = null;
 
 	while (Date.now() < deadline) {
-		await sleepMs(FOLLOW_POLL_INTERVAL_MS, signal);
+		const intervalMs =
+			Date.now() - followStartedAt < FOLLOW_FAST_POLL_WINDOW_MS
+				? FOLLOW_FAST_POLL_INTERVAL_MS
+				: FOLLOW_SLOW_POLL_INTERVAL_MS;
+		await sleep(intervalMs);
+		// A Trigger wait takes no abort signal, so the loop reads the signal after the wait.
+		if (signal.aborted) throw new Error("Aborted");
 
-		const status = await client.callTool({
-			arguments: argumentsValue,
-			name: statusRoute.toolName,
-			options: { signal },
-		});
-		await onResult(status);
+		let status: CallToolResult | null = null;
+		// Message of a thrown poll. A restore after a checkpoint can drop a socket, so a throw is a status error.
+		let thrownPollError: string | null = null;
+		try {
+			status = await client.callTool({
+				arguments: argumentsValue,
+				name: statusRoute.toolName,
+				options: { signal },
+			});
+		} catch (error) {
+			if (signal.aborted) throw error;
+			thrownPollError = error instanceof Error ? error.message : String(error);
+		}
+		if (status !== null) await onResult(status);
 
-		if (isMcpToolError(status)) {
+		if (status === null || isMcpToolError(status)) {
+			statusErrorsSince ??= Date.now();
 			consecutiveStatusErrors += 1;
-			const errorText = mcpErrorText(status);
+			const errorText =
+				status === null ? thrownPollError : mcpErrorText(status);
 
-			if (consecutiveStatusErrors < MAX_CONSECUTIVE_STATUS_ERRORS) {
+			if (Date.now() - statusErrorsSince < STATUS_ERROR_WINDOW_MS) {
 				logger.warn("Provider status poll errored — retrying", {
 					consecutiveStatusErrors,
 					error: errorText,
@@ -1012,13 +1048,16 @@ async function followProviderJob(
 			}
 
 			// A minute of back-to-back errors means the job's fate cannot be
-			// read: fail hard (and refund). Never fall through to the receipt-
+			// read: fail hard with verdict false. Never fall through to the receipt-
 			// media fallback here — the receipt can embed catalog garnish that
 			// is not the render, and settling on it would charge the user for
 			// media they never got.
 			const failureResult = {
 				consecutiveStatusErrors,
-				result: status,
+				// The last MCP error result, or the message of the last thrown poll.
+				result: status ?? thrownPollError,
+				// The classifier reads verdict false as a timeout. Slow polls give fewer than its 12 errors.
+				verdict: false,
 			};
 			const normalized = requireMcpClassification(
 				failureResult,
@@ -1030,6 +1069,7 @@ async function followProviderJob(
 				failureResult,
 			);
 		}
+		statusErrorsSince = null;
 		consecutiveStatusErrors = 0;
 
 		// A payload can carry SEVERAL states at once (a job set lists every
@@ -1188,24 +1228,6 @@ function findStateStrings(
 	}
 
 	return found;
-}
-
-function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal.aborted) {
-			reject(new Error("Aborted"));
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(new Error("Aborted"));
-		};
-		signal.addEventListener("abort", onAbort, { once: true });
-	});
 }
 
 function safeJsonPreview(value: unknown): string {

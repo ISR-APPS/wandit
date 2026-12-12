@@ -1,7 +1,7 @@
 /**
  * TanStack Query keys and options of the desktop builds
  * (docs/v2/desktop-apps.md). queryFn delegates to desktop.services.ts and
- * refreshes the credits when a build ends. Read by the desktop body of
+ * refreshes the credits and the trophies when a build ends. Read by the desktop body of
  * components/shell/publish-popover.tsx, by desktop-build-card.tsx, and by
  * desktop.mutations.ts.
  */
@@ -14,6 +14,7 @@ import {
 } from "@wandit/contracts";
 
 import { creditsKeys } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
 import { hasEndedLiveBuild } from "../lib/helpers";
 import { appBuilderKeys } from "./app-builder.queries";
 import { getDesktopOverview } from "./desktop.services";
@@ -51,6 +52,8 @@ export const desktopOverviewQuery = (projectId: string) =>
 				)
 			) {
 				void client.invalidateQueries({ queryKey: creditsKeys.scope() });
+				// The action can unlock a trophy. The read stores it, and the toaster shows it.
+				void client.invalidateQueries({ queryKey: trophiesKeys.all });
 			}
 			return overview;
 		},

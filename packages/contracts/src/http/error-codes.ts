@@ -13,6 +13,10 @@ export const apiErrorCodes = [
 	"NOT_FOUND",
 	"EXTERNAL_DOMAIN_UNREGISTERED",
 	"CUSTOM_DOMAINS_PRODUCTION_ONLY",
+	// 403 on an external domain attach when the pool is not a paid owner (no top-up of 10 USD or more, no subscription).
+	"CUSTOM_DOMAIN_PAID_OWNER_REQUIRED",
+	// 403 on an external domain attach when the user already has 20 connected external domains.
+	"EXTERNAL_DOMAIN_LIMIT_REACHED",
 	"FORBIDDEN",
 	"PAYMENT_PAST_DUE",
 	"INSUFFICIENT_CREDITS",
@@ -59,6 +63,8 @@ export const apiErrorCodes = [
 	"V2_MODEL_LOCKED",
 	// 409 on a turn create when the locked model of the chat has no price row any more. The user starts a new chat.
 	"V2_MODEL_RETIRED",
+	// 403 on a V2 turn or project create when the payer is not a paid owner and the model is not a standard model.
+	"V2_MODEL_NEEDS_TOPUP",
 	"MOBILE_TEMPLATE_UNAVAILABLE",
 	// 404 of POST /api/v2/projects/from-starter-template: the id is not in the catalog, or the API has no archive for it.
 	"STARTER_TEMPLATE_NOT_FOUND",

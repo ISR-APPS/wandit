@@ -2,9 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GenerationCaptureBuffer } from "../modules/ai-chat/agent/site-builder/generation-capture-buffer";
 import type { SiteBuildMeteringStep } from "../modules/ai-chat/agent/site-builder/site-builder-agent";
+import type { MeteringService } from "../modules/metering/application/services/metering.service";
+import type { ModelPricingService } from "../modules/metering/application/services/model-pricing.service";
+import { classifyPageTaskFailure } from "./generate-page-failure";
 import {
 	closeBuilderMetering,
 	flushPageBuildGenerationsForSettlement,
+	pageBuildCreditStopError,
+	reportPageBuildSpend,
 } from "./generate-page-metering";
 
 type BuilderMeteringService = Parameters<typeof closeBuilderMetering>[0];
@@ -164,5 +169,100 @@ describe("closeBuilderMetering", () => {
 			"page_build_no_provider_usage",
 		);
 		expect(service.settle).not.toHaveBeenCalled();
+	});
+});
+
+describe("reportPageBuildSpend", () => {
+	const modelA = "google/gemini-3.8-flash";
+	const modelB = "google/gemini-3.7-flash";
+	// The fake catalog prices the summed usage of one model: 300 cc for model A, 200 cc for model B.
+	const pricing: Pick<ModelPricingService, "quoteTokenUsage"> = {
+		quoteTokenUsage: async (modelId) => ({
+			costUsdMicros: 0,
+			credits: modelId === modelA ? 300 : 200,
+			pricingSnapshot: {
+				cacheReadUsdMicrosPerMTok: null,
+				cacheWriteUsdMicrosPerMTok: null,
+				imageUsdMicros: null,
+				inputUsdMicrosPerMTok: null,
+				modelId,
+				modelType: "language",
+				outputUsdMicrosPerMTok: null,
+				provider: "google",
+				refreshedAt: "2026-11-01T00:00:00.000Z",
+				source: "seed",
+				transcriptionUsdMicrosPerSecond: null,
+				usdMicrosPerCredit: 35_000,
+			},
+			usage: {
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+				uncachedInputTokens: 0,
+			},
+		}),
+	};
+	// The fake pool holds 500 cc, and the reported live spend comes off it.
+	const metering: Pick<MeteringService, "reportLiveSpend"> = {
+		reportLiveSpend: async (_eventId, liveSpendCredits) => ({
+			memberCredits: null,
+			poolCredits: 500 - liveSpendCredits,
+		}),
+	};
+
+	it.each([
+		{ liveSpendCredits: 300, models: [modelA], poolCredits: 200 },
+		{ liveSpendCredits: 300, models: [modelA, modelA], poolCredits: 200 },
+		{ liveSpendCredits: 500, models: [modelA, modelB], poolCredits: 0 },
+	])("reports $liveSpendCredits cc for the steps of $models", async ({
+		liveSpendCredits,
+		models,
+		poolCredits,
+	}) => {
+		await expect(
+			reportPageBuildSpend(
+				{ metering, pricing },
+				"event_1",
+				models.map((model) => meteringStep(model)),
+			),
+		).resolves.toEqual({
+			budget: { memberCredits: null, poolCredits },
+			liveSpendCredits,
+		});
+	});
+});
+
+describe("pageBuildCreditStopError", () => {
+	it.each([
+		{
+			budget: { memberCredits: null, poolCredits: 0 },
+			stop: { failureCode: "insufficient_credits", kind: "billing" },
+		},
+		{
+			budget: { memberCredits: 0, poolCredits: 10 },
+			stop: { failureCode: "member_limit", kind: "billing" },
+		},
+		{ budget: { memberCredits: null, poolCredits: 10 }, stop: null },
+	])("classifies the stop for pool $budget.poolCredits cc and member $budget.memberCredits cc", ({
+		budget,
+		stop,
+	}) => {
+		const stopError = pageBuildCreditStopError(budget, 300);
+		// The task stores this classification, so a plain Error here gives kind internal and a Sentry issue.
+		const classified =
+			stopError === null
+				? null
+				: classifyPageTaskFailure(stopError, {
+						model: "google/gemini-3.8-flash",
+						route: "vercel",
+					});
+
+		expect(
+			classified && {
+				failureCode: classified.failureCode,
+				kind: classified.normalized.kind,
+			},
+		).toEqual(stop);
 	});
 });

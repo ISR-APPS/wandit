@@ -14,7 +14,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 |---|---|---|---|
 | D1 | Sandbox vendor | confirmed | 2026-09-09 |
 | D2 | Price stance | changed | 2026-09-09 |
-| D3 | Backends as entitlements | default | 2026-09-09 |
+| D3 | Backends as entitlements | changed | 2026-11-22 |
 | D4 | First mobile preview | default | 2026-09-09 |
 | D5 | Preview domain | confirmed | 2026-09-12 |
 | D6 | UI kits for generated apps | confirmed | 2026-09-10 |
@@ -43,7 +43,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 | D29 | External coding agents through a remote MCP server | confirmed | 2026-11-04 |
 | D30 | Desktop app stack | default | 2026-11-04 |
 | D31 | Trust split of desktop builds | default | 2026-11-04 |
-| D32 | Price of a desktop build | default | 2026-11-04 |
+| D32 | Price of a desktop build | changed | 2026-11-22 |
 | D33 | Additive-only migrations of desktop databases | default | 2026-11-04 |
 | D34 | No Authenticode signature on desktop installers yet | default | 2026-11-04 |
 | D35 | Desktop rollback by rebuild, and 2 live builds per payer | changed | 2026-11-05 |
@@ -53,6 +53,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 | D39 | A user Stop bills the tokens used | confirmed | 2026-11-20 |
 | D40 | The first account owns a generated app | default | 2026-11-17 |
 | D41 | A code by email confirms a sign-up in a generated app | default | 2026-11-19 |
+| D42 | A failed turn bills the tokens used | confirmed | 2026-11-22 |
 
 ## D1. Sandbox vendor
 
@@ -77,18 +78,22 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Decided by: Zack, 2026-09-09.
 - Issues that change: WANDIT-151 (P0-04), WANDIT-174 (P1-13), WANDIT-182 (P2-06).
 - Notes: A typical message costs about $0.44, about 10 credits. Do not bill from `total_cost_usd`. Count tokens with the wandit price table. Source: report 6.10. The $0.04 number in the tickets is history. WANDIT-151, WANDIT-174, and WANDIT-182 must use $0.032.
+- Update 2026-11-22 (Zack, billing go-live): 1 credit = $0.035 of AI-provider cost. The constant is `DEFAULT_USD_MICROS_PER_CREDIT = 35_000` in `metering/domain/model-pricing.ts`. The env variable `AI_USD_PER_CREDIT` does not exist now. A hold settles at the anchor in its snapshot.
+- Update 2026-11-22 (vendor rule F2): a vendor that is not an LLM bills its real cost plus 20 percent, at 10 credits per USD. The one formula is `vendorCostToCentiCredits` in `packages/contracts/src/v1/billing.ts`.
+- Update 2026-11-22 (F5): a builder request bills the cost that the AI gateway reports. The wandit price table is the fallback. "Do not bill from `total_cost_usd`" still applies to the Claude Code SDK estimate. See `docs/features/pricing-v8-pay-as-you-go.md`.
 
 ## D3. Backends as entitlements
 
 - Question: How does a user pay for the Supabase backend?
 - Options: Entitlement per plan: fixed live backends per plan, plus a paid add-on. Pay per credit: a Micro instance costs about $9.8 per month, more than the AI budget of Pro.
 - Default: 1 live backend on Pro, 3 on Business, a $10 per month add-on. Pause after 7 idle days, restore with a "waking up" state.
-- Final choice: none yet.
-- Status: default
+- Final choice: pay per use. The payer pays the real Supabase cost plus 20 percent, at 0.10 USD per credit.
+- Status: changed
 - Date: 2026-09-09
-- Decided by: nobody yet. Report section 12 sets the default.
+- Decided by: Zack, 2026-11-22 (founder rule F2 of the billing go-live).
 - Issues that change: WANDIT-184 (P3-02), WANDIT-174 (P1-13), WANDIT-182 (P2-06).
 - Notes: A paused project costs nothing. $10 is the public price. Supabase for Platforms: meeting 2026-09-10, about $2,000 per month flat (UNVERIFIED), contract due the week of 2026-09-14. Numbers follow the contract. Provisioning is now P1, see D18. Source: report 6.4.
+- Update 2026-11-22: the daily `backend-pause-sweep` debits one `backend_hosting` event per backend and UTC day. A Nano hour costs 36 cc. The sweep pauses each backend of a payer with a settled balance of 0 or less, with no grace. The count per payer stays as an exposure limit: a paid personal owner 1, a paid team 10. The idle pause stays. The $10 add-on is not built. Details: `backend-lifecycle.md`, section "Billing".
 
 ## D4. First mobile preview
 
@@ -101,6 +106,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Decided by: nobody yet. Report section 12 sets the default.
 - Issues that change: WANDIT-193 (P4-03), WANDIT-195 (P5-01), WANDIT-196 (P5-02).
 - Notes: Zack, 2026-09-09: no decision yet. Mobile apps come for sure, so P1 code keeps the mobile path open. Source: report 6.5. Zack, 2026-09-26 (WANDIT-193): the phone link of Expo Go lives 60 minutes, not 15. Expo Go takes no cookie, so it cannot renew a token during a Fast Refresh session. The iframe token stays at 15 minutes. Findings: `docs/v2/spikes/P4-03-expo-go.md`. WANDIT-196 (2026-09-26): Appetize runs the store Expo Go builds, not a wandit preview app. Device minutes per UTC month: starter 0, pro 60, business 180 (ESTIMATE; Zack decides). Findings: `docs/v2/spikes/P5-02-appetize.md`.
+- Update 2026-11-22 (vendor rule F2): each device minute costs 0.72 credit (`DEVICE_MINUTE_CENTI_CREDITS`, 72 cc): $0.06 of Appetize cost plus 20 percent. The start route holds the full 15 minutes. The `device-minutes` task settles the measured minutes. The numbers 60 (paid personal owner) and 180 (paid team) are monthly caps, not free minutes. A free owner gets none.
 
 ## D5. Preview domain
 
@@ -331,6 +337,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Decided by: Zack, 2026-09-26.
 - Issues that change: WANDIT-194 (P4-04), WANDIT-284.
 - Notes: EAS gives 15 free Android builds per month, then $1 to $2 each (`research/expo-mobile.md` 2.4). At $0.032 per credit (D2), 50 credits are $1.60. The default EAS worker costs about $1. The issue text used $0.04 per credit. The hold admits any positive balance, like the other operations. Source: Zack, Linear comment on WANDIT-194, 2026-09-26.
+- Update 2026-11-22 (Zack, founder answer G3): the price stays 50 credits, a value price. The usage event records the EAS cost of 1 USD (`EAS_ANDROID_BUILD_COST_USD_MICROS`) for the admin. A failed build after the EAS start records the same cost on its refund. A build now starts only when the spendable balance covers the full hold (G6).
 
 ## D24. Turn stream store when the harness host runs the turn (D20 change)
 
@@ -436,14 +443,16 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Question: What does one Windows installer build cost the user?
 - Options: A fixed operation `desktop_build`, as `mobile_build` (D23). Or free builds inside the plan.
 - Default: 25 credits per build (ESTIMATE). The hold starts with the request. `ready` settles it. `failed`, `blocked`, and `canceled` release it. A release or a rollback costs nothing. No plan entitlement yet.
-- Final choice: none yet. Zack confirms the price.
-- Status: default
+- Final choice: 25 credits per build, a fixed value price. A failed self-test (`self_test_failed`) settles the hold. Each other failure, `blocked`, and `canceled` release it.
+- Status: changed
 - Date: 2026-11-04
-- Decided by: nobody yet.
+- Decided by: Zack, 2026-11-22 (founder answer G3 of the billing go-live).
 - Issues that change: none filed yet.
 - Notes: At $0.032 per credit (D2), 25 credits are $0.80. A cold build on a 2-core Windows runner takes about 35 minutes: 10 for tauri-cli, 25 for the shell (ESTIMATE). A cached build takes about 8 minutes (ESTIMATE). At $0.016 per runner minute (2025 price, UNVERIFIED for 2026), a cold build costs about $0.56 and a cached build about $0.13. Constant: `DESKTOP_BUILD_CREDITS`.
 - Update 2026-11-05: D35 makes a rollback a rebuild, so a rollback now costs one build. A release still costs nothing.
 - Update 2026-11-05: a macOS build has the same price, 25 credits (D36). A macOS runner minute costs $0.062 (GitHub price page, see `tooling/desktop-builder/README.md`). A cached macOS build costs $0.31 to $0.50, and a cold one $0.62 to $1.55 (ESTIMATE). Same price, review after staging: the runbook records the job minutes (macOS staging check 2).
+- Update 2026-11-22 (G3): the price stays 25 credits on both platforms. The task reads the billed job minutes of the GitHub run. It records minutes x the runner price (`DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE`) as the vendor cost, on the settle and on a refund of the task. The credits do not change.
+- Update 2026-11-22 (G5, ops D6): a failed self-test (`self_test_failed`) settles the hold at the build price. The fault is in the app migrations, it fails again on each retry, and GitHub bills the full run. `ci_failed`, `timeout`, and each exit before the dispatch still release the hold. A build starts only when the spendable balance covers the full hold (G6).
 
 ## D33. Additive-only migrations of desktop databases
 
@@ -529,7 +538,7 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Date: 2026-11-20
 - Decided by: Zack, in the reliability audit before production.
 - Issues that change: branch `fix/v2-reliability`.
-- Notes: The wip commit keeps all file work, so A gives free work on every turn. A Stop with no spend and no checkpoints stays free. The API cancel of a dead run still refunds in full. A failed turn still refunds in full.
+- Notes: The wip commit keeps all file work, so A gives free work on every turn. A Stop with no spend and no checkpoints stays free. The API cancel of a dead run still refunds in full. A failed turn bills the tokens used, see D42.
 
 ## D40. The first account owns a generated app
 
@@ -554,10 +563,23 @@ ESTIMATE marks a number from a calculation, not a measurement. UNVERIFIED marks 
 - Decided by: nobody yet.
 - Issues that change: none filed yet.
 - Notes: A link cannot land in the app: the preview host needs a Wandit token, and Expo Go takes no redirect. The sender is `<App name> <APP_AUTH_EMAIL_FROM>` through Resend SMTP. A refused sender gives A. With C, the recovery, magic link, and email change emails hold no link. Open: no password reset by email. Steps: `docs/v2/runbook.md`.
+- Update 2026-11-22: the Resend cost is not billed yet. Ceiling: 100 emails per hour per backend (`APP_AUTH_EMAILS_PER_HOUR`), about 72,000 a month or $65 (ESTIMATE). The debit comes later as a line of the backend hosting event.
+
+## D42. A failed turn bills the tokens used
+
+- Question: Who pays the provider cost of a builder turn that does not succeed?
+- Options: A. A full refund of the hold and of every checkpoint debit on each failure. B. The payer pays the tokens used on each end that the live run handles. The platform pays only for a dead run.
+- Default: A, the rule before this entry (last note of D39).
+- Final choice: B.
+- Status: confirmed
+- Date: 2026-11-22
+- Decided by: Zack, 2026-11-22 (founder rules F6 and G2 of the billing go-live).
+- Issues that change: branch `feat/billing-audit`.
+- Notes: The live run settles from the proxy rows (`closeHoldFromRows`) on every failure, stop, and user Stop. Zero spend gets a full refund. A dead run keeps the full refund: `run_lost`, `host_lost`, the API cancel of a dead run, and the stranded-hold sweep (180 min).
 
 ## How to add an entry
 
-1. Take the next number. The next number is D42.
+1. Take the next number. The next number is D43.
 2. Add a row to the index table.
 3. Add a section `## D<n>. <title>` with the 9 fields, in the same order, one per line. Keep the entry under 150 words.
 4. Write the status as one line that starts with `Status:` and one of these words: default, confirmed, changed, open.

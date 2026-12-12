@@ -376,9 +376,9 @@ export class AdminOrganizationsRepository {
 	}
 
 	/**
-	 * Per-member spend this UTC calendar month, one grouped query. Same
-	 * COALESCE(final, reserved) semantics as OrganizationLimitsRepository
-	 * .sumMemberSpendThisMonth — refunded work counts 0, open holds count full.
+	 * Per-member spend this UTC calendar month, in one grouped query.
+	 * It has the same rules as OrganizationLimitsRepository.sumMemberSpendThisMonth:
+	 * refunded work counts 0, an open hold counts in full, and hosting does not count.
 	 */
 	async sumMemberSpendThisMonth(
 		organizationId: string,
@@ -397,6 +397,11 @@ export class AdminOrganizationsRepository {
 				and(
 					eq(aiUsageEvents.organizationId, organizationId),
 					gte(aiUsageEvents.createdAt, monthStart),
+					// Product rule: hosting is a cost of the pool. It does not count against a member limit.
+					notInArray(aiUsageEvents.operation, [
+						"backend_hosting",
+						"app_hosting",
+					]),
 				),
 			)
 			.groupBy(aiUsageEvents.userId);

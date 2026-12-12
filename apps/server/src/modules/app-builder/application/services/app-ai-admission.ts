@@ -1,13 +1,15 @@
 /**
  * The generic checks of every app AI gateway call. They are the app key,
- * the project, the rate window, the upstream key, and the credit hold. Also
- * the answer helpers in the OpenAI error format. `AppAiGatewayService`,
- * `AppAiMediaService`, and `AppAiVideoService` call it. It reads secrets,
- * projects, Redis, and metering.
+ * the project, the rate window, the upstream key, the standard-model rule, and
+ * the credit hold with the monthly app AI budget of the project. Also the answer
+ * helpers in the OpenAI error format. `AppAiGatewayService`, `AppAiMediaService`,
+ * and `AppAiVideoService` call it. It reads secrets, projects, the cost caps,
+ * Redis, the paid-owner rule, and metering.
  */
 import { GatewayError, GatewayModelNotFoundError } from "@ai-sdk/gateway";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
+	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	APP_AI_KEY_SECRET_NAME,
 	type AppAiErrorCode,
 	type AppAiImageModel,
@@ -15,22 +17,29 @@ import {
 	type AppAiSpeechModel,
 	type AppAiTranscriptionModel,
 	type AppAiVideoModel,
+	isStandardModel,
+	STANDARD_MODEL_IDS,
 } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/nestjs";
 import { APICallError } from "ai";
 
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { ownerFromIds } from "../../../credits/domain/credit-owner";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import { MemberCreditLimitError } from "../../../credits/domain/errors/member-credit-limit.error";
 import { MeteringService } from "../../../metering/application/services/metering.service";
 import { withGatewayAttribution } from "../../../metering/domain/gateway-metering";
+import { ProjectSpendCapError } from "../../../metering/domain/metering";
 import { appAiKeysEqual, projectIdOfAppAiKey } from "../../domain/app-ai-key";
 import {
 	type AppAiBodyParse,
 	upstreamErrorMessage,
 } from "../../domain/app-ai-request";
 import { LLM_PROXY_ENV, type LlmProxyEnv } from "../../domain/llm-upstream";
+import { monthStartUtc } from "../../domain/turn-caps";
 import { AppPublishRepository } from "../../infrastructure/persistence/app-publish.repository";
+import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import {
 	RATE_LIMIT_STORE,
 	type RateLimitStore,
@@ -192,6 +201,12 @@ export class AppAiAdmission {
 			LlmProxyEnv,
 			"AI_GATEWAY_API_KEY" | "GENERATION_BILLING_MODE"
 		>,
+		/** The paid-owner rule of `hold`: an owner that is not a paid owner calls only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		/** The caps row of the project; `hold` reads its monthly app AI budget. */
+		@Inject(ProjectCostCapsRepository)
+		private readonly caps: Pick<ProjectCostCapsRepository, "findByProjectId">,
 	) {}
 
 	/**
@@ -329,7 +344,10 @@ export class AppAiAdmission {
 
 	/**
 	 * Step 7: the credit hold, keyed `app-ai:<requestId>`. Returns null when
-	 * billing is off. Throws `AppAiRefusal` 402 when the payer cannot pay.
+	 * billing is off. Throws `AppAiRefusal` 403 `model_not_allowed` for a model
+	 * that is not standard when the owner is not a paid owner, also with billing off.
+	 * Throws `AppAiRefusal` 402 when the payer cannot pay, or when the hold takes
+	 * the project above its monthly app AI budget. A failed caps read throws.
 	 * After it returns, the caller must end with one settle or one refund.
 	 */
 	async hold(
@@ -337,11 +355,30 @@ export class AppAiAdmission {
 		input: AppAiHoldInput,
 		trace: AppAiTrace,
 	): Promise<AppAiHold | null> {
+		// Product rule (founder, 2026-11-22): an owner with no top-up of 10 USD or more calls only the standard models.
+		// The database read runs only for a model that is not standard.
+		if (
+			!isStandardModel(input.model) &&
+			!(await this.paidOwners.isPaidOwner(
+				ownerFromIds(project.userId, project.organizationId),
+			))
+		) {
+			throw new AppAiRefusal({
+				status: 403,
+				code: "model_not_allowed",
+				message: `The project owner must top up the wallet to call ${input.model}. Until then, call ${STANDARD_MODEL_IDS[0]}.`,
+			});
+		}
 		// `off` is the local test mode; production refuses it.
 		if (this.env.GENERATION_BILLING_MODE === "off") {
 			this.logger.warn({ event: "app-ai.billing-off", ...trace });
 			return null;
 		}
+		// Security and money: a public visitor of the app must not empty the wallet of the owner.
+		// The reserve refuses a hold above the monthly budget. A failed caps read throws, so the call fails closed.
+		const caps = await this.caps.findByProjectId(project.projectId);
+		const capCredits =
+			caps?.appAiMonthlyCapCredits ?? APP_AI_DEFAULT_MONTHLY_CAP_CREDITS;
 		// LIMIT: each call takes the payer lock twice (reserve, settle).
 		// Concurrent calls can overdraw; the reserve stacking floor and the
 		// rate window bound it. Upgrade: one hold per app and minute.
@@ -359,9 +396,18 @@ export class AppAiAdmission {
 					idempotencyKey: `app-ai:${trace.requestId}`,
 					model: input.model,
 					projectId: project.projectId,
+					projectSpendCap: { capCredits, sinceUtc: monthStartUtc(new Date()) },
 				},
 			)
 			.catch((error: unknown) => {
+				if (error instanceof ProjectSpendCapError) {
+					throw new AppAiRefusal({
+						status: 402,
+						code: "insufficient_credits",
+						message:
+							"The project reached its monthly AI budget. The owner can raise it in Wandit.",
+					});
+				}
 				// The org member limit is also "no credits" for the app.
 				if (
 					error instanceof InsufficientCreditsError ||

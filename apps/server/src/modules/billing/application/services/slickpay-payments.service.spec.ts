@@ -69,7 +69,7 @@ const TEAM_WORKSPACE: WorkspaceContext = {
 	roles: ["owner"],
 };
 
-// An open Starter pass row of the pool: 1 USD at 270.00 DZD per USD, 10 credits.
+// An open Starter pass row of the pool: 1 USD at 270.00 DZD per USD, 21 credits.
 function starterPassRow(
 	minutesOld: number,
 	overrides: Partial<SlickpayPaymentRow> = {},
@@ -78,7 +78,7 @@ function starterPassRow(
 		amountDzd: 270,
 		amountUsdCents: 100,
 		createdAt: new Date(NOW.getTime() - minutesOld * MINUTE_MS),
-		credits: 1_000,
+		credits: 2_100,
 		id: OPEN_PAYMENT_ID,
 		paymentUrl: OPEN_PAYMENT_URL,
 		...overrides,
@@ -90,7 +90,7 @@ function cardStarterAttempt(): BillingCheckoutAttemptRow {
 	return {
 		amountUsdCents: 100,
 		createdAt: new Date(NOW.getTime() - 10 * MINUTE_MS),
-		credits: 1_000,
+		credits: 2_100,
 		id: "55555555-5555-4555-8555-555555555555",
 		organizationId: null,
 		packId: null,
@@ -346,7 +346,15 @@ function createContext(options: ContextOptions = {}) {
 
 			return row;
 		},
-		listOpen: async () => [...rows.values()],
+		listOpen: async () =>
+			[...rows.values()].filter(
+				(row) =>
+					row.status === "created" ||
+					row.status === "pending" ||
+					row.status === "paid",
+			),
+		listExpiredForRecheck: async () =>
+			[...rows.values()].filter((row) => row.status === "expired"),
 		updateIfStatus: async (
 			id: string,
 			from: SlickpayPaymentRow["status"],
@@ -533,7 +541,7 @@ describe("SlickpayPaymentsService", () => {
 			});
 		});
 
-		it("sells the Starter pass at 1 USD in DZD for 10 credits when the pool needs it", async () => {
+		it("sells the Starter pass at 1 USD in DZD for 21 credits when the pool needs it", async () => {
 			const context = createContext();
 			context.ledger.starterPassRequired = true;
 
@@ -551,7 +559,7 @@ describe("SlickpayPaymentsService", () => {
 			expect(context.rows.get(PAYMENT_ID)).toMatchObject({
 				amountDzd: 270,
 				amountUsdCents: 100,
-				credits: 1_000,
+				credits: 2_100,
 			});
 		});
 
@@ -763,6 +771,53 @@ describe("SlickpayPaymentsService", () => {
 			expect(context.ledger.rows).toHaveLength(1);
 		});
 
+		// Security: the credits come from the row. An invoice that charged less must not grant them.
+		// A mismatched row older than 24 h expires, so the sweep does not read it every 5 min.
+		it.each([
+			{
+				ageHours: 1,
+				amount: 100,
+				lastError: expect.stringMatching(/100 DZD.*6250 DZD/u),
+				status: "pending",
+				topups: 0,
+			},
+			{
+				ageHours: 25,
+				amount: 100,
+				lastError: expect.stringMatching(/100 DZD.*6250 DZD/u),
+				status: "expired",
+				topups: 0,
+			},
+			{
+				ageHours: 1,
+				amount: "6250",
+				lastError: null,
+				status: "fulfilled",
+				topups: 1,
+			},
+		])("for a paid invoice of $amount DZD on a 6250 DZD row created $ageHours h ago, sets the status $status", async ({
+			ageHours,
+			amount,
+			lastError,
+			status,
+			topups,
+		}) => {
+			const row = paymentRow({
+				amountDzd: 6250,
+				createdAt: new Date(NOW.getTime() - ageHours * HOUR_MS),
+			});
+			const context = createContext({
+				invoice: { completed: 1, data: { amount }, success: 1 },
+				rows: [row],
+			});
+
+			await expect(context.service.refresh(row)).resolves.toMatchObject({
+				lastError,
+				status,
+			});
+			expect(context.ledger.rows).toHaveLength(topups);
+		});
+
 		it("keeps an unpaid invoice older than 24 h pending when SlickPay does not answer", async () => {
 			const row = paymentRow({
 				createdAt: new Date(NOW.getTime() - 25 * HOUR_MS),
@@ -852,6 +907,36 @@ describe("SlickpayPaymentsService", () => {
 			});
 			expect(context.ledger.rows).toHaveLength(0);
 			expect(context.receipts.size).toBe(0);
+		});
+	});
+
+	describe("sweep", () => {
+		// A buyer can pay after the 24 h expiry and never open the return page again.
+		it("fulfills an expired row that SlickPay reports paid", async () => {
+			const context = createContext({
+				invoice: { completed: 1, success: 1 },
+				rows: [
+					paymentRow({
+						createdAt: new Date(NOW.getTime() - 25 * HOUR_MS),
+						status: "expired",
+						updatedAt: new Date(NOW.getTime() - 2 * HOUR_MS),
+					}),
+				],
+			});
+
+			await expect(context.service.sweep()).resolves.toEqual({
+				checked: 1,
+				errors: 0,
+				fulfilled: 1,
+				stillPaid: 0,
+			});
+			expect(context.ledger.rows).toEqual([
+				expect.objectContaining({
+					delta: 25_000,
+					idempotencyKey: `slickpay-topup:${PAYMENT_ID}`,
+				}),
+			]);
+			expect(context.rows.get(PAYMENT_ID)?.status).toBe("fulfilled");
 		});
 	});
 
