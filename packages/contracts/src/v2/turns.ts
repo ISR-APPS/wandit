@@ -175,8 +175,9 @@ export const createTurnRequestSchema = z
 		message: z.string().max(builderMessageMaxLength),
 		attachments: z.array(builderAttachmentSchema).max(6).optional(),
 		composer: composerMetadataSchema.optional(),
-		// The model the user picked; absent means the deploy default. Any
-		// model with a price row is legal (`GET /api/v2/models` lists them).
+		// The model the user picked; absent means V2_DEFAULT_MODEL for a paid
+		// owner, else STANDARD_MODEL_IDS[0]. Any model with a price row is
+		// legal (`GET /api/v2/models` lists them).
 		// Another id answers 400 `V2_MODEL_DENIED`. After the first turn of a
 		// chat, the chat keeps its model: absent runs on it, another id answers
 		// 409 `V2_MODEL_LOCKED`.

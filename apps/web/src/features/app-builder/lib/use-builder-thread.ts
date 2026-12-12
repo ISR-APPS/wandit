@@ -202,9 +202,11 @@ export function turnErrorKey(
 			case "BUILDER_OTHER_CHAT_BUSY":
 				return "errors.codes.BUILDER_OTHER_CHAT_BUSY";
 			case "V2_MODEL_DENIED":
-			// A payer that is not a paid owner picked a model that is not standard.
-			case "V2_MODEL_NEEDS_TOPUP":
 				return "appBuilder.chat.errors.modelDenied";
+			// A payer that is not a paid owner sent a model that is not standard, also through a chat lock.
+			// A locked chat has no picker, so the text names the top-up and the new conversation.
+			case "V2_MODEL_NEEDS_TOPUP":
+				return "errors.codes.V2_MODEL_NEEDS_TOPUP";
 			case "V2_MODEL_UNPRICED":
 				return "appBuilder.chat.errors.modelUnpriced";
 			// The chat keeps the tier of its first turn. Both answers ask for a new conversation.

@@ -13,8 +13,9 @@
  * `deep` raises it, and `balanced` keeps the effort of Claude Code.
  * A Claude 400 for a foreign thinking signature gets one retry without the
  * thinking of earlier turns.
- * It writes one `llm_proxy_requests` row per request. The row bills the
- * gateway cost when the gateway reports it, else the price-table cost.
+ * It writes one `llm_proxy_requests` row per request, and one more row
+ * (reason `image_description`) for each new image description. Each row bills
+ * the gateway cost when the gateway reports it, else the price-table cost.
  * With the Langfuse keys set, it also sends one Langfuse generation for
  * each Messages call.
  * A second controller for the OpenAI-compatible inbound format can reuse
@@ -819,6 +820,7 @@ export class LlmProxyService {
 	/**
 	 * Bills one describer call to the turn: one more `llm_proxy_requests` row,
 	 * which the turn settle sums with the other rows, and the spend counters.
+	 * The counters run also when the insert fails, as in `finish`.
 	 */
 	private async recordImageDescription(
 		input: LlmProxyInboundRequest,
@@ -840,6 +842,7 @@ export class LlmProxyService {
 				cacheReadTokens: description.usage.cacheReadTokens,
 				cacheWriteTokens: description.usage.cacheWriteTokens,
 				usdMicros: description.usdMicros,
+				gatewayUsdMicros: description.gatewayUsdMicros,
 				status: "ok",
 				reason: IMAGE_DESCRIPTION_ROW_REASON,
 				upstreamRequestId: description.generationId,
@@ -848,6 +851,10 @@ export class LlmProxyService {
 			});
 		} catch (error) {
 			// A lost row loses the charge, so alert. The request still goes on with the description.
+			// The counters below still run, so the caps see this spend.
+			// LIMIT: a lost row loses its charge at the settle, because the
+			// settle reads the rows. Upgrade: settle at the higher of the row
+			// sum and the Redis run counter.
 			this.logger.error(
 				`llm_proxy_requests describer insert failed for run ${claims.runId}`,
 				getErrorMessage(error),
@@ -855,7 +862,6 @@ export class LlmProxyService {
 			Sentry.captureException(error, {
 				tags: { feature: "llm-proxy", runId: claims.runId },
 			});
-			return;
 		}
 		if (description.usdMicros !== null && description.usdMicros > 0) {
 			await this.addSpend(claims, description.usdMicros);

@@ -839,7 +839,8 @@ centiCredits = ceil(costUsdMicros * 12 / 10_000)   // vendorCostToCentiCredits
   function. No other formula exists. It uses BigInt math. A cost of 0 gives 0. A negative cost or a value that is not a
   safe integer throws a `RangeError`.
 - A call that holds a fixed price settles at the hold when the vendor reports no cost or a cost of 0.
-  The reason: a fixed snapshot refuses a unit price of 0.
+  The reason: a fixed snapshot refuses a unit price of 0. `web_search` is the exception: it settles at
+  the documented Exa price of the returned pages (search type and returned page count) + 20 percent.
 - With the 15 percent volume bonus and the Stripe fee, the real markup on a vendor cost is about
   1 percent. Free credits (signup grant, referral, promo) that pay a vendor call are a cost.
 
@@ -848,15 +849,16 @@ centiCredits = ceil(costUsdMicros * 12 / 10_000)   // vendorCostToCentiCredits
 | Operation | Price | Hold |
 |---|---|---|
 | `web_search` (Exa) | Exa `costDollars.total` + 20 percent. A search with 5 results (0.012 USD) costs 15 cc. | 21 cc (10 results with text, 0.017 USD) |
+| `web_search` depth `deep` (Exa) | Exa `costDollars.total` + 20 percent. It settles under `web_search`. | 27 cc (deep search 0.012 USD + 10 results with text, 0.022 USD) |
 | `web_fetch` (Firecrawl) | `creditsUsed` x `FIRECRAWL_USD_MICROS_PER_CREDIT` (2,500) + 20 percent. A plain page costs 3 cc. | 18 cc (a PDF of 5 pages) |
 | `capture_site` (Firecrawl) | The Firecrawl cost of its scrapes + 20 percent. | 12 cc (2 viewports) |
 | `mobile_preview` (Appetize device minute) | `DEVICE_MINUTE_CENTI_CREDITS` = 72 cc (0.72 credit) per minute: 0.06 USD + 20 percent. | 1,080 cc, the full 15-minute session |
 | `backend_hosting` (Supabase) | See "Hosting of V2 backends". 36 cc per hour of compute. | No hold: a daily debit after use |
 | `app_hosting` (Cloudflare) | See "Hosting of live apps". About 1 cc per day for an idle app. | No hold: a daily debit after use |
 
-Each one settles at the real vendor cost when the vendor reports it. The three host tool holds
-are constants in `operation-registry.ts` (`WEB_SEARCH_CREDITS`, `WEB_FETCH_CREDITS`,
-`SITE_CAPTURE_CREDITS`). `vendorCostToCentiCredits` computes each one from its worst-case cost.
+Each one settles at the real vendor cost when the vendor reports it. The four host tool holds
+are constants in `operation-registry.ts` (`WEB_SEARCH_CREDITS`, `DEEP_WEB_SEARCH_CREDITS`,
+`WEB_FETCH_CREDITS`, `SITE_CAPTURE_CREDITS`). `vendorCostToCentiCredits` computes each one from its worst-case cost.
 
 Failed calls:
 - `web_fetch`: when Firecrawl read the page and billed it (an HTTP error page or an empty page),

@@ -1,7 +1,8 @@
 /**
  * Describes one image in text for a builder model whose hosts cannot read images.
  * `LlmProxyService` calls `describe` when it rewrites a request for such a model.
- * It makes one AI SDK call to `IMAGE_DESCRIBER_MODEL` and prices the tokens with `ModelPricingService`.
+ * It makes one AI SDK call to `IMAGE_DESCRIBER_MODEL`. The cost is the gateway cost of the call,
+ * else the price of the tokens from `ModelPricingService`.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { getErrorMessage } from "@wandit/observability/error";
@@ -13,8 +14,10 @@ import {
 	withLlmAttribution,
 } from "../../../ai-provider/domain/llm-provider";
 import { ModelPricingService } from "../../../metering/application/services/model-pricing.service";
+import { gatewayGenerationId } from "../../../metering/domain/metering";
 import type { TokenUsageQuote } from "../../../metering/domain/model-pricing";
 import type { LlmTokenUsage } from "../../domain/anthropic-sse-usage";
+import { aiSdkGatewayCostUsdMicros } from "../../domain/app-ai-request";
 
 /**
  * The vision model of the describer. The gateway lists it (`model-prices.seed.json`),
@@ -65,11 +68,19 @@ export type ImageDescription = {
 	text: string;
 	/** Token counts in the `llm_proxy_requests` form. `inputTokens` holds only the uncached input. */
 	usage: LlmTokenUsage;
-	/** Cost in USD micros. Null when no price is available: the error is already logged. */
+	/**
+	 * Billed cost in USD micros: `gatewayUsdMicros`, else the price-table cost of the tokens.
+	 * Null when neither is available: the error is already logged.
+	 */
 	usdMicros: number | null;
+	/** Real cost that the Vercel AI Gateway reports, in USD micros. Null on OpenRouter or when the answer has none. */
+	gatewayUsdMicros: number | null;
 	/** "length" when the text stops at `IMAGE_DESCRIBER_MAX_OUTPUT_TOKENS`. The caller then marks the text as cut. */
 	finishReason: FinishReason;
-	/** The response id of the provider, for the `upstream_request_id` of the row. */
+	/**
+	 * For the `upstream_request_id` of the row. The gateway generation id (`gen_...`) on the Vercel path,
+	 * else the response id of the provider. The reconcile sweep looks up a `gen_` row that has no gateway cost.
+	 */
 	generationId: string;
 	/** Wall time of the describer call, in milliseconds. */
 	latencyMs: number;
@@ -124,6 +135,8 @@ export class LlmProxyImageDescriber {
 			telemetry: { functionId: "llm_proxy_image_description" },
 		});
 
+		const gatewayUsdMicros = aiSdkGatewayCostUsdMicros(result.providerMetadata);
+		// The quote also gives the token counts of the row, so it runs when the gateway cost is known.
 		let quote: TokenUsageQuote | null = null;
 		try {
 			quote = await this.pricing.quoteTokenUsage(
@@ -131,7 +144,7 @@ export class LlmProxyImageDescriber {
 				result.usage,
 			);
 		} catch (error) {
-			// The description is good, so the request goes on. A missing price loses this charge, so alert.
+			// The description is good, so the request goes on. Without a gateway cost, a missing price loses this charge, so alert.
 			this.logger.error("llm-proxy.image-describer.price-failed", {
 				message: getErrorMessage(error),
 				model: IMAGE_DESCRIBER_MODEL,
@@ -151,9 +164,13 @@ export class LlmProxyImageDescriber {
 				cacheWriteTokens: quote?.usage.cacheWriteTokens ?? 0,
 				cacheWrite5mTokens: 0,
 			},
-			usdMicros: quote?.costUsdMicros ?? null,
+			// Product rule (F5): the gateway cost wins. The price table bills only an answer without it.
+			usdMicros: gatewayUsdMicros ?? quote?.costUsdMicros ?? null,
+			gatewayUsdMicros,
 			finishReason: result.finishReason,
-			generationId: result.response.id,
+			// The gateway path drops the provider id, so `response.id` is a local `aitxt-` id there.
+			generationId:
+				gatewayGenerationId(result.providerMetadata) ?? result.response.id,
 			latencyMs: Date.now() - startedAt,
 		};
 	}

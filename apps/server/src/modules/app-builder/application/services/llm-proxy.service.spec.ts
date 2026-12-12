@@ -184,7 +184,7 @@ function fakeDescriber(answer: () => Promise<ImageDescription>): {
 	};
 }
 
-// The answer of a describer call that went well: 1 000 input and 200 output tokens for 1 100 micros.
+// The answer of a describer call that went well: 1 000 input and 200 output tokens, a gateway cost of 1 100 micros.
 const BLUE_BUTTON_DESCRIPTION: ImageDescription = {
 	text: 'A blue button with the text "Buy".',
 	usage: {
@@ -195,6 +195,7 @@ const BLUE_BUTTON_DESCRIPTION: ImageDescription = {
 		cacheWrite5mTokens: 0,
 	},
 	usdMicros: 1100,
+	gatewayUsdMicros: 1100,
 	finishReason: "stop",
 	generationId: "gen_describe_1",
 	latencyMs: 900,
@@ -1090,6 +1091,31 @@ describe("LlmProxyService", () => {
 				"zai/glm-5.3-fast",
 				"zai/glm-5.3-fast",
 			]);
+		});
+
+		it("counts a describer call whose row insert fails against the run cap", async () => {
+			const { upstreamFetch } = scriptedFetch([jsonUsage]);
+			const counters = new FakeLlmSpendCounters();
+			const service = new LlmProxyService(
+				gatewayEnv,
+				counters,
+				{ insert: () => Promise.reject(new Error("Postgres is down")) },
+				upstreamFetch,
+				null,
+				{ get: async () => ({ v2DisabledModels: [] }) },
+				{ getMany: async () => new Map(), set: async () => undefined },
+				fakeDescriber(async () => BLUE_BUTTON_DESCRIPTION).describer,
+			);
+			const { input } = inbound(gatewayEnv, {
+				body: bodyWithImages("zai/glm-5.3"),
+			});
+
+			await service.proxyAnthropic(input, new FakeReply());
+
+			// Two describer calls at 1 100 micros each, plus the builder request.
+			expect(await counters.readRunSpend("run_test")).toBeGreaterThanOrEqual(
+				2200,
+			);
 		});
 
 		it.each([

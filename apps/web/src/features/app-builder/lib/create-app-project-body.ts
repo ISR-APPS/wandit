@@ -27,7 +27,7 @@ export type CreateAppProjectInput = {
 	appType: AppTypeChoice;
 	/** The Plan chip: `plan` makes the first turn interview the user and plan; `build` builds at once. */
 	mode: BuilderTurnMode;
-	/** Model id of the first turn, from the model menu. Absent: the deploy default. */
+	/** Model id of the first turn, from the model menu. Absent: the server picks V2_DEFAULT_MODEL for a paid owner, else STANDARD_MODEL_IDS[0]. */
 	model?: string;
 	/** Thinking level of the first turn, from sentThinkingOf. Absent runs "balanced". */
 	thinking?: BuilderThinking;

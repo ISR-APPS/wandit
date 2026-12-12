@@ -86,6 +86,7 @@
 		"VERSION_CONFLICT": "Les versions ont changé. Rouvrez la liste et réessayez.",
 		"BUILDER_TURN_ACTIVE": "Attendez la fin de l'opération en cours, puis réessayez.",
 		"BUILDER_OTHER_CHAT_BUSY": "Une autre conversation travaille sur ce projet. Attendez qu'elle s'arrête, ou ouvrez-la.",
+		"V2_MODEL_NEEDS_TOPUP": "Ce modèle demande une recharge de 10 USD ou plus. Recharge, ou commence une nouvelle conversation avec le modèle Standard.",
 		"BUILDER_TURN_WAITING": "Répondez d'abord à la question ouverte dans le chat, puis réessayez.",
 		"DEVICE_MINUTES_EXHAUSTED": "Tu as utilisé toutes tes minutes d'appareil ce mois-ci.",
 		"DEVICE_SESSION_OPEN": "Un appareil est déjà ouvert. Arrête-le d'abord, ou attends quelques minutes.",

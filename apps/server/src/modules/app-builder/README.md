@@ -1466,7 +1466,10 @@ releases per-turn clients (none today — connectors land in a follow-up).
   `DEEP_WEB_SEARCH_CREDITS`, 27 cc: $0.022; key
   `builder-turn-web-search:<turnId>:<n>`). A success settles it at the
   Exa `costDollars.total` plus 20 percent (`vendorCostToCentiCredits`).
-  Without a cost from Exa, or with a cost of 0, it settles at the hold.
+  Without a cost from Exa, or with a cost of 0, it settles at the
+  documented price of the returned pages (`exaDocumentedCostUsdMicros`:
+  the search price of its type plus the text of each returned page)
+  plus 20 percent.
   `rawUsage.exaSearchType` records the type. A failure or a throw
   refunds it. A refund keeps the cost of a search that Exa billed
   (`refundWithProviderCost`). At most 20 calls per turn

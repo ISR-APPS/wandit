@@ -316,7 +316,7 @@ export type PresentPlanHostToolOutput = z.infer<
 export const webSearchHostToolInputSchema = z.object({
 	// 400 chars holds one focused question, for example an error text.
 	query: z.string().min(1).max(400),
-	// Each result adds one page of text to the Exa cost. 10 is the most that the hold (WEB_SEARCH_CREDITS) covers.
+	// Each result adds one page of text to the Exa cost. 10 is the most that the hold of each depth (WEB_SEARCH_CREDITS, DEEP_WEB_SEARCH_CREDITS) covers.
 	numResults: z.int().min(1).max(10).default(5),
 	// Search only these sites, for example "react.dev" for the React docs.
 	// 253 chars is the DNS limit of a host name.

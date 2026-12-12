@@ -19,7 +19,6 @@ import {
 	type AppAiImageGenerationRequest,
 	type AppAiImageGenerationResponse,
 	type AppAiTranscriptionResponse,
-	appAiGatewayCostSchema,
 	appAiImageGenerationRequestSchema,
 	appAiSpeechRequestSchema,
 	appAiTranscriptionFieldsSchema,
@@ -41,7 +40,7 @@ import {
 } from "../../../metering/domain/model-pricing";
 import { TRANSCRIPTION_MAX_DURATION_SECONDS } from "../../../metering/domain/operation-registry";
 import {
-	appAiGatewayUsdToMicros,
+	aiSdkGatewayCostUsdMicros,
 	parseAppAiFields,
 	parseAppAiJsonBody,
 } from "../../domain/app-ai-request";
@@ -341,18 +340,7 @@ export class AppAiMediaService {
 					(file) =>
 						file.mediaType.startsWith("image/") && file.base64.length > 0,
 				);
-				const gatewayCost = appAiGatewayCostSchema.safeParse(
-					result.providerMetadata?.gateway,
-				);
-				// BYOK: `cost` can be 0 while `marketCost` has the list rate, so the highest value wins.
-				let costUsdMicros = gatewayCost.success
-					? appAiGatewayUsdToMicros(
-							Math.max(
-								gatewayCost.data.cost ?? 0,
-								gatewayCost.data.marketCost ?? 0,
-							),
-						)
-					: null;
+				let costUsdMicros = aiSdkGatewayCostUsdMicros(result.providerMetadata);
 				if (costUsdMicros === null) {
 					const hasTokenCounts =
 						result.usage.inputTokens !== undefined &&

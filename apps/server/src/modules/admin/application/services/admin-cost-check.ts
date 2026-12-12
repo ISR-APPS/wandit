@@ -56,7 +56,8 @@ const costRuleByOperation = new Map<string, AdminCostRule>(
 	Object.entries(ADMIN_COST_RULE_BY_OPERATION),
 );
 
-// A turn bills from the price table, and its gateway cost can be a little higher. Per-call rounding also moves the sum.
+// Older rows bill the table price, and their gateway cost can be a little higher.
+// The cost also counts rows that the settle does not bill, and rounding moves the sum.
 // 2 percent hides this noise. A real undercharge is larger.
 const COST_RULE_TOLERANCE_PERCENT = 2;
 

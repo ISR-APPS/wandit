@@ -13,10 +13,7 @@ import {
 } from "@wandit/contracts";
 
 import { redactProviderText } from "../../../ai-errors/domain";
-import {
-	EXA_RESULT_TEXT_USD_MICROS,
-	EXA_SEARCH_USD_MICROS,
-} from "../../../metering/domain/operation-registry";
+import { exaDocumentedCostUsdMicros } from "../../../metering/domain/operation-registry";
 
 const EXA_SEARCH_URL = "https://api.exa.ai/search";
 // The turn stall watchdog (4 min) must never fire on one search.
@@ -128,8 +125,8 @@ export async function searchExa(
 	return {
 		billedCostUsdMicros:
 			reportedTotal === undefined
-				? EXA_SEARCH_USD_MICROS[request.type] +
-					EXA_RESULT_TEXT_USD_MICROS * request.numResults
+				? // The answer is unreadable, so the asked result count is the page count.
+					exaDocumentedCostUsdMicros(request.type, request.numResults)
 				: Math.round(reportedTotal * USD_MICROS_PER_DOLLAR),
 		httpStatus: response.status,
 		message: "Exa sent an answer that Wandit cannot read",

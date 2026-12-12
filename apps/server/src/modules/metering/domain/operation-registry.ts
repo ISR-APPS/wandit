@@ -72,16 +72,23 @@ export const DESKTOP_BUILD_CREDITS_CENTI = DESKTOP_BUILD_CREDITS * 100;
  * collects a longer answer.
  */
 export const THEME_DESIGN_RESERVE_FLOOR_CREDITS = 50;
+// The Exa price of one search, in USD micros, for up to 10 results (https://exa.ai/docs/admin/pricing).
+// "auto" costs $7 and "deep" costs $12 per 1,000 searches.
+const EXA_SEARCH_USD_MICROS = { auto: 7_000, deep: 12_000 } as const;
+// The Exa price of one result page with text, in USD micros ($1 per 1,000 pages).
+const EXA_RESULT_TEXT_USD_MICROS = 1_000;
+// The most results that the `web_search` tool input permits (`numResults` in contracts host-tools.ts).
+const EXA_MAX_RESULTS = 10;
 /**
- * The Exa price of one search of each type, in USD micros, for up to 10 results.
- * "auto" costs $7 and "deep" costs $12 per 1,000 searches (https://exa.ai/docs/admin/pricing).
- * `exa-search.client.ts` uses it for a billed answer that reports no cost.
+ * The documented Exa price of one search, in USD micros: the price of its type plus the text of each page.
+ * The `web_search` holds use it, and so does the cost of an Exa answer that reports no cost.
  */
-export const EXA_SEARCH_USD_MICROS = { auto: 7_000, deep: 12_000 } as const;
-/** The Exa price of one result page with text, in USD micros ($1 per 1,000 pages). */
-export const EXA_RESULT_TEXT_USD_MICROS = 1_000;
-// 10 results, the most that the tool input permits, add $0.010 of page text.
-const EXA_RESULTS_MAX_TEXT_USD_MICROS = 10 * EXA_RESULT_TEXT_USD_MICROS;
+export function exaDocumentedCostUsdMicros(
+	type: keyof typeof EXA_SEARCH_USD_MICROS,
+	pageCount: number,
+): number {
+	return EXA_SEARCH_USD_MICROS[type] + EXA_RESULT_TEXT_USD_MICROS * pageCount;
+}
 /**
  * The cost of one Firecrawl credit, in USD micros. `firecrawl.client.ts`
  * multiplies `creditsUsed` of each answer by it.
@@ -93,18 +100,18 @@ const WEB_FETCH_MAX_FIRECRAWL_CREDITS = 6;
 // 2 viewports, each with at most 2 requests (the second request drops the optional parts).
 const SITE_CAPTURE_MAX_FIRECRAWL_CREDITS = 4;
 /**
- * The hold of one `web_search` call, in centi-credits (21 cc), and its price when Exa reports no cost.
- * A call settles at the real Exa cost plus 20 percent (founder rule F2).
+ * The hold of one `web_search` call, in centi-credits (21 cc), for 10 results.
+ * A call settles at the real Exa cost plus 20 percent (founder rule F2), else at the documented price of the request.
  */
 export const WEB_SEARCH_CREDITS = vendorCostToCentiCredits(
-	EXA_SEARCH_USD_MICROS.auto + EXA_RESULTS_MAX_TEXT_USD_MICROS,
+	exaDocumentedCostUsdMicros("auto", EXA_MAX_RESULTS),
 );
 /**
- * The hold of one `web_search` call with depth "deep", in centi-credits (27 cc), and its price
- * when Exa reports no cost. It settles under the `web_search` operation at the real Exa cost plus 20 percent (F2).
+ * The hold of one `web_search` call with depth "deep", in centi-credits (27 cc), for 10 results. It settles under
+ * the `web_search` operation at the real Exa cost plus 20 percent (F2), else at the documented price of the request.
  */
 export const DEEP_WEB_SEARCH_CREDITS = vendorCostToCentiCredits(
-	EXA_SEARCH_USD_MICROS.deep + EXA_RESULTS_MAX_TEXT_USD_MICROS,
+	exaDocumentedCostUsdMicros("deep", EXA_MAX_RESULTS),
 );
 /**
  * The hold of one `web_fetch` call that reaches Firecrawl, in centi-credits (18 cc), and its price

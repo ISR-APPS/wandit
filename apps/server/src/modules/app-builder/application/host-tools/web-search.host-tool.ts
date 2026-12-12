@@ -22,6 +22,7 @@ import { InsufficientCreditsError } from "../../../credits/domain/errors/insuffi
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import {
 	DEEP_WEB_SEARCH_CREDITS,
+	exaDocumentedCostUsdMicros,
 	WEB_SEARCH_CREDITS,
 } from "../../../metering/domain/operation-registry";
 import type { HostToolContext } from "../../domain/ports/host-tools";
@@ -228,6 +229,7 @@ export function createWebSearchTool(
 				);
 			} catch (error) {
 				// A network error, a timeout, or an abort: the user did not get a result, so the user does not pay.
+				// LIMIT: a timeout or an abort after Exa got the request can bill the platform, at most $0.022 (deep). The event then has no cost. Upgrade: an Exa request id or cost on the abort.
 				await refundChild(null);
 				return finish({
 					message: `Web search failed: ${redactProviderText(getErrorMessage(error)).slice(0, THROWN_MESSAGE_MAX_CHARS)}`,
@@ -275,11 +277,14 @@ export function createWebSearchTool(
 					: Math.round(costDollars * USD_MICROS_PER_DOLLAR);
 
 			try {
-				// Vendor rule (F2): the real Exa cost plus 20 percent. Without a cost from Exa, the documented worst case.
-				// A fixed snapshot refuses a unit price of 0, so a cost of 0 also gives the hold.
+				// Vendor rule (F2): the real Exa cost plus 20 percent. Without a cost from Exa, the documented
+				// price of this request plus 20 percent. A fixed snapshot refuses a unit price of 0, so a cost of 0 gets that price too.
 				const finalCredits =
 					costUsdMicros === null || costUsdMicros === 0
-						? credits
+						? // Exa bills the text of each page that it returns, not of each page that the agent asked for.
+							vendorCostToCentiCredits(
+								exaDocumentedCostUsdMicros(exaSearchType, results.length),
+							)
 						: vendorCostToCentiCredits(costUsdMicros);
 				await deps.metering.settle(childEventId, {
 					costUsdMicros,

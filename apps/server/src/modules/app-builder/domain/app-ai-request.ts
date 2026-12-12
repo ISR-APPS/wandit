@@ -1,9 +1,10 @@
 /**
  * Pure helpers of the app AI gateway: parse and clean the inbound body,
  * and read the token usage and the gateway cost from an upstream answer
- * (JSON or SSE stream).
- * The three app AI services and `AppAiAdmission` call them. They call zod
- * and the contracts only.
+ * (JSON or SSE stream, or the `providerMetadata` of an AI SDK call).
+ * The app AI services, `AppAiAdmission`, `anthropic-sse-usage.ts`, the LLM proxy image describer,
+ * and the agent session reconcile call them.
+ * They call zod and the contracts only.
  */
 import {
 	APP_AI_DEFAULT_MODEL,
@@ -17,6 +18,7 @@ import {
 	appAiGatewayCostSchema,
 	appAiUpstreamUsageSchema,
 } from "@wandit/contracts";
+import type { ProviderMetadata } from "ai";
 import { z } from "zod";
 
 import type { MeteredTokenUsage } from "../../metering/domain/model-pricing";
@@ -277,6 +279,25 @@ export function appAiGatewayUsdToMicros(usd: number): number | null {
 	const usdMicros = Math.ceil(Number((usd * USD_MICROS_PER_USD).toFixed(6)));
 	// The two comparisons also refuse NaN and Infinity.
 	return usdMicros > 0 && usdMicros <= MAX_SETTLE_USD_MICROS ? usdMicros : null;
+}
+
+/**
+ * The gateway cost of one AI SDK call, from `providerMetadata.gateway`, in USD micros.
+ * Null on OpenRouter or when the answer has no cost. The app AI image settle and the LLM proxy image describer use it.
+ */
+export function aiSdkGatewayCostUsdMicros(
+	providerMetadata: ProviderMetadata | undefined,
+): number | null {
+	const gatewayCost = appAiGatewayCostSchema.safeParse(
+		providerMetadata?.gateway,
+	);
+	if (!gatewayCost.success) {
+		return null;
+	}
+	// BYOK: `cost` can be 0 while `marketCost` has the list rate, so the highest value wins.
+	return appAiGatewayUsdToMicros(
+		Math.max(gatewayCost.data.cost ?? 0, gatewayCost.data.marketCost ?? 0),
+	);
 }
 
 /**
