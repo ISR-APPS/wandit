@@ -444,10 +444,10 @@ describe("AdminRepository user-list queries", () => {
 		]);
 	});
 
-	// A top-up of 10 USD or more alone makes a user paid, so "free credits" excludes it too.
-	// The 1 USD Starter pass top-up does not make a user paid.
+	// A top-up of 10 USD or more makes a user paid only while the net top-ups (after refunds) stay at 10 USD or more.
+	// So "free credits" excludes it too. The 1 USD Starter pass top-up does not make a user paid.
 	const neverPaidPredicate =
-		'not (exists (select 1 from "subscriptions" where "subscriptions"."user_id" = "user"."id" and "subscriptions"."organization_id" is null and "subscriptions"."status" not in (\'incomplete\', \'incomplete_expired\')) or exists (select 1 from "credit_ledger" where "credit_ledger"."user_id" = "user"."id" and "credit_ledger"."organization_id" is null and "credit_ledger"."bucket" = \'topup\' and "credit_ledger"."kind" = \'topup\' and "credit_ledger"."delta" >= $?))';
+		'not (exists (select 1 from "subscriptions" where "subscriptions"."user_id" = "user"."id" and "subscriptions"."organization_id" is null and "subscriptions"."status" not in (\'incomplete\', \'incomplete_expired\')) or (exists (select 1 from "credit_ledger" where "credit_ledger"."user_id" = "user"."id" and "credit_ledger"."organization_id" is null and "credit_ledger"."bucket" = \'topup\' and "credit_ledger"."kind" = \'topup\' and "credit_ledger"."delta" >= $?) and (select coalesce(sum("credit_ledger"."delta"), 0) from "credit_ledger" where "credit_ledger"."user_id" = "user"."id" and "credit_ledger"."organization_id" is null and "credit_ledger"."bucket" = \'topup\' and ("credit_ledger"."kind" in (\'topup\', \'revoke\') or ("credit_ledger"."kind" = \'grant\' and "credit_ledger"."meta"->>\'billingAdjustment\' = \'clawback_restore\')) ) >= $?))';
 	const signupFreeCreditsGrantPredicate =
 		'exists (select 1 from "credit_ledger" where "credit_ledger"."user_id" = "user"."id" and "credit_ledger"."organization_id" is null and "credit_ledger"."kind" = \'grant\' and "credit_ledger"."bucket" = \'promo\' and "credit_ledger"."idempotency_key" = \'signup:\' || "user"."id")';
 	const personalCreditsBalanceExpression =
@@ -478,8 +478,8 @@ describe("AdminRepository user-list queries", () => {
 		expect(countSql).toContain(
 			`${personalCreditsBalanceExpression} ${balanceComparison}`,
 		);
-		// 10 000 centi-credits: the credits of a 10 USD top-up.
-		expect(count.params).toEqual([10_000]);
+		// 10 000 centi-credits: the credits of a 10 USD top-up, for the top-up row and for the net sum.
+		expect(count.params).toEqual([10_000, 10_000]);
 	});
 
 	it("ORs consumed and available balances while retaining never-paid and signup-grant requirements", () => {
@@ -500,8 +500,8 @@ describe("AdminRepository user-list queries", () => {
 		expect(countSql).toContain(
 			`(${personalCreditsBalanceExpression} <= 0 or ${personalCreditsBalanceExpression} > 0)`,
 		);
-		// 10 000 centi-credits: the credits of a 10 USD top-up.
-		expect(count.params).toEqual([10_000]);
+		// 10 000 centi-credits: the credits of a 10 USD top-up, for the top-up row and for the net sum.
+		expect(count.params).toEqual([10_000, 10_000]);
 	});
 
 	it("treats all values selected in each dimension as no filter", () => {
