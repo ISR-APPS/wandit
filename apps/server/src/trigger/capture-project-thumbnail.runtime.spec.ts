@@ -27,6 +27,7 @@ function activeTurnRow(): BuilderTurnRow {
 		cacheWriteTokens: null,
 		chatId: "chat-1",
 		completedAt: null,
+		computeUsdMicros: null,
 		createdAt: new Date(0),
 		credits: null,
 		error: null,

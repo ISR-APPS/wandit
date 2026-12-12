@@ -7,6 +7,7 @@ import {
 } from "@wandit/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { STARTER_PASS_SIGNUP_GRANT_CONFLICT_ERROR_CODE } from "../../domain/errors/starter-pass-signup-grant-conflict.error";
 import { DEFAULT_PRODUCT_SETTINGS } from "../../domain/product-settings.constants";
 import type {
 	ProductSettingsRepository,
@@ -114,15 +115,16 @@ describe("ProductSettingsService", () => {
 	});
 
 	it.each([
-		0.01, 270, 270.12, 10_000,
+		100, 270, 270.12, 1_000,
 	])("accepts a DZD per USD rate of %s", (dzdPerUsdRate) => {
 		expect(
 			patchProductSettingsBodySchema.parse({ dzdPerUsdRate, version: 1 }),
 		).toEqual({ dzdPerUsdRate, version: 1 });
 	});
 
+	// 25 and 2_500 are typos of 250. Each one reprices every DZD sale.
 	it.each([
-		0, -1, 270.123, 10_000.01,
+		0, -1, 25, 99.99, 270.123, 1_000.01, 2_500,
 	])("rejects an invalid DZD per USD rate of %s", (dzdPerUsdRate) => {
 		expect(() =>
 			patchProductSettingsBodySchema.parse({ dzdPerUsdRate, version: 1 }),
@@ -230,6 +232,35 @@ describe("ProductSettingsService", () => {
 			version: 3,
 		});
 		expect(repository.getOrCreate).toHaveBeenCalledTimes(2);
+	});
+
+	it.each<{
+		label: string;
+		patch: PatchProductSettingsBody;
+		row: Partial<ProductSettingsRow>;
+	}>([
+		{
+			label: "turns on the signup grant while the Starter pass gate is on",
+			patch: { signupGrantEnabled: true, version: 1 },
+			row: { starterPassRequired: true },
+		},
+		{
+			label: "turns on the Starter pass gate while the signup grant is on",
+			patch: { starterPassRequired: true, version: 1 },
+			row: { signupGrantEnabled: true },
+		},
+	])("refuses a PATCH that $label with a 400, and keeps the row", async ({
+		patch,
+		row,
+	}) => {
+		const { repository, service } = setup();
+		repository.row = defaultRow(row);
+
+		await expect(service.update(patch, "admin_1")).rejects.toMatchObject({
+			response: { code: STARTER_PASS_SIGNUP_GRANT_CONFLICT_ERROR_CODE },
+			status: 400,
+		});
+		expect(repository.row).toEqual(defaultRow(row));
 	});
 
 	it.each([

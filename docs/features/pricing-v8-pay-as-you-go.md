@@ -1,8 +1,9 @@
 # Pricing v8: pay as you go (wallet top-ups, no plans)
 
 Decision date: 2026-11-12 (founder). Supersedes the plan catalog of
-`pricing-v7-032-anchor.md` and the subscription parts of `billing.md`. The credit
-unit does not change: 1 credit = $0.032 of AI-provider cost.
+`pricing-v7-032-anchor.md` and the subscription parts of `billing.md`. Since
+2026-11-22, 1 credit = $0.035 of AI-provider cost. Vendors that are not an LLM
+bill at cost + 20 percent. See section 15.
 
 ## 1. Decisions
 
@@ -16,13 +17,13 @@ unit does not change: 1 credit = $0.032 of AI-provider cost.
 | D6 | Stripe | Checkout `mode: payment` with `price_data` (no lookup-key Price, no seed). USD only, cards only. |
 | D7 | Algeria | SlickPay (DZD) and the offline request flow stay. Each one sells a wallet top-up of an amount. |
 | D8 | Existing subscribers | They keep every remaining credit. The cutover script ends each subscription with no proration and no refund. |
-| D9 | Entitlements | One rule replaces the plan: a **paid owner** has one or more top-ups, or had a subscription. |
-| D10 | Models | Every priced model is available to every user. Credits bill the real provider cost. |
+| D9 | Entitlements | One rule replaces the plan: a **paid owner** had a subscription, or has a top-up of 100 credits or more and net top-up credits of 100 or more (section 6). A full refund removes the paid state. |
+| D10 | Models | Every priced model is available to a paid owner. Credits bill the real provider cost. Exception (founder, 2026-11-22): a pool that is not a paid owner runs only `STANDARD_MODEL_IDS` (section 14). |
 | D11 | Teams | Team creation needs only `organizationsEnabled`. The owner tops up the team wallet. |
 | D12 | Affiliates | A Stripe top-up earns a commission with the terms of the attribution. |
 | D13 | Trophies | v8.1: 40 personal trophies in 8 tracks (section 8). The spend badges are the Fuel track. A trophy gives no credits and no money. |
 | D14 | Tables | No table and no enum value is dropped. Refunds, disputes, and reports read the old rows. |
-| D15 | Starter pass | 2026-11-20 (founder). With the admin switch on, a pool that never paid cannot spend credits. It buys the Starter pass: 1 USD by card, or 250 DZD by SlickPay at the default rate (10 credits). Cash on delivery never sells the pass. See section 14. |
+| D15 | Starter pass | 2026-11-20 (founder). With the admin switch on, a pool that never paid cannot spend credits. It buys the Starter pass: 1 USD by card, or 250 DZD by SlickPay at the default rate. Since 2026-11-22 the pass gives `STARTER_PASS_CREDITS` = 21 credits (was 10). Cash on delivery never sells the pass. See section 14. |
 | D16 | DZD for everyone | 2026-11-20 (founder). The default rate is 250 DZD for 1 USD. Each visitor sees DZD prices next to USD prices, and the SlickPay tab, when SlickPay has a key. |
 
 Volume bonus of D4 (`TOPUP_BONUS_TIERS`, pricing v8.1). The tier of an amount is
@@ -36,9 +37,22 @@ the last tier with `minAmountUsd <= amountUsd`.
 | 200 and more | +15% | 200 USD = 2,300 credits, 1000 USD = 11,500 credits |
 
 Integers only: `baseCredits = usd * 10`, `bonusCredits = floor(baseCredits * percent / 100)`.
-The margin stays at 60% or more for each amount (Stripe 2.9% + 0.30 USD, all
-credits used). To go back to the flat rate, set `TOPUP_BONUS_TIERS` to `[]`. The
-web then hides the bonus track.
+To go back to the flat rate, set `TOPUP_BONUS_TIERS` to `[]`. The web then hides
+the bonus track.
+
+Margin of each amount (Stripe 2.9% + 0.30 USD, all credits used for AI at
+0.035 USD per credit):
+
+| Amount (USD) | Margin |
+|---|---:|
+| 10 | 59.1% |
+| 20 | 60.6% |
+| 40 | 59.6% |
+| 100 | 58.3% |
+| 200 | 56.7% |
+| 1000 | 56.8% |
+
+An international card lowers each value by 1.5 points.
 
 Production at the decision date (read-only count): 76 live subscriptions, all
 monthly. 70 Stripe (4 Starter, 64 Pro, 2 Business) and 6 manual Pro. 12 are set to
@@ -268,28 +282,41 @@ SlickPay and offline top-ups earn no affiliate commission (same as today).
 ## 6. Paid owner and entitlements
 
 One function holds the rule: `isPaidOwner(owner)` is true when the pool has a
-ledger row of kind `topup` of 100 credits or more (`PAID_OWNER_MIN_TOPUP_CENTI_CREDITS`,
-the credits of a 10 USD top-up), or a `subscriptions` row whose status is not
-`incomplete` or `incomplete_expired`. The threshold is a fraud rule: the 1 USD
-Starter pass does not buy a backend, device minutes, or the badge removal. A personal check needs
+`subscriptions` row whose status is not `incomplete` or `incomplete_expired`, or
+when the pool has both of these:
+
+- a ledger row of kind `topup` of 100 credits or more (`PAID_OWNER_MIN_TOPUP_CENTI_CREDITS`,
+  the credits of a 10 USD top-up),
+- net top-up credits of 100 credits or more. Net = the sum of `delta` in bucket
+  `topup` over the rows of kind `topup`, kind `revoke`, and kind `grant` with
+  `meta.billingAdjustment = 'clawback_restore'`.
+
+The threshold is a fraud rule: the 1 USD Starter pass does not buy a backend,
+device minutes, or the badge removal. The net sum is a fraud rule too (2026-11-22):
+a full refund, a lost dispute, or an admin "Reverse top-up" makes the pool free
+again. A won dispute writes a `clawback_restore` grant, so the pool is paid again.
+A revoke in bucket `promo` (a referral reward) does not change the net sum. A
+subscription row stays paid after a cancel or a refund. A personal check needs
 `organization_id IS NULL`: an organization row holds the buyer in `user_id`.
 
-Seven readers call this one function: V2 backends, V2 device sessions, the
-project move, the page badge gate, the lifecycle dispatcher, the wallet view
-(`GET /billing/wallet`), and the admin organization detail. The admin users list
-uses a SQL copy of the same rule.
+These readers call this one function: V2 backends, V2 device sessions, the
+project move, the page badge gate, the external domain attach, the model rule
+(section 14), the lifecycle dispatcher, the wallet view (`GET /billing/wallet`),
+and the admin organization detail. The admin users list uses a SQL copy of the
+same rule (`personalPaidOwnerFilter`).
 `resolveBillingPlan`, `ownerIsEntitled`, and the `entitled` lateral join are
 removed.
 
 | Gate | Free owner | Paid owner |
 |---|---|---|
 | Hide the "Made with Wandit" page badge | no | yes |
-| V2 backends | 0 | personal 1, team 1000 |
-| V2 device minutes each month | 0 | personal 60, team 180 |
-| LLM models | all | all |
+| V2 backends | 0 | personal 1, team 10 |
+| V2 device minutes each month (a cap) | 0 | personal 60, team 180 |
+| LLM models | standard models | all |
 | Team creation | `organizationsEnabled` | `organizationsEnabled` |
 
-The limits for a paid owner equal the Pro and Business limits of today.
+Each running backend minute and each device minute costs credits (section 15).
+The limits keep the unpaid exposure of one pool small.
 
 - LLM run token: the API does not read `claims.plan`. The schema field becomes
   optional. The minters keep one constant value for this release, because an old
@@ -301,28 +328,48 @@ The limits for a paid owner equal the Pro and Business limits of today.
   "dev seed"). No subscription row and no receipt. The dev account needs
   `BACKEND_LIMIT_OFF=true` for more than one V2 backend.
 - Lifecycle emails: "free" means "not a paid owner and no open offline request".
-  `payload.plan` is `paid` or `free`. A past customer gets no follow-up email of
-  the four free-only events.
+  `payload.plan` is `paid` or `free`. A paid owner gets no follow-up email of the
+  four free-only events. A past customer whose top-ups are fully refunded is free
+  again and gets them.
 
 The user referral program does not use `isPaidOwner`. It has its own payment
-rule, because it pays credits to a second user:
+rule, because it pays credits to a second user. The program runs only while the
+admin switch `userReferralsEnabled` and the Starter pass gate `starterPassRequired`
+are both on (`isUserReferralProgramOn`). Without the gate, each new account spends
+the friend bonus with no payment.
 
-- First payment mark: the friend has a personal top-up receipt of 10 USD or more
-  and no reversal (Stripe, SlickPay, or offline), or a personal plan payment with
-  an amount above 0. A team payment does not count. The receipt value is
-  `amount_usd_cents`. A receipt from before v8 has no such value: a USD receipt
-  then uses `amount_cents`, and another currency does not count. Fraud rule: a
-  1 USD Starter pass of a fake friend must not earn the 100-credit paid reward.
-- Paid reward, after the 7-day hold: one of these payments has a net revoke of
-  0. Net revoke = the `revoke` rows minus the `clawback_restore` rows of the
-  payment in `credit_ledger`. Strict rule: any refund means "not paid".
-- `UserReferralsRepository.markFirstPayments` and `hasLivePersonalPayment` hold
-  the rule. The wire names `subscribed` and `subscribedCount` stay.
+- Live payment (`livePersonalPaymentExists`): the friend has a personal top-up
+  receipt of 10 USD or more with no reversal (Stripe, SlickPay, or offline), or a
+  personal plan payment with an amount above 0, and that payment has a net revoke
+  of 0. Net revoke = the `revoke` rows minus the `clawback_restore` rows of the
+  payment in `credit_ledger`. Strict rule: a refund of any size means "not paid".
+  A team payment does not count. The receipt value is `amount_usd_cents`. A
+  receipt from before v8 has no such value: a USD receipt then uses
+  `amount_cents`, and another currency does not count. Fraud rule: a 1 USD
+  Starter pass of a fake friend must not earn the 100-credit paid reward.
+- First payment mark: `markFirstPayments` sets `first_paid_at` only for a friend
+  with a live payment.
+- Paid reward, after the 7-day hold: the sweep checks the live payment again. A
+  refund in the hold clears `first_paid_at` and pays nothing. A later real
+  payment marks the row again and starts a new hold.
+- Cap: at most `USER_REFERRAL_PAID_CAP` = 10 paying paid rewards for each referrer
+  in a rolling 30 days, under the referrer lock. A reward over the cap closes at 0.
+- Revoke: a refund in the 180 days after the grant (`USER_REFERRAL_PAID_REVOKE_WINDOW_MS`)
+  takes the paid reward back one time. The sweep revokes the credits from the
+  promo bucket of the referrer with key `user-referral:{id}:paid:revoke` and sets
+  `paid_credits` to 0. This step also runs while the program is off. A revoked
+  reward does not come back, also after a won dispute. The promo balance can go
+  below 0.
+- `UserReferralsRepository.markFirstPayments`, `hasLivePersonalPayment`, and
+  `listPaidRewardRevokeCandidates` hold the rule. The wire names `subscribed` and
+  `subscribedCount` stay.
 
-`// LIMIT:` a full refund of the only top-up keeps the owner paid. A hosted
-backend, device minutes, and the team limit of 1000 are recurring costs that a
-one-time top-up does not fund. V2 is closed on production; price them before V2
-opens (WANDIT-153).
+Price rule of the recurring costs: a refund removes the paid state (above). A
+running backend and each device minute cost credits at vendor cost + 20 percent
+(section 15). A payer with a settled balance of 0 or less loses the running
+backend at the next daily sweep. `// LIMIT:` 10 backends of a team can leave
+about 8 USD of unpaid hosting before the sweep pauses them. That is less than the
+10 USD top-up that unlocks the backends.
 
 ## 7. Affiliate commission on a top-up
 
@@ -354,16 +401,26 @@ opens (WANDIT-153).
 Code name: `trophy` (the word "badge" alone means the "Made with Wandit" page
 badge). The v8 spend badges are now the Fuel track.
 
-- Catalog: 40 trophies, 8 tracks (build, ship, craft, grow, team, rhythm, fuel,
-  special), 4 rarities, 7 levels, in `packages/contracts/src/v1/trophies.ts`.
+- Catalog: 8 tracks (build, ship, craft, grow, team, rhythm, fuel, special),
+  4 rarities, and the levels, in `packages/contracts/src/v1/trophies.ts`.
   Points come from the rarity. The level comes from the points.
-- Personal to the user. The server computes the facts on read and stores each
-  trophy on its first unlock in `user_trophies` (migration 0102). A stored trophy
-  stays, so points and the level never go down.
+- Personal to the user. The server computes the facts on read. The server stores
+  each trophy on its first unlock in `user_trophies` (migration 0102), with the
+  points of its rarity at that time (column `points`, migration 0106). The total
+  is the sum of the stored points. A lower fact, a removed trophy, or a rarity
+  change never lowers the total. A rarity change applies to later unlocks only.
+- Only settled usage that billed credits counts for Build, Craft, and Rhythm.
 - Rhythm: build weeks (ISO week, UTC, one settled build or more). No day streak
   and no penalty for a lost streak.
 - Routes: `GET /api/v1/trophies` and `POST /api/v1/trophies/seen`. Both read the
   session user id. They do not read the workspace header.
+- `GET /api/v1/trophies`: 60 reads per user per minute, then 429.
+- The web reads the trophies again after a turn, a publish, a project create, a
+  top-up, and a mobile or desktop build. `unlocked_at` is the time of that read.
+- Admin: the user detail page shows the stored trophies
+  (`GET /api/v1/admin/users/:userId/trophies`, `users:read`). No revoke.
+- Each stored unlock sends the PostHog event `trophy_unlocked` with `trophyId` and
+  `points`.
 - A trophy gives no credits and no money (D13).
 
 Fuel track: the figure is the lifetime net credits consumed from the personal
@@ -384,9 +441,28 @@ trophy id is `spend_<badge id>`, for example `spend_spark`.
 The spend badges have no route of their own. They are the Fuel track of
 `GET /api/v1/trophies`. No released build called a spend-badge route.
 
-`// LIMIT:` team-wallet spend earns no personal trophy. An open reservation
-counts until it settles, and a refund can lower the figure below a target. The
-stored trophy stays in that case.
+`// LIMIT:` team-wallet spend earns no personal trophy. A Fuel trophy unlocks on
+settled spend only: while a hold is open on the personal wallet, no Fuel trophy
+unlocks.
+
+### Edit the catalog
+
+`TROPHIES` in `packages/contracts/src/v1/trophies.ts` is the only place that
+defines a trophy. After an edit, run `check-types`: tsc names each other file to
+change.
+
+| Change | Steps |
+|---|---|
+| Target, rarity, order, or `hidden` | Edit the `TROPHIES` row. |
+| Remove a trophy | Delete the row. Then fix each place that tsc shows (the icon, the pricing teaser). Users keep its points. |
+| Add a trophy | Add the row. tsc then asks for the icon in `apps/web/src/features/trophies/lib/trophy-icons.ts`, and the name and the rule in `trophies.json` of en, fr, and ar. A row with `hidden: true` also needs a riddle. |
+| Add a new fact | Also add a `TrophyFacts` field, a column in `TrophiesRepository.readFacts`, and the field in the `NO_FACTS` objects of the two specs. |
+| Add a Fuel trophy | Edit `SPEND_BADGES`, `FUEL_RARITIES`, and `credits.spendBadges.items` in the three locales. |
+| Rename an id | Never. The stored unlock of the old id keeps its points, and the new id unlocks again. |
+| Points of a rarity | Edit `TROPHY_POINTS`. The change applies to later unlocks only. |
+
+Deploy rule: a new trophy needs no deploy order. A new or renamed level id
+deploys web before API.
 
 ## 9. Cutover
 
@@ -466,7 +542,9 @@ those features are complete.
      270000 DZD. If one fails, change the SlickPay limits.
    - Send the notice to subscribers (the founder sends it).
 1. Run `pnpm db:migrate` against production (no deploy pipeline runs it). It
-   applies 0101 and 0102 (`user_trophies`). Then deploy in this order: API and harness host, then
+   applies 0101 and 0102 (`user_trophies`). A later release adds
+   `0106_billing-go-live` (`user_trophies.points` and the columns of section 15);
+   the same command applies it. Then deploy in this order: API and harness host, then
    the Trigger.dev worker, then web and admin. Gate: the Trigger dashboard shows
    the new version as current, the three removed schedules are not in the list,
    and no old API instance gets traffic. Wait 5 minutes. Then activate the
@@ -555,10 +633,13 @@ Names: the UI says "Starter pass" (fr "Pass Démarrage", ar "تذكرة البد
 |---|---|
 | Switch | `product_settings.starter_pass_required`, default `false`. Admin Settings, Product controls, toggle "Starter pass". |
 | Price | `STARTER_PASS_USD` = 1 USD by card. By SlickPay, `dzdPriceFor(1, rate)`: 250 DZD at the default rate. |
-| Credits | `topupCreditsForUsd(1)` = 10 credits, bucket `topup`. |
+| Credits | `STARTER_PASS_CREDITS` = 21 credits (founder, 2026-11-22; was 10), bucket `topup`. That is about 0.735 USD of AI cost at 0.035 USD per credit. The card net of 1 USD is about 0.67 USD, so a fully used card pass loses about 0.06 USD. The founder accepts this loss. |
 | Pool | The credit pool: a personal wallet or a team wallet. A team pass never holds the buyer. |
 | Cash | The offline request keeps its 10 USD minimum. The dialog has no Cash / transfer tab in Starter pass mode. |
-| Paid owner | The pass does not make a paid owner. That needs a top-up of 100 credits or more (section 6). |
+| Paid owner | The pass does not make a paid owner. That needs a top-up of 100 credits or more, and net top-up credits of 100 or more (section 6). |
+| Models | A pool that is not a paid owner runs only `STANDARD_MODEL_IDS` (DeepSeek V4.1 Flash and its Fast row). The rule applies to the V2 builder, the LLM proxy, the V1 chat and page builder, the helper calls, and the app AI gateway. When the user picks another model, a V2 turn or a project create gets 403 `V2_MODEL_NEEDS_TOPUP`. When an agent picks another model, the LLM proxy refuses it with 403 `V2_MODEL_DENIED` (through the turn-model pin). When an app picks another model, the app AI gateway refuses it with 403 `model_not_allowed`. A model that the server picks changes to `modelForPool(model, isPaidOwner)`. Image models that the server fixes stay allowed. |
+| Signup grant | The settings PATCH refuses the signup grant and the pass gate together: 400 `STARTER_PASS_SIGNUP_GRANT_CONFLICT`. Promo credits that a pool already holds still unlock with the pass. The referral friend bonus and the activation reward stay admin settings. |
+| User referrals | The program runs only while its switch and the pass gate are both on (section 6). The public setting `userReferralsEnabled` is true only then. |
 
 The gate applies only while the switch is on. A pool with no live pass then keeps its credits, but
 it cannot start new spend. This includes the signup grant, the referral credits, and promo credits.
@@ -596,7 +677,10 @@ it cannot start new spend. This includes the signup grant, the referral credits,
 
 - Card: `POST /billing/topup` with `{ starterPass: true }`. Under the owner lock, the API reads
   the snapshot. If the pool does not need the pass, it answers 409 `STARTER_PASS_NOT_AVAILABLE`.
-  The session sets `request_three_d_secure = "any"` against card testing.
+  Every card top-up session and the domain order session set
+  `payment_method_options.card.request_three_d_secure = "any"`. 3-D Secure moves the fraud
+  chargeback loss to the card issuer, and it stops card testing on the 1 USD pass. A Radar rule
+  that blocks cards with no 3-D Secure support is a Stripe dashboard setting, not code.
 - SlickPay: `POST /billing/slickpay/checkout` with `{ starterPass: true, fullName, phone, city }`.
   Same 409 rule, under the same owner lock.
 - One open Starter pass page per pool, over card and SlickPay. The check and the insert run under
@@ -607,7 +691,7 @@ it cannot start new spend. This includes the signup grant, the referral credits,
   - Card: 409 `STARTER_PASS_SLICKPAY_OPEN`.
   A SlickPay pass request first expires the open card sessions of the pool. A session that Stripe
   does not expire answers 409 `BILLING_CHECKOUT_PENDING`. After 30 min, a buyer can still pay the
-  old SlickPay page. It then grants its 10 credits like a normal payment.
+  old SlickPay page. It then grants the credits of its row like a normal payment.
 - Each fulfilled card top-up and SlickPay top-up gives the pass, not only the 1 USD payment.
 
 ### Writers and revokers
@@ -655,8 +739,9 @@ a second flip. `// LIMIT:` two full scans of `credit_ledger` for each flip. Upgr
 
 ### Fraud rules for a 1 USD payment
 
-- Paid owner: a top-up ledger row of 100 credits or more (`PAID_OWNER_MIN_TOPUP_CENTI_CREDITS`).
-  The admin users list uses the same constant.
+- Paid owner: a top-up ledger row of 100 credits or more (`PAID_OWNER_MIN_TOPUP_CENTI_CREDITS`),
+  and net top-up credits of 100 or more. A refunded, disputed, or reversed top-up must not unlock
+  a backend, device minutes, or the badge removal. The admin users list uses the same rule.
 - User referrals: only a receipt of 10 USD or more marks the first payment and pays the reward
   (section 6).
 - Affiliates: a USD top-up below 10 USD earns no commission (section 7).
@@ -724,3 +809,163 @@ its payment gives the pass and unlocks the pool.
 
 Rollback: turn off "Starter pass" in admin Settings. Every pool can spend again, and the passes
 stay. A second turn-on runs the backfill again and adds only pools that have no pass row.
+
+## 15. Pricing v8.2 (2026-11-22): anchor 0.035 and vendor cost
+
+Founder rules of 2026-11-22. Each rule below is in the code of this release.
+
+### AI anchor
+
+- 1 credit = 0.035 USD of AI-provider cost (was 0.032). The one source is the code constant
+  `DEFAULT_USD_MICROS_PER_CREDIT = 35_000` in `apps/server/src/modules/metering/domain/model-pricing.ts`.
+- The env variable `AI_USD_PER_CREDIT` does not exist now. Delete it from Railway and from the
+  Trigger.dev dashboard.
+- A hold stores the anchor in its pricing snapshot, and an open hold settles at that anchor. A
+  builder turn uses the anchor of its hold snapshot for the settle, the caps, and the live spend.
+- No ledger row changes. After the deploy, an unspent balance buys 9.4 percent more provider cost.
+- The real gateway cost wins. The price table is the fallback when the gateway reports no cost.
+
+### Vendor rule
+
+A vendor that is not an LLM bills at its real cost plus 20 percent, at the sale price of
+10 credits for 1 USD:
+
+```ts
+centiCredits = ceil(costUsdMicros * 12 / 10_000)   // vendorCostToCentiCredits
+```
+
+- `vendorCostToCentiCredits(costUsdMicros)` and `VENDOR_MARKUP_PERCENT = 20` are in
+  `packages/contracts/src/v1/billing.ts`. Each vendor price at cost + 20 percent uses this one
+  function. No other formula exists. It uses BigInt math. A cost of 0 gives 0. A negative cost or a value that is not a
+  safe integer throws a `RangeError`.
+- A call that holds a fixed price settles at the hold when the vendor reports no cost or a cost of 0.
+  The reason: a fixed snapshot refuses a unit price of 0.
+- With the 15 percent volume bonus and the Stripe fee, the real markup on a vendor cost is about
+  1 percent. Free credits (signup grant, referral, promo) that pay a vendor call are a cost.
+
+### Vendor operations
+
+| Operation | Price | Hold |
+|---|---|---|
+| `web_search` (Exa) | Exa `costDollars.total` + 20 percent. A search with 5 results (0.012 USD) costs 15 cc. | 21 cc (10 results with text, 0.017 USD) |
+| `web_fetch` (Firecrawl) | `creditsUsed` x `FIRECRAWL_USD_MICROS_PER_CREDIT` (2,500) + 20 percent. A plain page costs 3 cc. | 18 cc (a PDF of 5 pages) |
+| `capture_site` (Firecrawl) | The Firecrawl cost of its scrapes + 20 percent. | 12 cc (2 viewports) |
+| `mobile_preview` (Appetize device minute) | `DEVICE_MINUTE_CENTI_CREDITS` = 72 cc (0.72 credit) per minute: 0.06 USD + 20 percent. | 1,080 cc, the full 15-minute session |
+| `backend_hosting` (Supabase) | See "Hosting of V2 backends". 36 cc per hour of compute. | No hold: a daily debit after use |
+| `app_hosting` (Cloudflare) | See "Hosting of live apps". About 1 cc per day for an idle app. | No hold: a daily debit after use |
+
+Each one settles at the real vendor cost when the vendor reports it. The three host tool holds
+are constants in `operation-registry.ts` (`WEB_SEARCH_CREDITS`, `WEB_FETCH_CREDITS`,
+`SITE_CAPTURE_CREDITS`). `vendorCostToCentiCredits` computes each one from its worst-case cost.
+
+Failed calls:
+- `web_fetch`: when Firecrawl read the page and billed it (an HTTP error page or an empty page),
+  the user pays the cost + 20 percent. The agent gets a true answer.
+- `capture_site` and `web_search`: when the vendor billed a failed call, the user gets a refund,
+  and the event keeps the vendor cost (`refundWithProviderCost`).
+- A failure that the vendor did not bill is a plain refund.
+
+Device minutes: the start route holds 1,080 cc with an execution lease of 92 minutes
+(`DEVICE_SESSION_HOLD_LEASE_MS`). The `device-minutes` task settles the measured minutes, with the
+Appetize session token as evidence. A session with 0 minutes gets a refund. The 60 and 180 minutes
+of section 6 are a monthly cap, not free minutes.
+
+Value prices that stay (founder rule G3):
+- Android build: `MOBILE_BUILD_ANDROID_CREDITS` = 50 credits. The event records the EAS cost
+  `EAS_ANDROID_BUILD_COST_USD_MICROS` (1 USD) for the admin. A failed build gets a refund. The
+  refund records the EAS cost when EAS started the build.
+- Desktop build: `DESKTOP_BUILD_CREDITS` = 25 credits. The event records the billed GitHub job
+  minutes x `DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE` (Windows 0.010 USD, macOS 0.062 USD).
+  A failed self-test pays the fixed price. Each other failure gets a refund that records the
+  minutes when GitHub reports them.
+- A fixed-price build starts only when the spendable balance of the payer covers the full hold.
+- Lead scrape keeps its value price: 5 cc per delivered lead, at least 1 credit. The code does not
+  change, because the V1 lead scrape will be removed.
+
+Admin: the cost check (`GET /api/v1/admin/users/:userId/cost-check`, also for an organization and
+a project) compares the vendor cost and the credits charged of each operation, with the provider
+ids. For a vendor operation, it sets the flag `below_markup` on a charge below
+`vendorCostToCentiCredits(cost)`.
+
+### Hosting of live apps (Cloudflare)
+
+The publish action and lead collection cost no credits. A live V2 app pays one `app_hosting` debit
+per UTC day (`apps/server/src/modules/app-builder/domain/app-hosting.ts`).
+An app that is not live (suspended, unpublished, or deleted) still pays its requests and CPU time
+of a day with usage. It pays no fixed line. The usage of a purged project is a platform cost.
+
+Rate card, billed from the first unit:
+
+| Line | Cloudflare price |
+|---|---|
+| Worker requests | 0.30 USD per 1M requests |
+| Worker CPU time | 0.02 USD per 1M CPU milliseconds |
+| Script fee (live app only) | 0.02 USD per month |
+| Stored builds in R2 (live app only) | 0.015 USD per GB-month (1 GB = 1e9 bytes) |
+| Custom hostname (live app only) | 0.10 USD per month for each hostname |
+
+- A monthly price becomes a daily price with x 12 / 365.
+- The cost of the day is the sum of the five lines. The debit is `vendorCostToCentiCredits(cost)`.
+  An idle live app costs about 1 cc per day. 1M requests at 5 ms CPU cost 481 cc (4.81 credits).
+- The hostnames are those of the domains of the project in status `configuring` or `active`. One
+  domain has up to 2 hostnames (the name and its apex). The domains module adds no debit.
+- Stored builds: the sum of `app_builds.stored_bytes` of the app. After each publish, the
+  `publish-app` task deletes the stored outputs that the newest 20 deployments and the live
+  deployment do not use.
+- The task `app-hosting` runs every hour at minute 17 (UTC). It bills each complete UTC day of the
+  last 7 days that ended 3 hours ago or more and has no event. It never bills a day before
+  2026-12-01.
+- Usage comes from the Cloudflare GraphQL Analytics API (`workersInvocationsAdaptive`), with the env
+  value `CLOUDFLARE_ANALYTICS_TOKEN` (scope "Account Analytics: Read"). A failed read bills nothing
+  for that day, logs to Sentry, and tries again the next hour.
+- The task runs only in the Trigger.dev environments PRODUCTION and STAGING.
+- Keys: event `app-hosting:{projectId}:{YYYY-MM-DD}`, ledger `settle:{eventId}`, evidence
+  `cloudflare:app-hosting:{projectId}:{YYYY-MM-DD}`. A repeat run debits nothing.
+- One project-day debits at most 100,000 cc (1,000 credits). The receipt keeps `uncappedCredits`.
+
+Grace rule, after the debits of a run:
+- The settled balance of the payer is above 0: the task clears `projects.hosting_unpaid_since`.
+- The balance is 0 or less: the first run sets `hosting_unpaid_since`. After 7 days the task
+  suspends the app with reason `billing`. It suspends at once when the newest billed day cost
+  1 credit (100 cc) or more.
+- A suspended app answers 410 at the edge, so its Worker costs nothing. A publish answers 403
+  `PROJECT_SUSPENDED` with the text "This app is offline because the credit balance is 0 or less".
+
+Lift rule: each run lifts a `billing` suspension that the task made when the payer balance is
+above 0 again. The app then comes back in one hour or less. A staff suspension stays.
+
+### Hosting of V2 backends (Supabase)
+
+A running V2 backend pays one `backend_hosting` debit per UTC day. The daily `backend-pause-sweep`
+(03:00 UTC) bills it. The full rules are in `docs/v2/backend-lifecycle.md`.
+
+- Rates: compute 500 USD micros per minute (Nano, 0.030 USD per hour), storage 21,000 USD micros
+  per GB-month, 2 USD micros per Edge Function call, and 3,250 USD micros per new auth user of the
+  month.
+- Formula: `vendorCostToCentiCredits(cost)`. Compute only: 36 cc per hour, 864 cc per day, and
+  26,280 cc for 730 hours (262.8 credits).
+- Only the time in `active` on the row clock is billed. The cursor is
+  `app_backends.compute_billed_through`. The event key is `backend-hosting:<ref>:<window start ISO>`.
+- Egress, logs, and the time outside `active` are a platform cost.
+- A payer with a settled balance of 0 or less loses each running backend at the next daily sweep.
+  There is no grace period. `POST cloud/backend` and `POST cloud/backend/restore` refuse that payer
+  with 402 (`CreditsService.assertPayerCanSpend`).
+- The Trigger.dev DEVELOPMENT environment never debits and never deletes.
+
+Both hosting operations are root operations with no parent. They do not count against the monthly
+limit of a team member: hosting is a cost of the pool. The difference between the two grace rules
+is on purpose: a running backend costs about 0.72 USD per day, an idle Worker about 0.0007 USD.
+
+### Deploy
+
+1. Before the migration, change each old Supabase backend to Nano. Before this release the default
+   size was Micro, and the meter bills every backend at the Nano rate. The steps (a size read and a
+   `PATCH /v1/projects/<ref>/billing/addons` per ref) are in `docs/v2/backend-lifecycle.md`, Billing.
+2. Run `pnpm db:migrate`. It applies `0106_billing-go-live`: the hosting columns and enum values,
+   `user_trophies.points`, `ai_usage_events.live_spend_credits`, and the other columns of this
+   release. The migration sets the hosting cursor of each `active` backend to the migration time,
+   so no debit covers the time before it.
+3. Delete `AI_USD_PER_CREDIT` from Railway and Trigger.dev. Add `CLOUDFLARE_ANALYTICS_TOKEN` to the
+   Trigger.dev PRODUCTION and STAGING environments.
+4. Set `SLICKPAY_ENVIRONMENT=production` and `SLICKPAY_ACCOUNT_TYPE=merchant` in Railway production and
+   in the Trigger.dev prod environment before the deploy (see `slickpay.md`).

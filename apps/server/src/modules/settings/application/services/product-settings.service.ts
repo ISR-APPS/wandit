@@ -6,6 +6,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
 	centiCreditsToCredits,
+	isUserReferralProgramOn,
 	type PatchProductSettingsBody,
 	type ProductSettings,
 	type ProductSettingsUpdateResponse,
@@ -14,6 +15,7 @@ import {
 import { env } from "@wandit/env/server";
 
 import { SettingsVersionConflictError } from "../../domain/errors/settings-version-conflict.error";
+import { StarterPassSignupGrantConflictError } from "../../domain/errors/starter-pass-signup-grant-conflict.error";
 import { PRODUCT_SETTINGS_CACHE_TTL_MS } from "../../domain/product-settings.constants";
 import { mapProductSettingsRow } from "../../infrastructure/mappers/product-settings.mapper";
 import { ProductSettingsRepository } from "../../infrastructure/persistence/product-settings.repository";
@@ -82,17 +84,44 @@ export class ProductSettingsService {
 			userReferralPaidCredits: centiCreditsToCredits(
 				settings.userReferralPaidCredits,
 			),
-			userReferralsEnabled: settings.userReferralsEnabled,
+			// The web hides each referral entry while the Starter pass gate is off.
+			userReferralsEnabled: isUserReferralProgramOn(settings),
 			// The web opens V2 only when this API serves it. On production, the env forces V2_BUILDER_ENABLED off.
 			v2BuilderEnabled: settings.v2BuilderEnabled && env.V2_BUILDER_ENABLED,
 		};
 	}
 
+	/**
+	 * Applies an admin PATCH when the row still has `input.version`, else throws SettingsVersionConflictError.
+	 * Throws StarterPassSignupGrantConflictError when the signup grant and the Starter pass gate are both on after the PATCH.
+	 */
 	async update(
 		input: PatchProductSettingsBody,
 		updatedByUserId: string,
 	): Promise<ProductSettingsUpdateResponse> {
 		const { version: expectedVersion, ...changes } = input;
+
+		// Product rule (founder, 2026-11-22): the Starter pass gives a new pool its full free AI budget (21 credits).
+		// A signup grant in addition costs more than the 1 USD payment earns. So the two switches are never on together.
+		// A PATCH of another field skips this check, also when an old row has both switches on.
+		if (
+			changes.starterPassRequired === true ||
+			changes.signupGrantEnabled === true
+		) {
+			// This reads a fresh row, not the 30 s cache. The version predicate of updateIfVersion makes this read exact.
+			// Another write changes the version, and the update then matches no row.
+			// A different version skips the check. Then updateIfVersion returns null, and the code throws the version conflict.
+			const current = await this.settingsRepository.getOrCreate();
+
+			if (
+				current.version === expectedVersion &&
+				(changes.starterPassRequired ?? current.starterPassRequired) &&
+				(changes.signupGrantEnabled ?? current.signupGrantEnabled)
+			) {
+				throw new StarterPassSignupGrantConflictError();
+			}
+		}
+
 		const update = await this.settingsRepository.updateIfVersion({
 			changes,
 			expectedVersion,

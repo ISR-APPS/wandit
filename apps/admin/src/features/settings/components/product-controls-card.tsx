@@ -8,6 +8,7 @@ import {
 	type PatchProductSettingsBody,
 	USER_REFERRAL_ACTIVATION_MIN_CREDITS,
 	USER_REFERRAL_ACTIVATION_WINDOW_DAYS,
+	USER_REFERRAL_PAID_CAP,
 	USER_REFERRAL_PAID_HOLD_DAYS,
 } from "@wandit/contracts";
 import {
@@ -102,7 +103,7 @@ const USER_REFERRAL_CREDIT_FIELDS = [
 	{
 		key: "userReferralPaidCredits",
 		title: "Referral paid reward",
-		description: `Promo credits the referrer gets ${USER_REFERRAL_PAID_HOLD_DAYS} days after the friend's first payment, if the payment is not refunded.`,
+		description: `Promo credits the referrer gets ${USER_REFERRAL_PAID_HOLD_DAYS} days after the friend's first payment, if the payment is not refunded. At most ${USER_REFERRAL_PAID_CAP} per referrer in ${USER_REFERRAL_ACTIVATION_WINDOW_DAYS} days. A later refund takes the reward back.`,
 	},
 ] as const;
 
@@ -123,7 +124,7 @@ const TOGGLE_DETAILS: Record<BooleanSettingKey, ToggleDetails> = {
 			"Control whether new accounts receive the configured promotional balance.",
 		consequence: (nextValue, signupGrantCredits) =>
 			nextValue
-				? `Every future signup will receive ${signupGrantCredits.toLocaleString()} promo credits. Existing accounts will not receive a retroactive grant unless you run the signup grant backfill.`
+				? `Every future signup will receive ${signupGrantCredits.toLocaleString()} promo credits. Existing accounts will not receive a retroactive grant unless you run the signup grant backfill. The Starter pass must be off.`
 				: "Future signups will stop receiving promo credits. Credits already granted to existing accounts will remain available.",
 	},
 	manualPaymentsEnabled: {
@@ -183,10 +184,10 @@ const TOGGLE_DETAILS: Record<BooleanSettingKey, ToggleDetails> = {
 	userReferralsEnabled: {
 		label: "User referrals",
 		description:
-			"Give each user an invite link. The invited friend and the referrer both get promo credits.",
+			"Give each user an invite link. The invited friend and the referrer both get promo credits. It runs only while the Starter pass is on.",
 		consequence: (nextValue) =>
 			nextValue
-				? "Each user will get an invite link in the app. The invited friend and the referrer will both receive promo credits at the referral amounts set below."
+				? "Each user will get an invite link in the app. The invited friend and the referrer will both receive promo credits at the referral amounts set below. It runs only while the Starter pass is on."
 				: "No invite link will show and no reward will be paid while this is off. Credits already paid remain available.",
 	},
 	starterPassRequired: {
@@ -195,8 +196,8 @@ const TOGGLE_DETAILS: Record<BooleanSettingKey, ToggleDetails> = {
 			"Fraud gate. An account that never paid must pay $1 by card or 250 DA by CIB/Edahabia before it can spend credits.",
 		consequence: (nextValue) =>
 			nextValue
-				? "Accounts that never paid cannot spend credits until they pay $1 by card or 250 DA by CIB/Edahabia. Turning it on grants a pass to every account that already paid. Card top-ups must be on for non-Algerian users."
-				: "Every account can spend its credits again without a Starter pass. Passes already granted stay on their accounts.",
+				? "Accounts that never paid cannot spend credits until they pay $1 by card or 250 DA by CIB/Edahabia. Turning it on grants a pass to every account that already paid. Card top-ups must be on for non-Algerian users. The signup credit grant must be off."
+				: "Every account can spend its credits again without a Starter pass. Passes already granted stay on their accounts. The user referral program stops while this is off.",
 	},
 };
 

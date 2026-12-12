@@ -29,6 +29,12 @@ export const USER_REFERRAL_ACTIVATION_WINDOW_MS =
 export const USER_REFERRAL_PAID_HOLD_MS =
 	USER_REFERRAL_PAID_HOLD_DAYS * MS_PER_DAY;
 
+/**
+ * 180 days after the grant. The sweep takes a paid reward back when the payment is refunded in this window.
+ * A card dispute comes at most about 120 days after the payment, and the grant comes 7 days after it.
+ */
+export const USER_REFERRAL_PAID_REVOKE_WINDOW_MS = 180 * MS_PER_DAY;
+
 /** 800 centi-credits. Settled net consumption of the friend that activates the referral. */
 export const USER_REFERRAL_ACTIVATION_MIN_CENTI_CREDITS = creditsToCentiCredits(
 	USER_REFERRAL_ACTIVATION_MIN_CREDITS,

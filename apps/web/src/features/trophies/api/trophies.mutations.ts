@@ -18,7 +18,8 @@ export function useMarkTrophiesSeen() {
 		mutationKey: [...trophiesKeys.all, "seen"],
 		mutationFn: markTrophiesSeen,
 		onSuccess: (_data, body) => {
-			const seenIds = new Set(body.trophyIds);
+			// A string set: the answer ids are strings, because a newer API can send an id outside this catalog.
+			const seenIds = new Set<string>(body.trophyIds);
 			queryClient.setQueryData<TrophiesResponse>(
 				trophiesKeys.list(),
 				(current) =>

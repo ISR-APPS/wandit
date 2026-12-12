@@ -72,12 +72,23 @@ class InMemoryMeteringRepository {
 	readonly evidence = new Map<string, AiProviderCallEvidence>();
 	readonly operationLocks: string[] = [];
 	failUpdateEventId: string | null = null;
+	/** Count of transaction() calls; a spec resets it before the call it counts. */
+	transactionCalls = 0;
+	/** The next N transaction() calls throw before they run, like a lost connection. */
+	failNextTransactions = 0;
 	private transactionQueue: Promise<void> = Promise.resolve();
 	private readonly transactionClient = {} as MeteringTransaction;
 
 	async transaction<T>(
 		fn: (transaction: MeteringTransaction) => Promise<T>,
 	): Promise<T> {
+		this.transactionCalls += 1;
+
+		if (this.failNextTransactions > 0) {
+			this.failNextTransactions -= 1;
+			throw new Error("connection reset");
+		}
+
 		const previous = this.transactionQueue;
 		let release!: () => void;
 		this.transactionQueue = new Promise((resolve) => {
@@ -371,6 +382,7 @@ class InMemoryMeteringRepository {
 			.filter(
 				(event) =>
 					event.status === "settled" &&
+					event.operation !== "agent_session" &&
 					event.createdAt < createdBefore &&
 					![...this.refs.values()].some((ref) => ref.usageEventId === event.id),
 			)
@@ -1996,6 +2008,41 @@ describe("MeteringService", () => {
 		expect(gateway.calls).toEqual([{ id: "gen-or-1", source: "openrouter" }]);
 	});
 
+	it("bills the upstream provider charge of a BYOK generation, not only the gateway fee", async () => {
+		const { gateway, service } = setup();
+		await service.reserve("chat", USER_SUBJECT, {
+			credits: 100,
+			eventId: CHAT_EVENT_ID,
+			idempotencyKey: "chat:byok",
+		});
+		await service.captureGeneration(CHAT_EVENT_ID, {
+			providerMetadata: { gateway: { generationId: "gen_byok" } },
+		});
+		await service.settle(CHAT_EVENT_ID, {
+			finalCredits: 100,
+			pricing: "direct",
+			pricingSnapshot: { source: "test" },
+		});
+		gateway.results.set(
+			"gen_byok",
+			generationInfo("gen_byok", 0, {
+				isByok: true,
+				upstreamInferenceCost: 0.0032,
+			}),
+		);
+
+		const outcome = await service.reconcile(CHAT_EVENT_ID);
+
+		// 3,200 USD micros at the fake 50,000 per credit = 6.4, rounded up to 7 cc.
+		// The gateway fee alone (0) gives the 1 cc floor.
+		expect(outcome.reconciledCostUsdMicros).toBe(3_200);
+		expect(outcome.event).toMatchObject({
+			finalCredits: 7,
+			reconciledCostUsdMicros: 3_200,
+			status: "reconciled",
+		});
+	});
+
 	it("keeps a late capture batch-selectable without any per-event handoff", async () => {
 		const { gateway, repository, service } = setup();
 		await service.reserve("chat", USER_SUBJECT, {
@@ -2627,6 +2674,71 @@ describe("MeteringService", () => {
 					projectId: null,
 				}),
 			).rejects.toThrow("known provider cost");
+		});
+
+		// 864 cc is one day of Supabase Nano compute (720_000 USD micros + 20 percent).
+		// 150_000 cc is above the 100_000 cc event ceiling of backend_hosting.
+		it.each([
+			{ debited: 864, requested: 864 },
+			{ debited: 100_000, requested: 150_000 },
+		])("debits post-paid usage of $requested cc once per key into overdraft, as $debited cc", async ({
+			debited,
+			requested,
+		}) => {
+			const { credits, repository, service } = setup(10);
+			const usage = {
+				attemptRef: "sb_ref_1",
+				credits: requested,
+				evidence: {
+					chargedUsdMicros: 720_000,
+					costSource: "supabase_nano_rate",
+					costStatus: "contract_rate" as const,
+					customerBillable: true,
+					idempotencyKey: "supabase:backend-hosting:sb_ref_1:2026-11-21",
+					providerRequestId: "sb_ref_1",
+					rateUsdMicrosPerUnit: 500,
+					transport: "supabase" as const,
+					unitKind: "minute",
+					units: 1_440,
+				},
+				idempotencyKey: "backend-hosting:sb_ref_1:2026-11-21T00:00:00.000Z",
+				model: "nano",
+				projectId: "11111111-1111-4111-8111-111111111111",
+				snapshot: { computeMinutes: 1_440 },
+				vendorRefs: { supabaseProjectRef: "sb_ref_1" },
+			};
+
+			const first = await service.recordPostpaidUsage(
+				"backend_hosting",
+				USER_SUBJECT,
+				usage,
+			);
+			const repeat = await service.recordPostpaidUsage(
+				"backend_hosting",
+				USER_SUBJECT,
+				usage,
+			);
+
+			expect(first.replayed).toBe(false);
+			expect(repeat).toEqual({ event: first.event, replayed: true });
+			expect(first.event).toMatchObject({
+				finalCredits: debited,
+				rawUsage: { supabaseProjectRef: "sb_ref_1" },
+				reconciledCostUsdMicros: 720_000,
+				reservedCredits: 0,
+				status: "reconciled",
+			});
+			expect(credits.consumeCalls).toEqual([
+				expect.objectContaining({
+					allowOverdraft: true,
+					amount: debited,
+					idempotencyKey: `settle:${first.event.id}`,
+				}),
+			]);
+			expect(credits.balances.get(USER_ID)).toBe(10 - debited);
+			expect([...repository.evidence.values()]).toEqual([
+				expect.objectContaining({ usageEventId: first.event.id }),
+			]);
 		});
 
 		it("captures evidence on a refunded event and refuses a reconciled one", async () => {
@@ -4572,6 +4684,64 @@ describe("MeteringService guards and reconciliation durability", () => {
 		expect(credits.balances.get(USER_ID)).toBe(9_900);
 	});
 
+	it.each([
+		{
+			finalCredits: 100,
+			name: "keeps the reserve of a dead-lettered token hold whose billable ref has token counts",
+			stepUsage: { inputTokens: 3, outputTokens: 5 },
+		},
+		{
+			// A V2 title hold has only the helper ref, with the counts under `providerUsage`.
+			finalCredits: 100,
+			name: "keeps the reserve of a dead-lettered token hold whose helper ref has token counts",
+			stepUsage: helperStepUsage("project_title", {
+				inputTokens: 3,
+				outputTokens: 5,
+			}),
+		},
+		{
+			finalCredits: 0,
+			name: "refunds a dead-lettered token hold whose ref is a refunded failure",
+			stepUsage: { metering: { customerBilling: "refunded_failure" } },
+		},
+		{
+			// A gateway-error capture stores the ref with no step usage.
+			finalCredits: 0,
+			name: "refunds a dead-lettered token hold whose ref has no token counts",
+			stepUsage: null,
+		},
+	])("$name", async ({ finalCredits, stepUsage }) => {
+		const { repository, service } = setup();
+		await service.reserve("chat", USER_SUBJECT, {
+			credits: 100,
+			eventId: CHAT_EVENT_ID,
+			idempotencyKey: "chat:dead-letter-token",
+		});
+		await service.captureGeneration(CHAT_EVENT_ID, {
+			providerMetadata: { gateway: { generationId: "gen_dead_token" } },
+			stepUsage,
+		});
+		const reserved = repository.events.get(CHAT_EVENT_ID);
+
+		if (!reserved) {
+			throw new Error("missing dead-letter token event");
+		}
+
+		repository.events.set(CHAT_EVENT_ID, {
+			...reserved,
+			reconcileAttempts: RECONCILE_DEAD_LETTER_CAP - 1,
+		});
+
+		const deadLettered =
+			await service.terminalizeReconciliationFailure(CHAT_EVENT_ID);
+
+		expect(deadLettered).toMatchObject({
+			finalCredits,
+			nextReconcileAttemptAt: null,
+			status: "reconcile_failed",
+		});
+	});
+
 	it("prices a dead-lettered never-settled hold from settled provider receipts", async () => {
 		const { credits, repository, service } = setup();
 		await service.reserve("chat", USER_SUBJECT, {
@@ -4710,6 +4880,68 @@ describe("MeteringService guards and reconciliation durability", () => {
 		expect(
 			repository.events.get(CHAT_EVENT_ID)?.nextReconcileAttemptAt,
 		).not.toBeNull();
+	});
+
+	it.each([
+		{
+			failedTransactions: 1,
+			name: "retries a lost transaction and debits the settle once",
+			outcome: "settled",
+			refundFirst: false,
+			settleDebits: 1,
+			transactionCalls: 2,
+		},
+		{
+			failedTransactions: 0,
+			name: "never retries a state conflict on a refunded hold",
+			outcome: "conflict",
+			refundFirst: true,
+			settleDebits: 0,
+			transactionCalls: 1,
+		},
+	])("settle $name", async ({
+		failedTransactions,
+		outcome,
+		refundFirst,
+		settleDebits,
+		transactionCalls,
+	}) => {
+		const { credits, repository, service } = setup();
+		await service.reserve("chat", USER_SUBJECT, {
+			credits: 100,
+			eventId: CHAT_EVENT_ID,
+			idempotencyKey: "chat:settle-retry",
+		});
+
+		if (refundFirst) {
+			await service.refund(CHAT_EVENT_ID);
+		}
+
+		repository.failNextTransactions = failedTransactions;
+		repository.transactionCalls = 0;
+
+		const result = await service
+			.settle(CHAT_EVENT_ID, {
+				finalCredits: 150,
+				pricing: "direct",
+				pricingSnapshot: { source: "test" },
+			})
+			.then((event) => event.status)
+			.catch((error: unknown) => {
+				if (error instanceof MeteringStateConflictError) {
+					return "conflict";
+				}
+
+				throw error;
+			});
+
+		expect(result).toBe(outcome);
+		expect(repository.transactionCalls).toBe(transactionCalls);
+		expect(
+			credits.consumeCalls.filter(
+				(call) => call.idempotencyKey === `settle:${CHAT_EVENT_ID}`,
+			),
+		).toHaveLength(settleDebits);
 	});
 
 	it("clears the execution lease when an event settles or refunds", async () => {
@@ -5039,6 +5271,31 @@ describe("MeteringService guards and reconciliation durability", () => {
 			expect(credits.refundCalls).toHaveLength(refundsBefore + 2);
 		});
 
+		it("reconciles a turn with no provider cost at 0 cc, not at the 1 cc floor", async () => {
+			const { service } = setup();
+			await reserveAgentSession(service);
+			await service.settle(AGENT_EVENT_ID, {
+				costUsdMicros: 0,
+				finalCredits: 0,
+				pricing: "direct",
+				pricingSnapshot: {
+					source: "llm_proxy_rows",
+					usdMicrosPerCredit: 50_000,
+				},
+			});
+
+			const result = await service.reconcileAgentSession(AGENT_EVENT_ID, {
+				costUsdMicros: 0,
+				rawUsage: [],
+			});
+
+			expect(result.deltaCredits).toBe(0);
+			expect(result.event).toMatchObject({
+				finalCredits: 0,
+				status: "reconciled",
+			});
+		});
+
 		it("rejects checkpoints on a chat event and on a settled event", async () => {
 			const { repository, service } = setup();
 			await service.reserve("chat", USER_SUBJECT, {
@@ -5210,6 +5467,7 @@ function makeEvent(input: InsertAiUsageEvent): AiUsageEvent {
 		id: String(input.id ?? randomUUID()),
 		idempotencyKey: input.idempotencyKey,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: input.messageId ?? null,
 		model: input.model ?? null,
 		operation: input.operation,
@@ -5220,7 +5478,7 @@ function makeEvent(input: InsertAiUsageEvent): AiUsageEvent {
 		pricingSnapshot: input.pricingSnapshot ?? null,
 		projectId: input.projectId ?? null,
 		provider: input.provider ?? null,
-		rawUsage: null,
+		rawUsage: input.rawUsage ?? null,
 		reconciledAt: input.reconciledAt ?? null,
 		reconciledCostUsdMicros: input.reconciledCostUsdMicros ?? null,
 		reservedCredits: input.reservedCredits,
@@ -5234,7 +5492,11 @@ function makeEvent(input: InsertAiUsageEvent): AiUsageEvent {
 	};
 }
 
-function generationInfo(id: string, totalCost: number) {
+function generationInfo(
+	id: string,
+	totalCost: number,
+	over?: { isByok: boolean; upstreamInferenceCost: number },
+) {
 	return {
 		billableWebSearchCalls: 0,
 		cacheCreationTokens: 3,
@@ -5254,5 +5516,6 @@ function generationInfo(id: string, totalCost: number) {
 		totalCost,
 		upstreamInferenceCost: totalCost,
 		usage: totalCost,
+		...over,
 	};
 }

@@ -451,6 +451,13 @@ export type TurnErrorData = z.infer<typeof turnErrorDataSchema>;
 export const DAILY_CAP_TURN_ERROR_CODE = "daily_cap";
 
 /**
+ * The `code` of a turn error when the monthly member credit limit of the
+ * workspace stops the turn. The builder-turn runtime writes it; the web
+ * shows its own sentence and no Retry, because only an admin can raise the limit.
+ */
+export const MEMBER_LIMIT_TURN_ERROR_CODE = "member_limit";
+
+/**
  * Payload of a `done` envelope event and of the `data-turn-done` browser
  * part. When the turn row — not the stream — reports the end, the relay
  * fills only `status` and `outputCommitSha`; `receipt` is task-written.

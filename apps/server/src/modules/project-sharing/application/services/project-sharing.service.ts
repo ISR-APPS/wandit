@@ -340,7 +340,7 @@ export class ProjectSharingService {
 			);
 		}
 
-		// The read before the move lock is safe: a paid owner never becomes free again.
+		// LIMIT: a refund between the read and the move lock can pass one move. Upgrade: read isPaidOwner inside moveProject under the lock.
 		const destinationPayer = ownerFromIds(
 			destination.ownerColumns.userId,
 			destination.ownerColumns.organizationId,

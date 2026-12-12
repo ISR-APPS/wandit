@@ -19,6 +19,7 @@ import {
 	inArray,
 	isNull,
 	lt,
+	type SQL,
 	sql,
 } from "@wandit/db";
 import { slickpayPayments } from "@wandit/db/schema/billing";
@@ -59,14 +60,39 @@ export type SlickpayPaymentChanges = Partial<
 
 type SlickpayPaymentsClient = Pick<Database, "insert" | "select" | "update">;
 
-// The statuses that the sweep still refreshes. fulfilled and failed are final. Only confirm checks an expired row again.
+// The statuses that the sweep refreshes on each run. fulfilled and failed are final.
+// The sweep re-checks young expired rows through listExpiredForRecheck.
 const OPEN_STATUSES: SlickpayPaymentStatus[] = ["created", "pending", "paid"];
+
+// 7 days from the checkout. A buyer can pay after the 24 h expiry and never open the return page.
+const EXPIRED_RECHECK_WINDOW_MS = 7 * 24 * 60 * 60_000;
+// 1 h between two SlickPay calls for one expired row. It keeps the call rate low.
+const EXPIRED_RECHECK_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Where-clause of the expired rows that the sweep asks SlickPay about again.
+ * Such a row is younger than 7 days, and its last write is older than 1 h.
+ * Exported so the spec can read the rendered SQL, because no test database exists.
+ */
+export function expiredRecheckCondition(now: Date): SQL | undefined {
+	return and(
+		eq(slickpayPayments.status, "expired"),
+		gt(
+			slickpayPayments.createdAt,
+			new Date(now.getTime() - EXPIRED_RECHECK_WINDOW_MS),
+		),
+		lt(
+			slickpayPayments.updatedAt,
+			new Date(now.getTime() - EXPIRED_RECHECK_INTERVAL_MS),
+		),
+	);
+}
 
 /**
  * 30 min. SlickPay cannot cancel an invoice, so a younger open Starter pass invoice blocks a second Starter pass page.
  * After this window, the API accepts a new one. BillingService and SlickpayPaymentsService read it.
  */
-// LIMIT: the buyer can still pay the old page after the window. That payment grants its 10 credits normally, so no money is lost. Upgrade: cancel the old invoice when SlickPay has a cancel call.
+// LIMIT: the buyer can still pay the old page after the window. That payment grants the credits stored on its row, so no money is lost. Upgrade: cancel the old invoice when SlickPay has a cancel call.
 export const STARTER_PASS_HOLD_MS = 30 * 60_000;
 
 /** Drizzle access to `slickpay_payments`. Every method takes an optional transaction client. */
@@ -168,6 +194,24 @@ export class SlickpayPaymentsRepository {
 			.select()
 			.from(slickpayPayments)
 			.where(inArray(slickpayPayments.status, OPEN_STATUSES))
+			.orderBy(asc(slickpayPayments.updatedAt))
+			.limit(limit);
+	}
+
+	/**
+	 * Expired rows that are due for a SlickPay re-check, least recently written first.
+	 * A re-check that answers "not paid" writes updated_at through updateIfStatus, so the row waits 1 h again.
+	 */
+	async listExpiredForRecheck(
+		limit: number,
+		now: Date,
+		client: SlickpayPaymentsClient = this.db,
+	): Promise<SlickpayPaymentRow[]> {
+		// LIMIT: expired rows are re-checked for 7 days from the checkout. Upgrade: a SlickPay webhook.
+		return client
+			.select()
+			.from(slickpayPayments)
+			.where(expiredRecheckCondition(now))
 			.orderBy(asc(slickpayPayments.updatedAt))
 			.limit(limit);
 	}

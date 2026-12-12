@@ -2,6 +2,7 @@
  * Refunds the last paid Stripe plan payment of a user and ends that Stripe subscription now.
  * AdminUserRefundsController calls it for the admin "Refund last plan payment" action.
  * Reads invoice and receipt rows through Drizzle repositories. Calls Stripe through StripeProvider.
+ * The preview reads the credits spent since the payment through CreditsService.
  * It never writes credits: the charge.refunded webhook revokes the credits of the refunded charge.
  */
 import {
@@ -12,14 +13,17 @@ import {
 	Logger,
 	NotFoundException,
 } from "@nestjs/common";
-import type {
-	AdminUserRefundInput,
-	AdminUserRefundPayment,
-	AdminUserRefundPreview,
-	AdminUserRefundResult,
+import {
+	type AdminUserRefundInput,
+	type AdminUserRefundPayment,
+	type AdminUserRefundPreview,
+	type AdminUserRefundResult,
+	centiCreditsToCredits,
 } from "@wandit/contracts";
 import Stripe from "stripe";
 
+import { CreditsService } from "../../../credits/application/services/credits.service";
+import { userOwner } from "../../../credits/domain/credit-owner";
 import type { CreateRefundParams } from "../../domain/ports/payment-provider.port";
 import { BillingTopupReceiptsRepository } from "../../infrastructure/persistence/billing-topup-receipts.repository";
 import {
@@ -101,6 +105,11 @@ export class AdminUserRefundsService {
 		>,
 		@Inject(StripeProvider)
 		private readonly stripe: AdminRefundStripeClient,
+		@Inject(CreditsService)
+		private readonly credits: Pick<
+			CreditsService,
+			"netConsumedCentiCreditsSince"
+		>,
 	) {}
 
 	/** Reads what a refund would do. It writes nothing. */
@@ -120,12 +129,23 @@ export class AdminUserRefundsService {
 		// Product rule: when the newest payment is a SlickPay or offline top-up, the admin
 		// gets only the refund instruction. The Stripe plan payment is an older payment.
 		if (!latest || paidOffline) {
-			return { paidOffline, payment: null };
+			return { creditsSpentSincePayment: null, paidOffline, payment: null };
 		}
 
+		const [payment, spentCentiCredits] = await Promise.all([
+			this.livePayment(latest.invoice, latest.subscription),
+			// The refund revokes the credits of this payment. Credits spent since then can make the wallet negative.
+			this.credits.netConsumedCentiCreditsSince(
+				userOwner(userId),
+				latest.invoice.paidAt ?? latest.invoice.appliedAt,
+			),
+		]);
+
 		return {
+			// The ledger counts centi-credits. The API carries decimal credits.
+			creditsSpentSincePayment: centiCreditsToCredits(spentCentiCredits),
 			paidOffline,
-			payment: await this.livePayment(latest.invoice, latest.subscription),
+			payment,
 		};
 	}
 

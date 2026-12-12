@@ -66,7 +66,7 @@ function netRevokedCentiCredits(chargeId: SQL, paymentIntentId: SQL): SQL {
 }
 
 /**
- * True when a top-up receipt is worth TOPUP_MIN_AMOUNT_USD (10 USD) or more. markFirstPayments and hasLivePersonalPayment use it.
+ * True when a top-up receipt is worth TOPUP_MIN_AMOUNT_USD (10 USD) or more. livePersonalPaymentExists uses it.
  * Fraud rule: a 1 USD Starter pass must not earn the referrer the 100-credit paid reward.
  * A receipt from before v8 has no `amount_usd_cents`; a USD one then uses `amount_cents`. Other NULL rows do not count.
  */
@@ -74,6 +74,52 @@ export const receiptReachesTopupMinimum = sql`coalesce(
 	${billingTopupReceipts.amountUsdCents},
 	case when ${billingTopupReceipts.currency} = 'usd' then ${billingTopupReceipts.amountCents} end
 ) >= ${TOPUP_MIN_AMOUNT_USD * 100}`;
+
+/**
+ * True when the user `userId` has one personal payment with a net revoke of 0.
+ * The payment is a top-up receipt of 10 USD or more, or a paid invoice or manual payment of a personal plan.
+ * Strict money rule: a refund of any size makes that payment not paid. A full dispute restore makes it paid again.
+ * The first payment mark, the paid delivery, and the paid revoke use this one rule.
+ * @param userId SQL of the user id: a bound value, or a column of the outer query.
+ */
+function livePersonalPaymentExists(userId: SQL): SQL {
+	return sql`(
+		exists (
+			select 1 from ${billingTopupReceipts}
+			where ${billingTopupReceipts.userId} = ${userId}
+				and ${billingTopupReceipts.organizationId} is null
+				and ${receiptReachesTopupMinimum}
+				and ${billingTopupReceipts.reversedAt} is null
+				and ${netRevokedCentiCredits(
+					sql`${billingTopupReceipts.chargeId}`,
+					sql`${billingTopupReceipts.paymentIntentId}`,
+				)} = 0
+		)
+		or exists (
+			select 1 from ${subscriptions}
+			where ${subscriptions.userId} = ${userId}
+				and ${subscriptions.organizationId} is null
+				and (
+					exists (
+						select 1 from ${billingInvoiceApplications}
+						inner join ${creditLedger} as ${invoiceGrant}
+							on ${invoiceGrant.idempotencyKey} = 'inv:' || ${billingInvoiceApplications.stripeInvoiceId} || ':grant'
+						where ${billingInvoiceApplications.subscriptionId} = ${subscriptions.id}
+							and ${billingInvoiceApplications.amountPaidMinor} > 0
+							and ${netRevokedCentiCredits(
+								sql`${invoiceGrant.meta}->>'chargeId'`,
+								sql`${invoiceGrant.meta}->>'paymentIntentId'`,
+							)} = 0
+					)
+					or exists (
+						select 1 from ${manualSubscriptionPayments}
+						where ${manualSubscriptionPayments.subscriptionId} = ${subscriptions.id}
+							and ${manualSubscriptionPayments.amountMinor} > 0
+					)
+				)
+		)
+	)`;
+}
 
 /** One row of `user_referrals`. The three credit columns are centi-credits. */
 export type UserReferralRow = typeof userReferrals.$inferSelect;
@@ -217,62 +263,86 @@ export class UserReferralsRepository {
 	}
 
 	/**
-	 * True when the user has one personal payment with a net revoke of 0.
-	 * The payment is a top-up receipt of 10 USD or more, or a paid invoice or manual payment of a personal plan.
-	 * The sweep calls it after the 7-day hold. It is a cross-module read: the billing module stays unchanged.
+	 * True when the user has one personal payment with a net revoke of 0 (see livePersonalPaymentExists).
+	 * The sweep calls it at the end of the 7-day hold and before a paid revoke.
+	 * It is a cross-module read: the billing module stays unchanged.
 	 */
 	async hasLivePersonalPayment(
 		userId: string,
 		tx: UserReferralsTransaction,
 	): Promise<boolean> {
-		// Strict money rule: a refund of any size makes that payment "not paid". A full dispute restore makes it paid again.
 		const [row] = await tx
 			.select({ id: user.id })
 			.from(user)
 			.where(
-				and(
-					eq(user.id, userId),
-					sql`(
-						exists (
-							select 1 from ${billingTopupReceipts}
-							where ${billingTopupReceipts.userId} = ${userId}
-								and ${billingTopupReceipts.organizationId} is null
-								and ${receiptReachesTopupMinimum}
-								and ${billingTopupReceipts.reversedAt} is null
-								and ${netRevokedCentiCredits(
-									sql`${billingTopupReceipts.chargeId}`,
-									sql`${billingTopupReceipts.paymentIntentId}`,
-								)} = 0
-						)
-						or exists (
-							select 1 from ${subscriptions}
-							where ${subscriptions.userId} = ${userId}
-								and ${subscriptions.organizationId} is null
-								and (
-									exists (
-										select 1 from ${billingInvoiceApplications}
-										inner join ${creditLedger} as ${invoiceGrant}
-											on ${invoiceGrant.idempotencyKey} = 'inv:' || ${billingInvoiceApplications.stripeInvoiceId} || ':grant'
-										where ${billingInvoiceApplications.subscriptionId} = ${subscriptions.id}
-											and ${billingInvoiceApplications.amountPaidMinor} > 0
-											and ${netRevokedCentiCredits(
-												sql`${invoiceGrant.meta}->>'chargeId'`,
-												sql`${invoiceGrant.meta}->>'paymentIntentId'`,
-											)} = 0
-									)
-									or exists (
-										select 1 from ${manualSubscriptionPayments}
-										where ${manualSubscriptionPayments.subscriptionId} = ${subscriptions.id}
-											and ${manualSubscriptionPayments.amountMinor} > 0
-									)
-								)
-						)
-					)`,
-				),
+				and(eq(user.id, userId), livePersonalPaymentExists(sql`${userId}`)),
 			)
 			.limit(1);
 
 		return row !== undefined;
+	}
+
+	/**
+	 * Removes the first payment mark of a referral whose payment is refunded in the hold.
+	 * A no-op when the paid reward is closed. A later live payment marks the row again.
+	 */
+	async clearFirstPayment(
+		referralId: string,
+		tx: UserReferralsTransaction,
+	): Promise<void> {
+		await tx
+			.update(userReferrals)
+			.set({ firstPaidAt: null })
+			.where(
+				and(
+					eq(userReferrals.id, referralId),
+					isNull(userReferrals.paidGrantedAt),
+				),
+			);
+	}
+
+	/**
+	 * One page of the paid rewards granted after `grantedAfter`, above 0, whose friend has no live payment.
+	 * Ordered and keyset paged by (created_at, id). The sweep revokes each row of the page.
+	 */
+	listPaidRewardRevokeCandidates(input: {
+		/** Start of the revoke window: `now` minus 180 days. */
+		grantedAfter: Date;
+		/** Null on the first page. */
+		after: UserReferralCursor | null;
+		limit: number;
+	}): Promise<UserReferralPageRow[]> {
+		// LIMIT: no index serves this filter, so each run reads the whole table. Upgrade: a partial index on paid_granted_at where paid_credits > 0.
+		return this.listPage(
+			and(
+				gt(userReferrals.paidGrantedAt, input.grantedAfter),
+				gt(userReferrals.paidCredits, 0),
+				sql`not ${livePersonalPaymentExists(sql`${userReferrals.referredUserId}`)}`,
+			),
+			input.after,
+			input.limit,
+		);
+	}
+
+	/**
+	 * Sets the paid reward of a granted referral to 0 after its revoke.
+	 * The row then reads as a closed reward of 0, the same state as a reward that a product rule removed.
+	 * The ledger keeps the grant row and the revoke row.
+	 */
+	async closePaidRewardAtZero(
+		referralId: string,
+		tx: UserReferralsTransaction,
+	): Promise<void> {
+		await tx
+			.update(userReferrals)
+			.set({ paidCredits: 0 })
+			.where(
+				and(
+					eq(userReferrals.id, referralId),
+					sql`${userReferrals.paidGrantedAt} is not null`,
+					gt(userReferrals.paidCredits, 0),
+				),
+			);
 	}
 
 	/**
@@ -337,10 +407,10 @@ export class UserReferralsRepository {
 	}
 
 	/**
-	 * Sets `first_paid_at` on each referral whose friend has a real personal payment and no mark.
-	 * A real payment is a top-up receipt of 10 USD or more, or a plan payment above 0. Team payments do not count.
+	 * Sets `first_paid_at` on each referral whose friend has a live personal payment and no mark.
+	 * The mark needs a payment with no refund (livePersonalPaymentExists). Team payments do not count.
 	 * A cross-module read of the billing tables: it covers Stripe, manual, SlickPay, and offline with no billing hook.
-	 * The refund check comes later, in `hasLivePersonalPayment`, after the hold.
+	 * The delivery checks the payment again at the end of the hold.
 	 */
 	async markFirstPayments(now: Date): Promise<void> {
 		// LIMIT: each run reads all rows with no payment mark. Upgrade: a partial index on first_paid_at IS NULL, or a mark from the billing hook.
@@ -352,30 +422,7 @@ export class UserReferralsRepository {
 					isNull(userReferrals.firstPaidAt),
 					// Product rule: only real money counts, a top-up or a paid personal plan.
 					// A free admin grant and the dev seed plan have no row with an amount above 0.
-					sql`(exists (
-						select 1 from ${billingTopupReceipts}
-						where ${billingTopupReceipts.userId} = ${userReferrals.referredUserId}
-							and ${billingTopupReceipts.organizationId} is null
-							and ${receiptReachesTopupMinimum}
-							and ${billingTopupReceipts.reversedAt} is null
-					)
-					or exists (
-						select 1 from ${subscriptions}
-						where ${subscriptions.userId} = ${userReferrals.referredUserId}
-							and ${subscriptions.organizationId} is null
-							and (
-								exists (
-									select 1 from ${billingInvoiceApplications}
-									where ${billingInvoiceApplications.subscriptionId} = ${subscriptions.id}
-										and ${billingInvoiceApplications.amountPaidMinor} > 0
-								)
-								or exists (
-									select 1 from ${manualSubscriptionPayments}
-									where ${manualSubscriptionPayments.subscriptionId} = ${subscriptions.id}
-										and ${manualSubscriptionPayments.amountMinor} > 0
-								)
-							)
-					))`,
+					livePersonalPaymentExists(sql`${userReferrals.referredUserId}`),
 				),
 			);
 	}
@@ -429,8 +476,8 @@ export class UserReferralsRepository {
 	}
 
 	/**
-	 * Takes the activation lock of one referrer until the transaction ends.
-	 * Two sweeps then count the cap of this referrer one after the other.
+	 * Takes the cap lock of one referrer until the transaction ends.
+	 * Two sweeps then count the activation cap or the paid cap of this referrer one after the other.
 	 */
 	async lockReferrer(
 		referrerUserId: string,
@@ -455,6 +502,29 @@ export class UserReferralsRepository {
 					eq(userReferrals.referrerUserId, referrerUserId),
 					gt(userReferrals.activatedAt, since),
 					gt(userReferrals.activationCredits, 0),
+				),
+			);
+
+		return row?.total ?? 0;
+	}
+
+	/**
+	 * Counts the referrals of the referrer with a paid reward granted after `since` and above 0.
+	 * A revoked reward or a zero reward uses no cap slot, because its `paid_credits` is 0.
+	 */
+	async countPayingPaidRewards(
+		referrerUserId: string,
+		since: Date,
+		tx: UserReferralsTransaction,
+	): Promise<number> {
+		const [row] = await tx
+			.select({ total: sql<number>`count(*)::int` })
+			.from(userReferrals)
+			.where(
+				and(
+					eq(userReferrals.referrerUserId, referrerUserId),
+					gt(userReferrals.paidGrantedAt, since),
+					gt(userReferrals.paidCredits, 0),
 				),
 			);
 

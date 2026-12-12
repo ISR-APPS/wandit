@@ -7,6 +7,7 @@
  * premium agency artifact, not model output. Deliberately never throws — the
  * runner turns {status:"failed"} into a settled, refunded attempt.
  */
+import { modelForPool } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { generateText } from "ai";
 import {
@@ -28,6 +29,7 @@ import {
 } from "../../../metering/domain/gateway-metering";
 import { MARKETING_ASSET_PROVIDER_TIMEOUT_MS } from "./marketing-generation-budget";
 
+/** One marketing document request. marketing-asset.runtime.ts builds it from the queued asset row. */
 export type MarketingHtmlInput = {
 	assetType:
 		| "ad-copy"
@@ -38,6 +40,8 @@ export type MarketingHtmlInput = {
 	brief: string;
 	// Pre-formatted date label shown in the document header (e.g. "25/07/2026").
 	dateLabel: string;
+	/** True when PaidOwnerRepository.isPaidOwner(payer) is true: a top-up of 10 USD or more, or a paid subscription. marketing-asset.runtime.ts sets it. */
+	isPaidOwner: boolean;
 	name: string;
 };
 
@@ -115,6 +119,10 @@ CUSTOM HTML ASSET ("html-asset")
 - The document must be complete and immediately usable: a media buyer can paste the ads, a videographer can shoot the script, a freelancer can execute the brief without asking a single question.
 - Before finishing, verify silently: exactly one accent color; header + numbered sections + colophon present; only brief facts used; language matches LANGUAGE; RTL correct when Arabic; copy buttons only on ad-copy; prints cleanly.`;
 
+/**
+ * A provider failure returns status "failed".
+ * A payer that is not a paid owner gets STANDARD_MODEL_IDS[0] in place of a premium model.
+ */
 export async function generateMarketingAssetHtml(
 	input: MarketingHtmlInput,
 	metering: GatewayMeteringContext<"marketing">,
@@ -123,21 +131,25 @@ export async function generateMarketingAssetHtml(
 		generation: GatewayGenerationMetadata,
 	) => Promise<void>,
 ): Promise<MarketingHtmlResult> {
-	const model =
+	const configuredModel =
 		env.AI_MARKETING_MODEL ??
 		env.AI_PAGE_BUILDER_MODEL ??
 		env.AI_PAGE_DESIGN_MODEL;
 
-	if (!hasLlmProviderKey("marketing") || !model) {
+	if (!hasLlmProviderKey("marketing") || !configuredModel) {
 		return {
 			message: "marketing generation not configured",
 			status: "unavailable",
 		};
 	}
 
+	// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+	const model = modelForPool(configuredModel, input.isPaidOwner);
+
 	let providerEvidence: GatewayGenerationMetadata | null = null;
 
 	try {
+		// LIMIT: the AI SDK retries a failed call 2 times and keeps only the last generation id. A billed failed attempt has no record. Upgrade: capture each attempt in a model middleware.
 		const result = await generateText({
 			...(abortSignal ? { abortSignal } : {}),
 			model: createLlmModel(model, {

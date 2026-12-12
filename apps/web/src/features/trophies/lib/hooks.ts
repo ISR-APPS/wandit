@@ -3,6 +3,7 @@
  * It reads the `trophies` dictionary, and the spend badge names of the `credits` dictionary for Fuel.
  */
 import type {
+	HiddenTrophyId,
 	SpendBadgeId,
 	TrophyDefinition,
 	TrophyId,
@@ -33,8 +34,10 @@ export type TrophyText = {
 export function useTrophyText() {
 	const { locale, t } = useTranslation();
 	const dictionary = useDictionary();
-	const riddles: Partial<Record<TrophyId, string>> =
+	// tsc fails here when a hidden trophy has no riddle in the en dictionary. The Dictionary type checks fr and ar.
+	const hiddenRiddles: Record<HiddenTrophyId, string> =
 		dictionary.trophies.riddles;
+	const riddles: Partial<Record<TrophyId, string>> = hiddenRiddles;
 
 	return (definition: TrophyDefinition): TrophyText => {
 		const target = formatNumber(definition.target, locale);

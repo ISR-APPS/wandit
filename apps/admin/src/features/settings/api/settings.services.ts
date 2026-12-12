@@ -1,4 +1,9 @@
+/**
+ * HTTP calls of the admin settings page: product settings, signup grant backfill, and Stripe webhook operations.
+ * The settings queries and mutations call it. It calls the API through the admin api-client.
+ */
 import type {
+	AdminUnsettledWebhookEventsResponse,
 	AdminWebhookReplayResponse,
 	BackfillSignupGrantsBody,
 	BackfillSignupGrantsResponse,
@@ -6,6 +11,7 @@ import type {
 } from "@wandit/contracts";
 import {
 	adminRoutes,
+	adminUnsettledWebhookEventsResponseSchema,
 	adminWebhookReplayResponseSchema,
 	backfillSignupGrantsBodySchema,
 	backfillSignupGrantsResponseSchema,
@@ -55,4 +61,11 @@ export async function replayBillingWebhook(
 	const payload = await apiPost<unknown>(adminRoutes.webhookReplay(eventId));
 
 	return adminWebhookReplayResponseSchema.parse(payload);
+}
+
+/** Reads the newest 50 Stripe webhook events that are not processed. Needs billing:manage. */
+export async function listUnsettledBillingWebhooks(): Promise<AdminUnsettledWebhookEventsResponse> {
+	const payload = await apiGet<unknown>(adminRoutes.unsettledWebhooks);
+
+	return adminUnsettledWebhookEventsResponseSchema.parse(payload);
 }

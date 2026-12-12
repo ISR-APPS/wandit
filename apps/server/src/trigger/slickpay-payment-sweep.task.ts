@@ -1,18 +1,21 @@
 /**
- * Trigger.dev cron that refreshes the open SlickPay payments every 5 minutes.
+ * Trigger.dev cron that refreshes the open SlickPay payments every 5 minutes, and re-checks young expired ones once an hour.
  * It fulfills the payments of buyers who closed the tab before the return page confirmed them.
  * It calls SlickpayPaymentsService.sweep through createSlickpayRuntime.
  */
 import { logger, schedules } from "@trigger.dev/sdk";
 import { createDb } from "@wandit/db";
-import { env } from "@wandit/env/server";
+import { env, slickpayProductionConfigIssue } from "@wandit/env/server";
 
 import type { SlickpayPaymentSweepResult } from "../modules/billing/application/services/slickpay-payments.service";
 import { assertBillingDatabaseConfiguration } from "./billing-maintenance.config";
 import { createSlickpayRuntime } from "./billing-maintenance.runtime";
 import { billingFinancialQueue } from "./billing-task-queues";
 
-/** Cron "slickpay-payment-sweep", every 5 min in UTC. Without SLICKPAY_PUBLIC_KEY it opens no database and returns zero counts. */
+/**
+ * Cron "slickpay-payment-sweep", every 5 min in UTC. Without SLICKPAY_PUBLIC_KEY it opens no database and returns zero counts.
+ * On the Trigger.dev PRODUCTION environment, a sandbox host or a user key fails the run before any database work.
+ */
 export const slickpayPaymentSweepTask = schedules.task({
 	id: "slickpay-payment-sweep",
 	cron: { pattern: "*/5 * * * *", timezone: "UTC" },
@@ -33,6 +36,16 @@ export const slickpayPaymentSweepTask = schedules.task({
 			);
 
 			return { checked: 0, errors: 0, fulfilled: 0, stillPaid: 0 };
+		}
+
+		// Security: Trigger.dev has its own copy of the env. A sandbox host there reads test invoices and grants real credits.
+		// The throw fails the run, and tasks.onFailure (@wandit/observability/trigger) sends it to Sentry.
+		const configIssue =
+			ctx.environment.type === "PRODUCTION"
+				? slickpayProductionConfigIssue(env)
+				: null;
+		if (configIssue !== null) {
+			throw new Error(configIssue);
 		}
 
 		assertBillingDatabaseConfiguration();

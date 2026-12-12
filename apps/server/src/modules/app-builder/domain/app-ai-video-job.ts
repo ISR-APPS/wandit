@@ -22,9 +22,16 @@ import { usdMicrosToCentiCredits } from "../../metering/domain/model-pricing";
 
 /**
  * Seconds a video token lives: 24 hours. The app polls a job for some
- * minutes; a later poll finds a hold that the 40 minute sweep refunded.
+ * minutes; a later poll finds a hold that the sweep refunded after the 3 hour lease.
  */
 export const APP_AI_VIDEO_TOKEN_TTL_SECONDS = 24 * 60 * 60;
+
+/**
+ * The execution lease on the hold of a started job: 3 hours. ESTIMATE: longer than the slowest
+ * video job plus the webhook retries of the gateway. After it, the stale-hold sweep
+ * refunds a hold that no route settled.
+ */
+export const APP_AI_VIDEO_HOLD_LEASE_MS = 3 * 60 * 60_000;
 
 // The Seedance size for each tier, from the Vercel docs. The `aspectRatio`
 // field sets the orientation. 480p is sent as 864x480, the key of the

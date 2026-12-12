@@ -33,6 +33,8 @@
 		"INVALID_DOMAIN_STATE": "L’état de ce domaine ne permet pas cette action.",
 		"EXTERNAL_DOMAIN_UNREGISTERED": "Ce domaine n’est pas enregistré. Achète-le d’abord ou vérifie son orthographe.",
 		"CUSTOM_DOMAINS_PRODUCTION_ONLY": "Les domaines personnalisés fonctionnent uniquement en production.",
+		"CUSTOM_DOMAIN_PAID_OWNER_REQUIRED": "Recharge 10 USD ou plus pour connecter ton propre domaine.",
+		"EXTERNAL_DOMAIN_LIMIT_REACHED": "Tu as atteint la limite de domaines connectés. Retires-en un d’abord.",
 		"FORBIDDEN": "Tu n’as pas l’autorisation de faire ça.",
 		"INSUFFICIENT_CREDITS": "Tu n'as pas assez de crédits pour cette action.",
 		"MOBILE_TEMPLATE_UNAVAILABLE": "Les applications mobiles ne sont pas disponibles pour le moment. Réessaie plus tard.",

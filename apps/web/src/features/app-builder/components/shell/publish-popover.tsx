@@ -2,7 +2,7 @@
  * Publish button of the top bar and its popover. Rendered by components/shell/top-bar.tsx.
  * A web app shows its publish status (appPublishQuery, WANDIT-178) with Publish,
  * Unpublish, Roll back, the gate findings of publish-gate-findings.tsx, "Publish
- * anyway" (WANDIT-190), and a staff suspension (WANDIT-181). A mobile app shows the
+ * anyway" (WANDIT-190), and a staff or billing suspension (WANDIT-181). A mobile app shows the
  * Android APK card of android-build-card.tsx (mobileBuildsQuery, WANDIT-194), and
  * "Show QR" opens the Expo Go panel of expo-go-popover.tsx under its row. A
  * desktop app shows the desktop card of desktop-build-card.tsx
@@ -279,8 +279,9 @@ export type PublishWebTargetsProps = {
 /**
  * The suspension notice, then the web destination card with its Live chip
  * or the running step, the failure text, the gate findings with "Publish
- * anyway", and the live link with Unpublish. Then the earlier versions with
- * Roll back, and the custom domain row at the foot.
+ * anyway", and the live link with Unpublish. A live app with no suspension
+ * gets the hosting note under the card. Then the earlier versions with Roll
+ * back, and the custom domain row at the foot.
  */
 export function PublishWebTargets({
 	status,
@@ -324,11 +325,16 @@ export function PublishWebTargets({
 			<div className="flex flex-col gap-3 px-3 pb-3">
 				{suspension ? (
 					<DestinationError
-						text={t("appBuilder.publish.suspension", {
-							reason: t(
-								`appBuilder.publish.suspensionReasons.${suspension.reasonCode}`,
-							),
-						})}
+						text={
+							// A staff `billing` stop gets this text too, but a top-up lifts only a meter stop. So the text sends a stuck owner to support.
+							suspension.reasonCode === "billing"
+								? t("appBuilder.publish.suspensionBilling")
+								: t("appBuilder.publish.suspension", {
+										reason: t(
+											`appBuilder.publish.suspensionReasons.${suspension.reasonCode}`,
+										),
+									})
+						}
 					/>
 				) : null}
 				<DestinationCard
@@ -433,6 +439,12 @@ export function PublishWebTargets({
 						</div>
 					) : null}
 				</DestinationCard>
+				{/* The publish costs no credits, but the `app-hosting` task bills a live app each UTC day. A suspended app pays no fixed fee and gets no traffic. */}
+				{live && suspension === null ? (
+					<p className="ps-1 text-popover-foreground/55 text-xs">
+						{t("appBuilder.publish.hostingNote")}
+					</p>
+				) : null}
 				{earlierDeployments.length > 0 ? (
 					<HistoryList label={t("appBuilder.publish.history")}>
 						{earlierDeployments.map((deployment) => (

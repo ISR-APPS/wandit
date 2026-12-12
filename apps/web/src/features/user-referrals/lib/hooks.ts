@@ -20,7 +20,7 @@ export type UserReferralRewards = {
 	maxCredits: number;
 };
 
-/** True when the admin switch `userReferralsEnabled` is on. False while the public settings load. */
+/** True when the program is on: the admin switch and the Starter pass gate. False while the public settings load. */
 export function useUserReferralsEnabled(): boolean {
 	return usePublicSettingsQuery().data?.userReferralsEnabled === true;
 }

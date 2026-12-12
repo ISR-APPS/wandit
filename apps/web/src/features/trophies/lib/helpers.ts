@@ -30,7 +30,8 @@ export type TrophyView = {
 
 /**
  * The catalog in TROPHIES order, joined with the answer by id.
- * The function skips a catalog row that the answer does not hold: the server runs an older catalog.
+ * It skips a catalog row that the answer does not hold: the server runs an older catalog.
+ * It ignores an answer id that the catalog does not hold: the server runs a newer catalog.
  */
 export function toTrophyViews(response: TrophiesResponse): TrophyView[] {
 	const entries = new Map(response.trophies.map((entry) => [entry.id, entry]));

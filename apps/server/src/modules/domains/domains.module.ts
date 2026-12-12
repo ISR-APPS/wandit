@@ -3,12 +3,14 @@
  * routing pointers, and the registrar. The orders, admin, sites, and
  * app-builder modules import its exports. The project domain hook is a
  * factory, so a V1 deploy never constructs the V2 sync task starter.
+ * It lists PaidOwnerRepository itself, because BillingModule does not export it.
  */
 import { Module } from "@nestjs/common";
 import { env } from "@wandit/env/server";
 
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { TriggerSyncBackendAuthUrlsTaskStarter } from "../app-builder/infrastructure/trigger/trigger-sync-backend-auth-urls-task-starter";
+import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
 import { DomainDnsDiagnosticsService } from "./application/services/domain-dns-diagnostics.service";
 import {
 	DOMAINS_LOGGER,
@@ -46,6 +48,8 @@ import { DomainRateLimitGuard } from "./presentation/http/guards/rate-limit.guar
 		DomainsRepository,
 		DomainsService,
 		NamecomProvider,
+		// Gates the external attach: only a paid owner connects an external domain.
+		PaidOwnerRepository,
 		TriggerDomainTaskDispatcherService,
 		{
 			provide: DOMAIN_PROVIDER,

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AiUsageEvent } from "../../domain/metering";
+import { DEFAULT_USD_MICROS_PER_CREDIT } from "../../domain/model-pricing";
 import {
 	createMeasuredOperationBilling,
 	type MeasuredOperationReservation,
@@ -43,6 +44,7 @@ function usageEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "11111111-1111-4111-8111-111111111111",
 		idempotencyKey: "image:attempt_1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		operation: "image",
@@ -118,11 +120,11 @@ function measuredReservation(
 describe("createMeasuredOperationBilling", () => {
 	it("reserves the larger of the floor and the local cost estimate", () => {
 		// 2 × $0.1344 = $0.2688 → 840 cc at $0.032; beats the 2 × 100 cc floor.
-		expect(measuredReserveCredits("image", 2, 268_800)).toBe(840);
+		expect(measuredReserveCredits("image", 2, 268_800, 32_000)).toBe(840);
 		// 4K: $0.24 → 750 cc beats the 100 cc floor.
-		expect(measuredReserveCredits("image", 1, 240_000)).toBe(750);
+		expect(measuredReserveCredits("image", 1, 240_000, 32_000)).toBe(750);
 		expect(measuredReserveCredits("image", 3, null)).toBe(300);
-		expect(measuredReserveCredits("video", 1, 1_050_000)).toBe(3282);
+		expect(measuredReserveCredits("video", 1, 1_050_000, 32_000)).toBe(3282);
 		expect(measuredReserveCredits("connector", 1, 0)).toBe(1);
 		expect(measuredReserveCredits("image", 1, 0, 40_000, 1)).toBe(1);
 	});
@@ -515,6 +517,9 @@ describe("createMeasuredOperationBilling", () => {
 			reservationTermsFromEvent(
 				usageEvent({ operation: "marketing", pricingSnapshot: null }),
 			),
-		).toEqual({ mode: "token", usdMicrosPerCredit: 32_000 });
+		).toEqual({
+			mode: "token",
+			usdMicrosPerCredit: DEFAULT_USD_MICROS_PER_CREDIT,
+		});
 	});
 });

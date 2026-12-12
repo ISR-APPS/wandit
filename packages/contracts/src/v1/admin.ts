@@ -7,7 +7,8 @@ import {
 	paginatedResultSchema,
 	paginationQuerySchema,
 } from "../http/pagination";
-import { appSuspensionSchema } from "../v2/app-publish";
+import { appBuildSchema, appSuspensionSchema } from "../v2/app-publish";
+import { cloudBackendStatusSchema } from "../v2/cloud";
 import { suspendedReasonCodes } from "../v2/publish";
 import {
 	billingIntervalSchema,
@@ -47,6 +48,7 @@ import { projectAssetSourceSchema } from "./project-assets";
 import { dzdPerUsdRateSchema } from "./settings";
 import { isoDateTimeSchema, uuidSchema } from "./shared/primitives";
 import { workspaceKindSchema } from "./shared/project-access";
+import { projectEngineSchema } from "./shared/project-engine";
 import { workspaceRoleNames } from "./workspaces";
 
 // Admin contracts (consumed by apps/admin only). Every route below sits behind
@@ -363,6 +365,13 @@ export type AdminUserProjectsResponse = z.infer<
 	typeof adminUserProjectsResponseSchema
 >;
 
+/**
+ * Where an admin provider cost figure comes from.
+ * measured: a vendor reported the charge. Sources: the gateway reconciliation, the call evidence,
+ * a gateway cost on each proxy row of a V2 turn, or a refund with provider cost.
+ * contract: the price table or the settle-time cost, for example a proxy row that the table priced.
+ * estimate: the reservation estimate, or a settle that had no known cost.
+ */
 export const adminAiCostProvenances = [
 	"measured",
 	"contract",
@@ -381,22 +390,30 @@ export const adminCreditLedgerEntrySchema = z.object({
 	bucket: creditBucketSchema,
 	meta: z.record(z.string(), z.unknown()).nullable(),
 	createdAt: isoDateTimeSchema,
-	// AI-cost enrichment, joined from the ai_usage_events row the ledger entry's
-	// meta.usageEventId points to. Null on rows with no metered operation
-	// (grants, top-ups) — and the cost is the OPERATION's actual provider cost
-	// (reconciled when available, else estimated), so reserve + settle rows of
-	// the same operation display the same figure.
+	// Provider cost data, joined from the ai_usage_events row that meta.usageEventId names.
+	// aiModel and aiProvider are null on rows with no metered operation (grants, top-ups).
 	aiModel: z.string().nullable(),
 	aiProvider: z.string().nullable(),
+	// Provider cost of the whole operation in USD micros, so the reserve row and the settle row show one figure.
+	// Set only on consume rows. Order: for a V2 turn, the larger of its proxy row sum (gateway cost first) and its reconciled cost; else the reconciled cost,
+	// the settle snapshot cost, then the estimate. A refunded event reads the evidence cost first.
+	// A reconciled 0 of a settle with no known cost counts as unknown.
 	aiCostUsdMicros: z.int().nullable(),
-	// Where aiCostUsdMicros came from: measured (gateway-reconciled),
-	// contract (settle-time catalog snapshot), estimate (reservation). Null
-	// with aiCostUsdMicros.
+	// Where aiCostUsdMicros comes from (see adminAiCostProvenances). Null with aiCostUsdMicros.
 	aiCostProvenance: adminAiCostProvenanceSchema.nullable(),
 });
 
 export type AdminCreditLedgerEntry = z.infer<
 	typeof adminCreditLedgerEntrySchema
+>;
+
+/** Answer of GET adminRoutes.userCreditLedger: one page of the personal pool ledger of a user, newest first. */
+export const adminUserCreditLedgerResponseSchema = paginatedResultSchema(
+	adminCreditLedgerEntrySchema,
+);
+
+export type AdminUserCreditLedgerResponse = z.infer<
+	typeof adminUserCreditLedgerResponseSchema
 >;
 
 // Team workspaces the user belongs to (teams-workspaces.md §10).
@@ -411,10 +428,12 @@ export const adminUserWorkspaceSchema = z.object({
 
 export type AdminUserWorkspace = z.infer<typeof adminUserWorkspaceSchema>;
 
-// Actual AI-provider spend for an owner pool (personal or org), summed over
-// ai_usage_events with reconciled cost preferred over the settle estimate.
+// Provider cost of an owner pool (personal or team), summed over its ai_usage_events.
+// It counts the pool that pays, not the user who acted. Each event uses the cost order of aiCostUsdMicros.
 export const adminAiSpendSchema = z.object({
+	// Sum of the provider cost in USD micros.
 	totalCostUsdMicros: z.int(),
+	// Number of usage events in the sum.
 	meteredOperations: z.int(),
 });
 
@@ -428,7 +447,7 @@ export const adminUserDetailSchema = adminUserSummarySchema.extend({
 	adminViews: adminViewSchema.array().nullable(),
 	subscription: adminUserSubscriptionSchema.nullable(),
 	projects: z.array(adminUserProjectSchema),
-	creditLedger: z.array(adminCreditLedgerEntrySchema),
+	// The credit ledger is not here: the tab reads pages from adminRoutes.userCreditLedger.
 	workspaces: z.array(adminUserWorkspaceSchema),
 	aiSpend: adminAiSpendSchema,
 });
@@ -737,6 +756,60 @@ export const adminProjectDetailSchema = z.object({
 });
 
 export type AdminProjectDetail = z.infer<typeof adminProjectDetailSchema>;
+
+/**
+ * Answer of GET adminRoutes.projectInfrastructure: the vendor resources of one project.
+ * The admin compares them with the Supabase and Cloudflare dashboards. It holds no key and no secret id.
+ */
+export const adminProjectInfrastructureSchema = z.object({
+	engine: projectEngineSchema,
+	// The hidden Supabase backend of a V2 app, from `app_backends`. Null when the project has none.
+	backend: z
+		.object({
+			// Matches the `app_backend_provider` DB enum.
+			provider: z.enum(["supabase"]),
+			// Supabase project ref. Null while provisioning runs.
+			ref: z.string().nullable(),
+			// Supabase region, for example "eu-west-3".
+			region: z.string(),
+			status: cloudBackendStatusSchema.exclude(["none"]),
+			createdAt: isoDateTimeSchema,
+			// When the idle pause or the sweep paused the project.
+			pausedAt: isoDateTimeSchema.nullable(),
+			// Last activity that the pause sweep reads.
+			lastActiveAt: isoDateTimeSchema.nullable(),
+			// When the teardown started.
+			deletingAt: isoDateTimeSchema.nullable(),
+			// Trigger.dev run id of the provision task.
+			triggerRunId: z.string().nullable(),
+		})
+		.nullable(),
+	// Cloudflare Workers for Platforms script name, appWorkerName(projectId). Null for a V1 page.
+	workerScriptName: z.string().nullable(),
+	// The newest publish builds from `app_builds`, newest first. Empty for a V1 page.
+	builds: z.array(
+		appBuildSchema
+			.pick({
+				id: true,
+				status: true,
+				commitSha: true,
+				createdAt: true,
+				completedAt: true,
+			})
+			.extend({
+				// Total bytes of the build output. Null until the build writes it.
+				bytes: z.int().nonnegative().nullable(),
+				// Files in the build output. Null until the build writes it.
+				fileCount: z.int().nonnegative().nullable(),
+				// Trigger.dev run id of the `publish-app` task.
+				triggerRunId: z.string().nullable(),
+			}),
+	),
+});
+
+export type AdminProjectInfrastructure = z.infer<
+	typeof adminProjectInfrastructureSchema
+>;
 
 export const adminGrantCreditsInputSchema = z.object({
 	// Decimal credits in 0.01 steps; the server multiplies x100 (Math.round)
@@ -1240,6 +1313,43 @@ export type AdminWebhookReplayResponse = z.infer<
 	typeof adminWebhookReplayResponseSchema
 >;
 
+/**
+ * One Stripe webhook event that is not processed: failed, or received or processing for too long.
+ * The admin Billing ops card lists it with a Replay button.
+ */
+export const adminUnsettledWebhookEventSchema = z.object({
+	// Stripe event id (evt_...).
+	id: z.string().min(1),
+	// Stripe event type, for example "checkout.session.completed".
+	type: z.string().min(1),
+	// Matches the `billing_webhook_status` DB enum.
+	status: z.enum(["received", "processing", "processed", "failed", "skipped"]),
+	// Number of processing attempts so far.
+	attemptCount: z.int().nonnegative(),
+	// Error text of the last failed attempt. Null when no attempt failed.
+	error: z.string().nullable(),
+	// When the retry sweep stopped trying. Null while the sweep still retries.
+	deadLetteredAt: isoDateTimeSchema.nullable(),
+	createdAt: isoDateTimeSchema,
+	// Stripe id of data.object, for example cs_, in_, ch_, or du_. Null when the payload has none.
+	objectId: z.string().nullable(),
+	// metadata.userId of data.object. Null when the object has none.
+	userId: z.string().nullable(),
+});
+
+export type AdminUnsettledWebhookEvent = z.infer<
+	typeof adminUnsettledWebhookEventSchema
+>;
+
+/** Answer of GET adminRoutes.unsettledWebhooks: the newest 50 unsettled events, newest first. */
+export const adminUnsettledWebhookEventsResponseSchema = z.object({
+	events: z.array(adminUnsettledWebhookEventSchema).max(50),
+});
+
+export type AdminUnsettledWebhookEventsResponse = z.infer<
+	typeof adminUnsettledWebhookEventsResponseSchema
+>;
+
 // ---------------------------------------------------------------------------
 // Offline / manual billing (admin side).
 //
@@ -1600,6 +1710,9 @@ export const adminUserRefundPreviewSchema = z.object({
 	// True when the personal pool has a SlickPay or offline top-up receipt (not reversed)
 	// newer than the last paid Stripe plan invoice. These payments have no refund API.
 	paidOffline: z.boolean(),
+	// Net credits that the personal pool used since the payment, in decimal credits.
+	// Null when `payment` is null. A late refund of older usage can make it negative.
+	creditsSpentSincePayment: z.number().nullable(),
 });
 
 export type AdminUserRefundPreview = z.infer<
@@ -1646,10 +1759,25 @@ export const adminRoutes = {
 		`/api/v1/admin/users/${userId}/admin-views`,
 	userProjects: (userId: string) => `/api/v1/admin/users/${userId}/projects`,
 	userPages: (userId: string) => `/api/v1/admin/users/${userId}/pages`,
+	/** GET the stored trophies of a user. Answer adminUserTrophiesResponseSchema. Needs users:read. */
+	userTrophies: (userId: string) => `/api/v1/admin/users/${userId}/trophies`,
+	/** GET one page of the personal pool ledger. Answer adminUserCreditLedgerResponseSchema. Needs users:read. */
+	userCreditLedger: (userId: string) =>
+		`/api/v1/admin/users/${userId}/credit-ledger`,
+	/** GET one page of the usage events of the personal pool of a user. Needs users:read and costs:read. */
+	userUsage: (userId: string) => `/api/v1/admin/users/${userId}/usage`,
+	/** GET the cost check of the personal pool, per UTC day and operation. Needs users:read and costs:read. */
+	userCostCheck: (userId: string) => `/api/v1/admin/users/${userId}/cost-check`,
 	userChats: (userId: string) => `/api/v1/admin/users/${userId}/chats`,
 	organizations: "/api/v1/admin/organizations",
 	organization: (organizationId: string) =>
 		`/api/v1/admin/organizations/${organizationId}`,
+	/** GET one page of the usage events of the team pool. Needs organizations:read and costs:read. */
+	organizationUsage: (organizationId: string) =>
+		`/api/v1/admin/organizations/${organizationId}/usage`,
+	/** GET the cost check of the team pool, per UTC day and operation. Needs organizations:read and costs:read. */
+	organizationCostCheck: (organizationId: string) =>
+		`/api/v1/admin/organizations/${organizationId}/cost-check`,
 	organizationGrantCredits: (organizationId: string) =>
 		`/api/v1/admin/organizations/${organizationId}/credits`,
 	/** POST grants the Starter pass to the team pool. Body adminStarterPassBodySchema. Same permission as the credit grant. */
@@ -1670,6 +1798,15 @@ export const adminRoutes = {
 	/** Manual credit grant log. Needs credits:read. */
 	creditGrants: "/api/v1/admin/credit-grants",
 	project: (projectId: string) => `/api/v1/admin/projects/${projectId}`,
+	/** GET one page of the usage events of one project. Needs users:read and costs:read. */
+	projectUsage: (projectId: string) =>
+		`/api/v1/admin/projects/${projectId}/usage`,
+	/** GET the cost check of one project, per UTC day and operation. Needs users:read and costs:read. */
+	projectCostCheck: (projectId: string) =>
+		`/api/v1/admin/projects/${projectId}/cost-check`,
+	/** GET the vendor resources of one project. Answer adminProjectInfrastructureSchema. Needs users:read and costs:read. */
+	projectInfrastructure: (projectId: string) =>
+		`/api/v1/admin/projects/${projectId}/infrastructure`,
 	projectChats: (projectId: string) =>
 		`/api/v1/admin/projects/${projectId}/chats`,
 	projectVersions: (projectId: string) =>
@@ -1681,6 +1818,8 @@ export const adminRoutes = {
 	chat: (chatId: string) => `/api/v1/admin/chats/${chatId}`,
 	chatMessages: (chatId: string) => `/api/v1/admin/chats/${chatId}/messages`,
 	chatCalls: (chatId: string) => `/api/v1/admin/chats/${chatId}/calls`,
+	/** GET the LLM proxy requests of one V2 builder turn. Needs conversations:read and costs:read. */
+	turnRequests: (turnId: string) => `/api/v1/admin/turns/${turnId}/requests`,
 	aiFailures: "/api/v1/admin/ai-failures",
 	generationAttempt: (surface: string, attemptId: string) =>
 		`/api/v1/admin/generations/${surface}/${attemptId}`,
@@ -1699,6 +1838,8 @@ export const adminRoutes = {
 	signupStats: "/api/v1/admin/stats/signups",
 	webhookReplay: (eventId: string) =>
 		`/api/v1/admin/webhooks/${encodeURIComponent(eventId)}/replay`,
+	/** GET lists the Stripe webhook events that are not processed. Needs billing:manage. */
+	unsettledWebhooks: "/api/v1/admin/webhooks/unsettled",
 	manualBillingReceiptConfig: "/api/v1/admin/manual-billing/receipt-config",
 	manualBillingStats: "/api/v1/admin/manual-billing/stats",
 	manualRequests: "/api/v1/admin/manual-requests",

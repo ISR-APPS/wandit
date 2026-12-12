@@ -13,7 +13,7 @@
 //   • components/chat/generation-card.tsx reads `activeVersion` /
 //     `selectVersion` so clicking a finished generation card focuses that
 //     page version in the Page tab.
-//   • The actual chat messages + SSE streaming live in use-project-chat.tsx;
+//   • The actual chat messages + streaming live in use-ai-chat.ts;
 //     this file deliberately knows nothing about them.
 // NOTE: despite the "store.tsx" filename this is NOT a Zustand/Redux store —
 // it is a plain React Context provider (house rule: no state library).

@@ -50,6 +50,7 @@ export const productSettingsSchema = z.object({
 	// `GET /api/v2/models` hides them. A turn create and the LLM proxy refuse them.
 	v2DisabledModels: z.array(z.string().min(1)),
 	// User referral program switch. Off: no claim, no summary, and no reward.
+	// It has an effect only while `starterPassRequired` is on. See isUserReferralProgramOn.
 	userReferralsEnabled: z.boolean(),
 	// Whole credits. The bonus of the invited friend at claim time.
 	userReferralFriendCredits: userReferralSettingCreditsSchema,
@@ -63,6 +64,20 @@ export const productSettingsSchema = z.object({
 });
 
 export type ProductSettings = z.infer<typeof productSettingsSchema>;
+
+/**
+ * True when the admin switch and the Starter pass gate are both on.
+ * Fraud rule: without the gate, each new account spends the friend bonus with no payment.
+ * The referral claim, the summary, the sweep, and the public setting read it.
+ */
+export function isUserReferralProgramOn(
+	settings: Pick<
+		ProductSettings,
+		"userReferralsEnabled" | "starterPassRequired"
+	>,
+): boolean {
+	return settings.userReferralsEnabled && settings.starterPassRequired;
+}
 
 /** The settings that the web reads before sign-in. The route is public: put no secret here. */
 export const publicSettingsSchema = productSettingsSchema
@@ -85,6 +100,7 @@ export const publicSettingsSchema = productSettingsSchema
 		// PostHog flag `v2-builder`.
 		v2BuilderEnabled: true,
 		// Public: the web shows the referral card, the page, and the claim only when this is on.
+		// The public value is true only when the admin switch and the Starter pass gate are both on.
 		userReferralsEnabled: true,
 		// Public: the web shows the three amounts in the referral texts.
 		userReferralFriendCredits: true,
@@ -107,6 +123,13 @@ export const publicSettingsSchema = productSettingsSchema
 export type PublicSettings = z.infer<typeof publicSettingsSchema>;
 
 /**
+ * DZD per 1 USD that an admin can save. The official rate is near 135, the market rate near 250.
+ * A value outside the band is a typo that reprices every DZD sale. The admin settings card reads both.
+ */
+export const DZD_PER_USD_RATE_INPUT_MIN = 100;
+export const DZD_PER_USD_RATE_INPUT_MAX = 1_000;
+
+/**
  * Body of the admin PATCH. `version` is the optimistic lock: a stale value gets a 409.
  * A new field must also be in the `.refine` list, or a body with only that field gets a 400.
  * Pricing v8 removes paidSubscriptionsEnabled and manualGraceDays. Their columns stay.
@@ -121,7 +144,11 @@ export const patchProductSettingsBodySchema = z
 		emailAuthEnabled: z.boolean().optional(),
 		lifecycleEmailsEnabled: z.boolean().optional(),
 		manualPaymentsEnabled: z.boolean().optional(),
-		dzdPerUsdRate: dzdPerUsdRateSchema.optional(),
+		// The band is on the admin input only. The read schemas keep the wide range, so a stored value always renders.
+		dzdPerUsdRate: dzdPerUsdRateSchema
+			.min(DZD_PER_USD_RATE_INPUT_MIN)
+			.max(DZD_PER_USD_RATE_INPUT_MAX)
+			.optional(),
 		v2BuilderEnabled: z.boolean().optional(),
 		// The full new list, not a diff. The admin route also refuses an id with no price row.
 		v2DisabledModels: z.array(z.string().min(1)).optional(),

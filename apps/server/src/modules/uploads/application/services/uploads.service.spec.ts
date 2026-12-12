@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import {
+	HttpStatus,
 	PayloadTooLargeException,
 	ServiceUnavailableException,
 	UnsupportedMediaTypeException,
@@ -83,7 +84,7 @@ beforeEach(() => {
 });
 
 describe("UploadsService.uploadAttachment", () => {
-	const service = new UploadsService();
+	const service = new UploadsService({ reserve: async () => true });
 
 	it("answers 503 STORAGE_UNAVAILABLE when R2 is unconfigured", async () => {
 		vi.mocked(isR2Configured).mockReturnValue(false);
@@ -127,6 +128,18 @@ describe("UploadsService.uploadAttachment", () => {
 				mimetype: "image/png",
 			}),
 		).rejects.toThrow(UnsupportedMediaTypeException);
+		expect(putSiteFile).not.toHaveBeenCalled();
+	});
+
+	it("answers 429 ATTACHMENT_DAILY_LIMIT_REACHED and stores nothing when the daily byte budget is spent", async () => {
+		const spentService = new UploadsService({ reserve: async () => false });
+
+		await expect(
+			spentService.uploadAttachment("user_1", pngUpload()),
+		).rejects.toMatchObject({
+			response: { code: "ATTACHMENT_DAILY_LIMIT_REACHED" },
+			status: HttpStatus.TOO_MANY_REQUESTS,
+		});
 		expect(putSiteFile).not.toHaveBeenCalled();
 	});
 

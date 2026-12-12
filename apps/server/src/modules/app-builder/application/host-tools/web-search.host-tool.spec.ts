@@ -53,6 +53,9 @@ function setup(
 ) {
 	const metering = {
 		refund: vi.fn<WebSearchMetering["refund"]>(async () => CHILD_EVENT),
+		refundWithProviderCost: vi.fn<WebSearchMetering["refundWithProviderCost"]>(
+			async () => CHILD_EVENT,
+		),
 		reserve: vi.fn<WebSearchMetering["reserve"]>(
 			options.reserve ?? (async () => CHILD_EVENT),
 		),
@@ -93,7 +96,7 @@ function setup(
 }
 
 describe("createWebSearchTool", () => {
-	it("settles the child at the fixed price with the Exa cost and cuts the page text", async () => {
+	it("reserves the hold under the turn and cuts the page text", async () => {
 		const { metering, search } = setup();
 
 		const output = await search();
@@ -117,15 +120,67 @@ describe("createWebSearchTool", () => {
 				parentEventId: "evt_parent_1",
 			}),
 		);
-		// $0.012 is 12,000 USD micros.
+		expect(metering.refund).not.toHaveBeenCalled();
+	});
+
+	// Vendor rule: the Exa cost plus 20 percent. Without a cost, the hold.
+	it.each([
+		// $0.012 is 12,000 USD micros. 12,000 x 1.2 / 1,000 rounds up to 15 cc.
+		{ costDollars: { total: 0.012 }, costUsdMicros: 12_000, finalCredits: 15 },
+		{
+			costDollars: undefined,
+			costUsdMicros: null,
+			finalCredits: WEB_SEARCH_CREDITS,
+		},
+	])("settles the child at $finalCredits cc for an Exa cost of $costUsdMicros", async ({
+		costDollars,
+		costUsdMicros,
+		finalCredits,
+	}) => {
+		const { metering, search } = setup({
+			searchWeb: async () => ({
+				response: {
+					...(costDollars === undefined ? {} : { costDollars }),
+					results: [{ url: "https://react.dev/learn" }],
+				},
+				status: "ok",
+			}),
+		});
+
+		await search();
+
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
 			expect.objectContaining({
-				costUsdMicros: 12_000,
-				finalCredits: WEB_SEARCH_CREDITS,
+				costUsdMicros,
+				finalCredits,
+				pricingSnapshot: expect.objectContaining({
+					creditsPerUnit: finalCredits,
+				}),
 			}),
 		);
+	});
+
+	it("refunds a billed answer that the schema refuses and keeps the Exa cost", async () => {
+		const { metering, search } = setup({
+			searchWeb: async () => ({
+				billedCostUsdMicros: 12_000,
+				httpStatus: 200,
+				message: "Exa sent an answer that Wandit cannot read",
+				status: "failed",
+			}),
+		});
+
+		const output = await search();
+
+		expect(output).toMatchObject({ status: "failed" });
+		expect(metering.refundWithProviderCost).toHaveBeenCalledWith(
+			"evt_child_1",
+			12_000,
+			"builder_turn_web_search_failed",
+		);
 		expect(metering.refund).not.toHaveBeenCalled();
+		expect(metering.settle).not.toHaveBeenCalled();
 	});
 
 	it("reserves and settles a deep search at the deep price and returns the Exa answer", async () => {
@@ -210,6 +265,7 @@ describe("createWebSearchTool", () => {
 		{
 			name: "a non-2xx answer",
 			searchWeb: (async () => ({
+				billedCostUsdMicros: null,
 				httpStatus: 429,
 				message: "Exa answered 429: rate limited",
 				status: "failed",
@@ -233,6 +289,7 @@ describe("createWebSearchTool", () => {
 			"evt_child_1",
 			"builder_turn_web_search_failed",
 		);
+		expect(metering.refundWithProviderCost).not.toHaveBeenCalled();
 		expect(metering.settle).not.toHaveBeenCalled();
 	});
 

@@ -6,7 +6,8 @@
  * the SSE parser, or passes a JSON response body to `usageFromAnthropicJson`
  * and `messageFromAnthropicJson`. The counts feed `llm_proxy_requests` rows
  * and the price math. It also reads the real cost that the Vercel AI Gateway
- * reports, for the `gateway_usd_micros` column. Billing does not read it.
+ * reports, for the `gateway_usd_micros` column. `LlmProxyService` bills this
+ * cost when it is present.
  */
 import { appAiGatewayCostSchema } from "@wandit/contracts";
 import { z } from "zod";
@@ -61,7 +62,7 @@ const anthropicSseEventSchema = z.object({
 	error: z.object({ type: z.string() }).optional().catch(undefined),
 });
 
-/** Real cost of one upstream call, from `provider_metadata.gateway`. Billing still reads the price catalog. */
+/** Real cost of one upstream call, from `provider_metadata.gateway`. `LlmProxyService` bills this cost when it is present. */
 export type LlmGatewayCost = {
 	/** What the call costs us, in micros of USD, rounded up. */
 	usdMicros: number;

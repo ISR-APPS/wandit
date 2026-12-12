@@ -12,6 +12,7 @@ import {
 	readElementsOutputSchema,
 	readThemeInputSchema,
 	readThemeOutputSchema,
+	STANDARD_MODEL_IDS,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { type DynamicToolUIPart, InvalidToolInputError, type Tool } from "ai";
@@ -131,10 +132,12 @@ const PERSONAL_SCOPE = projectScopeFrom(undefined, USER_ID);
 let capturedStreamOptions: CapturedStreamOptions | undefined;
 
 function buildService({
+	isPaidOwner = true,
 	mcpResult = createMcpResult(),
 	meteringOverrides = {},
 	pricingOverrides = {},
 }: {
+	isPaidOwner?: boolean;
 	mcpResult?: McpChatToolsResult;
 	meteringOverrides?: Record<string, unknown>;
 	pricingOverrides?: Record<string, unknown>;
@@ -234,6 +237,7 @@ function buildService({
 		modelPricingService as unknown as AiChatServiceDependencies[9],
 		leadsRepository as unknown as AiChatServiceDependencies[10],
 		creditsService as unknown as AiChatServiceDependencies[11],
+		{ isPaidOwner: async () => isPaidOwner },
 	);
 
 	return {
@@ -294,7 +298,12 @@ function streamOptions(messages: WanditUIMessage[] = [userMessage()]) {
 		abortSignal: new AbortController().signal,
 		chatId: CHAT_ID,
 		messages,
-		prepared: { eventId: "usage-event-1", leaseToken: null, release: vi.fn() },
+		prepared: {
+			eventId: "usage-event-1",
+			isPaidOwner: true,
+			leaseToken: null,
+			release: vi.fn(),
+		},
 		projectId: PROJECT_ID,
 		reply: { raw: {} } as FastifyReply,
 		scope: PERSONAL_SCOPE,
@@ -916,6 +925,7 @@ describe("AiChatService MCP lifecycle", () => {
 				...streamOptions(),
 				prepared: {
 					eventId: "usage-event-1",
+					isPaidOwner: true,
 					leaseToken: "lease-token",
 					release: vi.fn(),
 				},
@@ -966,6 +976,7 @@ describe("AiChatService MCP lifecycle", () => {
 				...streamOptions(),
 				prepared: {
 					eventId: "usage-event-1",
+					isPaidOwner: true,
 					leaseToken: "lease-token",
 					release: vi.fn(),
 				},
@@ -1008,6 +1019,7 @@ describe("AiChatService MCP lifecycle", () => {
 				...streamOptions(),
 				prepared: {
 					eventId: "usage-event-1",
+					isPaidOwner: true,
 					leaseToken: "lease-token",
 					release: vi.fn(),
 				},
@@ -1095,6 +1107,47 @@ describe("AiChatService MCP lifecycle", () => {
 				.inputTokens;
 		// One playbook is ~14 KB ≈ 3.5k tokens at the /4 estimate.
 		expect(skilledTokens - plainTokens).toBeGreaterThan(2_000);
+	});
+
+	it("runs the standard model and ignores the composer pick for a payer that is not a paid owner", async () => {
+		const { meteringService, modelPricingService, service } = buildService({
+			isPaidOwner: false,
+		});
+		const metadata = {
+			composer: {
+				mode: "auto" as const,
+				options: { builderModel: "gpt-5-6-sol" },
+			},
+		};
+
+		const prepared = await service.prepareStream({
+			chatId: CHAT_ID,
+			messages: [userMessage()],
+			metadata,
+			projectId: PROJECT_ID,
+			scope: PERSONAL_SCOPE,
+		});
+
+		expect(modelPricingService.quoteTokenUsage).toHaveBeenCalledWith(
+			STANDARD_MODEL_IDS[0],
+			expect.anything(),
+		);
+		expect(meteringService.reserveWithReplay).toHaveBeenCalledWith(
+			"chat",
+			expect.anything(),
+			expect.objectContaining({ model: STANDARD_MODEL_IDS[0] }),
+		);
+
+		await service.stream({ ...streamOptions(), metadata, prepared });
+
+		expect(chatAgentMocks.createChatAgent.mock.calls[0]?.[0]).toEqual(
+			expect.objectContaining({
+				builderModel: STANDARD_MODEL_IDS[0],
+				chatModel: STANDARD_MODEL_IDS[0],
+				isStandardModelsOnly: true,
+			}),
+		);
+		prepared.release();
 	});
 
 	it("409s a duplicate of a turn that is actively streaming in this process", async () => {

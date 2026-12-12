@@ -67,6 +67,9 @@ function fakeMetering() {
 			async () => QUOTE,
 		),
 		refund: vi.fn<HostToolMetering["refund"]>(async () => CHILD_EVENT),
+		refundWithProviderCost: vi.fn<HostToolMetering["refundWithProviderCost"]>(
+			async () => CHILD_EVENT,
+		),
 		reserve: vi.fn<HostToolMetering["reserve"]>(async () => CHILD_EVENT),
 		settle: vi.fn<HostToolMetering["settle"]>(async () => CHILD_EVENT),
 		usdMicrosPerCredit: 32_000,

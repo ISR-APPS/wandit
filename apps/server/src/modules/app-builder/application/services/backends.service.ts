@@ -105,8 +105,8 @@ export class BackendsService {
 		}
 
 		// Product rule (spec section 6): a free owner gets no backend, a paid owner
-		// gets 1 (personal) or 1000 (team). The payer is the org of an org project, else the user.
-		// The read before the lock is safe: a paid owner never becomes free again.
+		// gets 1 (personal) or 10 (team). The payer is the org of an org project, else the user.
+		// LIMIT: a refund between the read and the lock can pass one create. Upgrade: read isPaidOwner inside writeCreatingWithinLimit.
 		const payer = subjectPayer({
 			actorUserId: input.userId,
 			organizationId: input.organizationId,

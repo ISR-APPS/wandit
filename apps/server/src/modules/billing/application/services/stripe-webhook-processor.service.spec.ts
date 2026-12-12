@@ -1,3 +1,4 @@
+import { parsePriceLookupKey, priceUsdFor } from "@wandit/contracts";
 import type Stripe from "stripe";
 import { describe, expect, it, vi } from "vitest";
 
@@ -1283,10 +1284,32 @@ function stripeInvoice(input: {
 		(input.paymentIntentId
 			? [{ paymentIntent: input.paymentIntentId, status: "paid" as const }]
 			: []);
+	// A create or cycle fixture with no amount models an invoice that the
+	// customer balance paid in full. That is the only $0 invoice that grants.
+	const firstPrice = input.lines[0]?.pricing?.price_details?.price;
+	const firstPlan =
+		typeof firstPrice === "object" && firstPrice.lookup_key
+			? parsePriceLookupKey(firstPrice.lookup_key)
+			: null;
+	const balancePaidMinor =
+		input.amountPaid === undefined &&
+		input.billingReason !== "subscription_update" &&
+		firstPlan
+			? Math.round(
+					priceUsdFor(
+						firstPlan.plan,
+						firstPlan.tierCredits,
+						firstPlan.interval,
+					) * 100,
+				)
+			: null;
 
 	return {
 		amount_paid: input.amountPaid ?? 0,
 		billing_reason: input.billingReason,
+		...(balancePaidMinor !== null
+			? { ending_balance: 0, starting_balance: -balancePaidMinor }
+			: {}),
 		currency: input.currency ?? "usd",
 		customer: input.customer ?? "cus_1",
 		id: input.id,
@@ -2423,7 +2446,7 @@ describe("SubscriptionCreditsService invoice policy", () => {
 		expect(webhookEvents.statusOf("evt_unknown_invoice_price")).toBe("failed");
 	});
 
-	it("fails a create invoice whose paid amount does not match the catalog, accepts trials and rejects non-usd", async () => {
+	it("fails a create invoice whose paid amount does not match the catalog, a $0 invoice with no balance, and a non-usd invoice", async () => {
 		const { credits, processor, stripe, webhookEvents } = setup();
 		const mismatch = stripeInvoice({
 			amountPaid: 1_000,
@@ -2467,15 +2490,12 @@ describe("SubscriptionCreditsService invoice policy", () => {
 		});
 		stripe.invoices.set(trial.id, trial);
 
-		await processor.process(paidInvoiceEvent(trial.id, "evt_trial"));
-
-		expect(webhookEvents.statusOf("evt_trial")).toBe("processed");
-		expect(credits.grant).toHaveBeenCalledWith(
-			userOwner("user_1"),
-			25_000,
-			expect.objectContaining({ idempotencyKey: "inv:in_trial:grant" }),
-			expect.anything(),
-		);
+		// $0 paid and no customer balance applied: no trial exists, so it dead-letters.
+		await expect(
+			processor.process(paidInvoiceEvent(trial.id, "evt_trial")),
+		).rejects.toThrow("paid 0 minor units but the catalog price");
+		expect(webhookEvents.statusOf("evt_trial")).toBe("failed");
+		expect(credits.grant).not.toHaveBeenCalled();
 	});
 
 	it("grants one yearly allotment and schedules the remaining monthly refills", async () => {

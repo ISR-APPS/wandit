@@ -101,10 +101,10 @@ Server version `1.1.0` added `create_project`. The other tools are the v1 set.
 
 - Input: `projectId`, `expectedHeadSha`, `message`, and `changes` (each `{ path, content }` or `{ path, delete: true }`). Caps: 50 files, 512 KiB per file (`CODE_FILE_MAX_BYTES`), 2 MiB per call. UTF-8 text only, no NUL byte.
 - Flow (copy of `AppThemeService.save`): take the turn lock with holder `restore:mcp-<uuid>`, refresh it, refuse while a turn waits for the user, refuse when the sandbox does not run, compare `expectedHeadSha` with the sandbox HEAD, write through a guarded script, `commitTurn` with explicit `paths` and source `mcp`, undo on a commit error, release in `finally`, then `TurnPromoter.promoteNext` when a turn waits.
-- Errors: `BUILDER_TURN_RUNNING`, `BUILDER_TURN_WAITING`, `SANDBOX_NOT_RUNNING` (call `wake_sandbox`), `HEAD_MOVED`, `PATH_NOT_ALLOWED`.
+- Errors: `BUILDER_TURN_RUNNING`, `BUILDER_TURN_WAITING`, `SANDBOX_NOT_RUNNING` (call `wake_sandbox`), `HEAD_MOVED`, `PATH_NOT_ALLOWED`, `INSUFFICIENT_CREDITS` (402), `RATE_LIMITED` (429).
 - Paths with a control character (Unicode category Cc) are refused. A trailing newline once made a protected name look different to the check and the same to bash.
 - Write deny list (server side, because the sandbox hook does not see these writes): `.git/**`, `.env`, `.env.*`, `.claude/**`, `.mcp.json`, `opencode.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `template_version`, `native-modules.json`, `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `pnpm-workspace.yaml`, `.gitignore`, `node_modules/**`, `src/styles/theme.json`, `src/styles/theme.ts`, `src/styles/theme-options.ts`, `src/styles/engine.css`, and `migrations/**` of a desktop project (the builder writes it only with `add_local_migration`). Also absolute paths, `..`, and a symlink target or a symlinked parent.
-- No credits: no Wandit model runs. Rate limit per user.
+- No credits are spent: no Wandit model runs. The call refuses a payer with a settled balance of 0 or less (402 `INSUFFICIENT_CREDITS`). While the admin switch "Starter pass" is on, it also refuses a pool with no live pass (402). `CreditsService.assertPayerCanSpend` does these checks before the turn lock. Limits per user: 60 calls in 10 min, and 50 MiB of file content in 24 h (429 `RATE_LIMITED`). The byte budget is checked before the first write.
 
 ## Builder prompts (`send_prompt`)
 

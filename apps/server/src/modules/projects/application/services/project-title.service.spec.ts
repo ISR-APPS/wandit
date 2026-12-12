@@ -1,7 +1,9 @@
 import { Logger } from "@nestjs/common";
+import { STANDARD_MODEL_IDS } from "@wandit/contracts";
 import { generateText } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import {
 	PROJECT_TITLE_PROMPT,
 	ProjectTitleService,
@@ -20,12 +22,15 @@ vi.mock("ai", () => ({
 
 const INPUT = {
 	fallbackTitle: "Build a launch landing page",
+	payer: { type: "user", userId: "user_1" } satisfies CreditOwner,
 	prompt: "Build a landing page for Maison Lila's summer collection",
 	usageEventId: "usage_event_1",
 	userId: "user_1",
 };
 
-function setup() {
+function setup(
+	isPaidOwner: (owner: CreditOwner) => Promise<boolean> = async () => true,
+) {
 	const meteringService = {
 		captureGeneration: vi.fn(
 			async (): Promise<{ id: string } | null> => ({ id: "generation_ref_1" }),
@@ -38,7 +43,9 @@ function setup() {
 
 	return {
 		meteringService,
-		service: new ProjectTitleService(meteringService as never),
+		service: new ProjectTitleService(meteringService as never, {
+			isPaidOwner,
+		}),
 	};
 }
 
@@ -102,6 +109,23 @@ describe("ProjectTitleService", () => {
 		);
 	});
 
+	it("runs the standard model when the actor pool is paid and the payer pool is not", async () => {
+		mockTitle("Maison Lila Summer Launch");
+		// The member topped up. The owner of the shared personal workspace did not.
+		const { service } = setup(
+			async (owner) => owner.type === "user" && owner.userId === "user_1",
+		);
+
+		await service.generate({
+			...INPUT,
+			payer: { type: "user", userId: "owner_1" },
+		});
+
+		expect(generateText).toHaveBeenCalledWith(
+			expect.objectContaining({ model: STANDARD_MODEL_IDS[0] }),
+		);
+	});
+
 	it("retries generation-reference capture without calling the provider again", async () => {
 		mockTitle("Maison Lila Summer Launch");
 		const { meteringService, service } = setup();
@@ -118,32 +142,26 @@ describe("ProjectTitleService", () => {
 		expect(meteringService.captureGeneration).toHaveBeenCalledTimes(3);
 	});
 
-	it("does not deliver a generated title when reference capture remains unavailable", async () => {
-		const warn = vi
-			.spyOn(Logger.prototype, "warn")
-			.mockImplementation(() => undefined);
+	it.each([
+		{
+			captureError: new Error("database unavailable"),
+			name: "the usage capture fails 3 times",
+		},
+		{ captureError: null, name: "the gateway omits the generation id" },
+	])("keeps the generated title when $name", async ({ captureError }) => {
+		vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
 		mockTitle("Maison Lila Summer Launch");
 		const { meteringService, service } = setup();
-		meteringService.captureGeneration.mockRejectedValue(
-			new Error("database unavailable"),
+		meteringService.captureGeneration.mockImplementation(async () => {
+			if (captureError) {
+				throw captureError;
+			}
+			return null;
+		});
+
+		await expect(service.generate(INPUT)).resolves.toBe(
+			"Maison Lila Summer Launch",
 		);
-
-		await expect(service.generate(INPUT)).resolves.toBe(INPUT.fallbackTitle);
-
-		expect(generateText).toHaveBeenCalledTimes(1);
-		expect(meteringService.captureGeneration).toHaveBeenCalledTimes(3);
-		expect(warn).toHaveBeenCalledWith(
-			"Project title generation failed: database unavailable",
-		);
-	});
-
-	it("falls back when the gateway omits the generation id", async () => {
-		mockTitle("Maison Lila Summer Launch");
-		const { meteringService, service } = setup();
-		meteringService.captureGeneration.mockResolvedValue(null);
-
-		await expect(service.generate(INPUT)).resolves.toBe(INPUT.fallbackTitle);
-
 		expect(generateText).toHaveBeenCalledTimes(1);
 		expect(meteringService.captureGeneration).toHaveBeenCalledTimes(3);
 	});
@@ -260,6 +278,7 @@ describe("ProjectTitleService", () => {
 				},
 			],
 			fallbackTitle: "Untitled project",
+			payer: INPUT.payer,
 			prompt: "   ",
 			userId: "user_1",
 		});

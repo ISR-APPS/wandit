@@ -82,6 +82,10 @@ export const appBuilds = pgTable(
 		// Total bytes of the build output. The task refuses more than 100 MB,
 		// so an integer holds it.
 		bytes: integer("bytes"),
+		// Gzip size in bytes of the stored output in R2
+		// (published/<project>/builds/<id>.json.gz). Null on a rollback row and
+		// after the prune deleted the object.
+		storedBytes: integer("stored_bytes"),
 		// Trigger.dev run id of the `publish-app` task.
 		triggerRunId: text("trigger_run_id"),
 		// Client key of the create request. A retried request with the same

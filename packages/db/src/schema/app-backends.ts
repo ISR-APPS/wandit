@@ -5,6 +5,7 @@
  */
 import { relations, sql } from "drizzle-orm";
 import {
+	integer,
 	pgEnum,
 	pgTable,
 	text,
@@ -68,11 +69,21 @@ export const appBackends = pgTable(
 		dbPasswordSecretId: uuid("db_password_secret_id"),
 		// Database host of the Supabase project.
 		dbHost: text("db_host"),
-		// When the idle pause suspended the project. On an `error` row: when
-		// the sweep paused its project or found it stopped.
+		// When the idle pause suspended the project. On an `error` or a
+		// `deleting` row: when the sweep paused its project or found it stopped.
 		pausedAt: timestamp("paused_at", { withTimezone: true }),
 		// Last activity the pause sweep uses.
 		lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
+		// Hosting is billed up to this time. Null while the row has no active
+		// time to bill. Writers use a JS Date (millisecond precision): the meter
+		// compares it with "=".
+		computeBilledThrough: timestamp("compute_billed_through", {
+			withTimezone: true,
+		}),
+		// UTC month (yyyy-mm) of mau_billed.
+		mauMonth: text("mau_month"),
+		// Auth users of mau_month that hosting events already billed.
+		mauBilled: integer("mau_billed").notNull().default(0),
 		// When teardown started. The row stays until the provider confirms.
 		deletingAt: timestamp("deleting_at", { withTimezone: true }),
 		// Dedupe key of the provision request.

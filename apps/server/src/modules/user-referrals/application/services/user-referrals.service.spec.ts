@@ -1,6 +1,7 @@
 import {
 	type ProductSettings,
 	USER_REFERRAL_ACTIVATION_CAP,
+	USER_REFERRAL_PAID_CAP,
 	userReferralCodeSchema,
 } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
@@ -37,7 +38,10 @@ function daysBefore(days: number): Date {
 }
 
 /** Settings as ProductSettingsService gives them: the three amounts are centi-credits. */
-function productSettings(userReferralsEnabled: boolean): ProductSettings {
+function productSettings(
+	userReferralsEnabled: boolean,
+	starterPassRequired = true,
+): ProductSettings {
 	return {
 		dzdPerUsdRate: 27_000,
 		emailAuthEnabled: false,
@@ -48,8 +52,8 @@ function productSettings(userReferralsEnabled: boolean): ProductSettings {
 		organizationsEnabled: false,
 		paidSubscriptionsEnabled: true,
 		signupGrantCredits: 2000,
-		signupGrantEnabled: true,
-		starterPassRequired: false,
+		signupGrantEnabled: false,
+		starterPassRequired,
 		topupsEnabled: false,
 		updatedAt: "2026-11-01T10:00:00.000Z",
 		updatedByUserId: null,
@@ -97,6 +101,19 @@ function payingActivationRow(
 	});
 }
 
+/** A referral of REFERRER with its paid reward granted at `paidGrantedAt`. It uses one paid cap slot. */
+function payingPaidRewardRow(
+	index: number,
+	paidGrantedAt: Date,
+): UserReferralRow {
+	return referralRow({
+		firstPaidAt: new Date(paidGrantedAt.getTime() - 7 * MS_PER_DAY),
+		id: `referral-earlier-${index}`,
+		paidGrantedAt,
+		referredUserId: `user-earlier-${index}`,
+	});
+}
+
 // SAFETY: the in-memory store and the fake credits pass this value through and never read it.
 const fakeTransaction = {} as UserReferralsTransaction;
 
@@ -110,8 +127,6 @@ class InMemoryUserReferralsStore implements UserReferralsStore {
 	readonly affiliateUserIds = new Set<string>();
 	/** Users with a paid personal plan or top-up and no refund. */
 	readonly livePaymentUserIds = new Set<string>();
-	/** Users with a real payment that has no mark yet. */
-	readonly paidUserIds = new Set<string>();
 
 	transaction<T>(work: (tx: UserReferralsTransaction) => Promise<T>) {
 		return work(fakeTransaction);
@@ -196,10 +211,41 @@ class InMemoryUserReferralsStore implements UserReferralsStore {
 		for (const row of this.referrals) {
 			if (
 				row.firstPaidAt === null &&
-				this.paidUserIds.has(row.referredUserId)
+				this.livePaymentUserIds.has(row.referredUserId)
 			) {
 				row.firstPaidAt = now;
 			}
+		}
+	}
+
+	async clearFirstPayment(referralId: string) {
+		const row = this.referrals.find((item) => item.id === referralId);
+
+		if (row && row.paidGrantedAt === null) {
+			row.firstPaidAt = null;
+		}
+	}
+
+	async listPaidRewardRevokeCandidates(input: {
+		grantedAfter: Date;
+		after: UserReferralCursor | null;
+		limit: number;
+	}) {
+		return this.firstPage(
+			input.after,
+			(row) =>
+				row.paidGrantedAt !== null &&
+				row.paidGrantedAt > input.grantedAfter &&
+				row.paidCredits > 0 &&
+				!this.livePaymentUserIds.has(row.referredUserId),
+		);
+	}
+
+	async closePaidRewardAtZero(referralId: string) {
+		const row = this.referrals.find((item) => item.id === referralId);
+
+		if (row && row.paidGrantedAt !== null && row.paidCredits > 0) {
+			row.paidCredits = 0;
 		}
 	}
 
@@ -239,6 +285,16 @@ class InMemoryUserReferralsStore implements UserReferralsStore {
 				row.activatedAt !== null &&
 				row.activatedAt > since &&
 				row.activationCredits > 0,
+		).length;
+	}
+
+	async countPayingPaidRewards(referrerUserId: string, since: Date) {
+		return this.referrals.filter(
+			(row) =>
+				row.referrerUserId === referrerUserId &&
+				row.paidGrantedAt !== null &&
+				row.paidGrantedAt > since &&
+				row.paidCredits > 0,
 		).length;
 	}
 
@@ -308,16 +364,26 @@ type GrantCall = {
 	options: Parameters<CreditsService["grant"]>[2];
 };
 
-function createHarness(input: { enabled?: boolean } = {}) {
+type RevokeCall = {
+	owner: Parameters<CreditsService["revoke"]>[0];
+	/** Centi-credits. */
+	amount: number;
+	options: Parameters<CreditsService["revoke"]>[2];
+};
+
+function createHarness(
+	input: { enabled?: boolean; starterPassRequired?: boolean } = {},
+) {
 	const store = new InMemoryUserReferralsStore();
 	const grants: GrantCall[] = [];
+	const revokes: RevokeCall[] = [];
 	/** Idempotency keys for which the fake `grant` throws, as a ledger failure does. */
 	const failingGrantKeys = new Set<string>();
 	/** Settled net consumption in centi-credits. A user with an in-flight hold has no entry. */
 	const consumedByUser = new Map<string, number>();
 	const credits: Pick<
 		CreditsService,
-		"grant" | "settledNetConsumedCentiCreditsByUser"
+		"grant" | "revoke" | "settledNetConsumedCentiCreditsByUser"
 	> = {
 		grant: async (owner, amount, options) => {
 			// The real service refuses an amount of 0, so a zero reward must never get here.
@@ -346,6 +412,26 @@ function createHarness(input: { enabled?: boolean } = {}) {
 				userId: owner.type === "user" ? owner.userId : null,
 			} satisfies CreditLedgerRow;
 		},
+		revoke: async (owner, amount, options = {}) => {
+			// The real service refuses an amount of 0, so a zero reward must never get here.
+			if (amount <= 0) {
+				throw new Error("Credit amount must be a positive integer");
+			}
+
+			revokes.push({ amount, options, owner });
+
+			return {
+				bucket: options.bucket ?? "topup",
+				createdAt: NOW,
+				delta: -amount,
+				id: `ledger-revoke-${revokes.length}`,
+				idempotencyKey: options.idempotencyKey ?? null,
+				kind: "revoke",
+				meta: {},
+				organizationId: null,
+				userId: owner.type === "user" ? owner.userId : null,
+			} satisfies CreditLedgerRow;
+		},
 		settledNetConsumedCentiCreditsByUser: async (userIds) =>
 			new Map(
 				userIds.flatMap((userId) => {
@@ -356,7 +442,8 @@ function createHarness(input: { enabled?: boolean } = {}) {
 			),
 	};
 	const settings: Pick<ProductSettingsService, "get"> = {
-		get: async () => productSettings(input.enabled ?? true),
+		get: async () =>
+			productSettings(input.enabled ?? true, input.starterPassRequired ?? true),
 	};
 
 	store.codes.set(REFERRER, REFERRER_CODE);
@@ -367,6 +454,7 @@ function createHarness(input: { enabled?: boolean } = {}) {
 		consumedByUser,
 		failingGrantKeys,
 		grants,
+		revokes,
 		service: new UserReferralsService(store, credits, settings),
 		store,
 	};
@@ -377,6 +465,12 @@ describe("UserReferralsService.claim", () => {
 	it.each([
 		{
 			arrange: () => createHarness({ enabled: false }),
+			code: REFERRER_CODE,
+			reason: "disabled",
+		},
+		// The admin switch is on, but the Starter pass gate is off.
+		{
+			arrange: () => createHarness({ starterPassRequired: false }),
 			code: REFERRER_CODE,
 			reason: "disabled",
 		},
@@ -480,19 +574,27 @@ describe("UserReferralsService.claim", () => {
 });
 
 describe("UserReferralsService.runSweep", () => {
-	it("pays nothing and marks nothing while the program is off", async () => {
+	it.each([
+		{ enabled: false, starterPassRequired: true },
+		{ enabled: true, starterPassRequired: false },
+	])("pays nothing and marks nothing with the switch $enabled and the Starter pass gate $starterPassRequired", async ({
+		enabled,
+		starterPassRequired,
+	}) => {
 		const { consumedByUser, grants, service, store } = createHarness({
-			enabled: false,
+			enabled,
+			starterPassRequired,
 		});
 		store.referrals.push(
 			referralRow({ activatedAt: daysBefore(1), friendGrantedAt: null }),
 		);
-		store.paidUserIds.add(FRIEND);
+		store.livePaymentUserIds.add(FRIEND);
 		consumedByUser.set(FRIEND, 5000);
 
 		await expect(service.runSweep(NOW)).resolves.toEqual({
 			activated: 0,
 			delivered: 0,
+			revoked: 0,
 		});
 		expect(grants).toEqual([]);
 		expect(store.referrals[0]).toEqual(
@@ -628,50 +730,28 @@ describe("UserReferralsService.runSweep", () => {
 		]);
 	});
 
-	// Money rule: the paid reward waits 7 days after the first payment mark,
-	// and it needs a personal payment with no refund at that time.
+	// Money rule: the paid reward waits 7 days after the first payment mark.
 	it.each([
-		{
-			daysSinceMark: 6,
-			hasLivePayment: true,
-			paidCredits: 10_000,
-			isStamped: false,
-		},
-		{
-			daysSinceMark: 7,
-			hasLivePayment: true,
-			paidCredits: 10_000,
-			isStamped: true,
-		},
-		{
-			daysSinceMark: 7,
-			hasLivePayment: false,
-			paidCredits: 0,
-			isStamped: true,
-		},
-	])("paid reward after $daysSinceMark days, live payment $hasLivePayment: $paidCredits centi-credits", async ({
+		{ daysSinceMark: 6, isStamped: false },
+		{ daysSinceMark: 7, isStamped: true },
+	])("paid reward after $daysSinceMark days with a live payment: stamped $isStamped", async ({
 		daysSinceMark,
-		hasLivePayment,
 		isStamped,
-		paidCredits,
 	}) => {
 		const { grants, service, store } = createHarness();
 		store.referrals.push(
 			referralRow({ firstPaidAt: daysBefore(daysSinceMark) }),
 		);
-
-		if (hasLivePayment) {
-			store.livePaymentUserIds.add(FRIEND);
-		}
+		store.livePaymentUserIds.add(FRIEND);
 
 		await service.runSweep(NOW);
 
 		expect(store.referrals[0]).toMatchObject({
-			paidCredits,
+			paidCredits: 10_000,
 			paidGrantedAt: isStamped ? NOW : null,
 		});
 		expect(grants).toEqual(
-			isStamped && paidCredits > 0
+			isStamped
 				? [
 						expect.objectContaining({
 							amount: 10_000,
@@ -679,6 +759,129 @@ describe("UserReferralsService.runSweep", () => {
 						}),
 					]
 				: [],
+		);
+	});
+
+	// Bug fix: a refund in the hold closed the paid reward at 0, so a later real payment earned nothing.
+	it("clears the payment mark after a refund in the hold, and a later live payment marks the row again", async () => {
+		const { grants, service, store } = createHarness();
+		store.referrals.push(referralRow({ firstPaidAt: daysBefore(7) }));
+
+		await service.runSweep(NOW);
+
+		expect(store.referrals[0]).toMatchObject({
+			firstPaidAt: null,
+			paidCredits: 10_000,
+			paidGrantedAt: null,
+		});
+
+		store.livePaymentUserIds.add(FRIEND);
+		await service.runSweep(NOW);
+
+		expect(store.referrals[0]).toMatchObject({
+			firstPaidAt: NOW,
+			paidGrantedAt: null,
+		});
+		expect(grants).toEqual([]);
+	});
+
+	// Bug fix: a refund after the hold left the paid reward with the referrer.
+	// The revoke also runs while the program is off. A live payment keeps the reward.
+	it.each([
+		{ enabled: true, hasLivePayment: false, paidCreditsAfter: 0 },
+		{ enabled: false, hasLivePayment: false, paidCreditsAfter: 0 },
+		{ enabled: true, hasLivePayment: true, paidCreditsAfter: 10_000 },
+	])("keeps $paidCreditsAfter centi-credits of a paid reward with the switch $enabled and a live payment $hasLivePayment", async ({
+		enabled,
+		hasLivePayment,
+		paidCreditsAfter,
+	}) => {
+		const { revokes, service, store } = createHarness({ enabled });
+		store.referrals.push(
+			referralRow({
+				firstPaidAt: daysBefore(37),
+				paidGrantedAt: daysBefore(30),
+			}),
+		);
+
+		if (hasLivePayment) {
+			store.livePaymentUserIds.add(FRIEND);
+		}
+
+		await service.runSweep(NOW);
+		// The second run must not take the same reward back again.
+		await service.runSweep(NOW);
+
+		expect(store.referrals[0]?.paidCredits).toBe(paidCreditsAfter);
+		expect(revokes).toEqual(
+			hasLivePayment
+				? []
+				: [
+						{
+							amount: 10_000,
+							options: {
+								bucket: "promo",
+								idempotencyKey: "user-referral:referral-1:paid:revoke",
+								meta: {
+									reason: "user_referral_reward_revoke",
+									referralId: "referral-1",
+								},
+							},
+							owner: userOwner(REFERRER),
+						},
+					],
+		);
+	});
+
+	// Money rule: the cap of paying paid rewards per referrer in a rolling 30 days.
+	// Over the cap, the reward becomes 0 and gets its stamp with no grant.
+	it.each([
+		{
+			earlierPaidRewards: USER_REFERRAL_PAID_CAP - 1,
+			earlierOutsideWindow: 0,
+			paidCredits: 10_000,
+		},
+		{
+			earlierPaidRewards: USER_REFERRAL_PAID_CAP,
+			earlierOutsideWindow: 0,
+			paidCredits: 0,
+		},
+		// One earlier paid reward is 31 days old, so it is out of the rolling 30 days.
+		{
+			earlierPaidRewards: USER_REFERRAL_PAID_CAP,
+			earlierOutsideWindow: 1,
+			paidCredits: 10_000,
+		},
+	])("pays $paidCredits centi-credits after $earlierPaidRewards paying paid rewards, $earlierOutsideWindow older than 30 days", async ({
+		earlierPaidRewards,
+		earlierOutsideWindow,
+		paidCredits,
+	}) => {
+		const { grants, service, store } = createHarness();
+
+		for (let index = 0; index < earlierPaidRewards; index += 1) {
+			const row = payingPaidRewardRow(
+				index,
+				daysBefore(index < earlierOutsideWindow ? 31 : 3),
+			);
+			store.referrals.push(row);
+			// A live payment keeps each earlier reward out of the revoke walk.
+			store.livePaymentUserIds.add(row.referredUserId);
+		}
+
+		store.referrals.push(
+			referralRow({ firstPaidAt: daysBefore(7), id: "referral-new" }),
+		);
+		store.livePaymentUserIds.add(FRIEND);
+
+		await service.runSweep(NOW);
+
+		expect(store.referrals.at(-1)).toMatchObject({
+			paidCredits,
+			paidGrantedAt: NOW,
+		});
+		expect(grants.map((grant) => grant.amount)).toEqual(
+			paidCredits > 0 ? [paidCredits] : [],
 		);
 	});
 

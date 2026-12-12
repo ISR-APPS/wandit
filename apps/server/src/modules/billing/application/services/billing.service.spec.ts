@@ -246,12 +246,11 @@ describe("BillingService top-up checkout", () => {
 			bonusCredits,
 			customerId: "cus_1",
 			organizationId: null,
-			requestThreeDSecure: false,
 			userId: user.id,
 		});
 	});
 
-	it("sells the Starter pass at 1 USD for 10 credits with 3-D Secure when the pool needs it", async () => {
+	it("sells the Starter pass at 1 USD for 21 credits with no bonus when the pool needs it", async () => {
 		const { attempts, provider, service } = setup({
 			starterPassRequired: true,
 		});
@@ -259,13 +258,13 @@ describe("BillingService top-up checkout", () => {
 		await service.topup(user, { starterPass: true });
 
 		expect(attempts.rows).toMatchObject([
-			{ amountUsdCents: 100, credits: 1_000 },
+			{ amountUsdCents: 100, credits: 2_100 },
 		]);
 		expect(provider.createTopupCheckout).toHaveBeenCalledWith(
 			expect.objectContaining({
 				amountUsdCents: 100,
-				baseCredits: 10,
-				requestThreeDSecure: true,
+				baseCredits: 21,
+				bonusCredits: 0,
 			}),
 		);
 	});

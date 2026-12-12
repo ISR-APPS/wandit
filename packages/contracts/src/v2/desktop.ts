@@ -294,6 +294,17 @@ export type DesktopBuildErrorCode = z.infer<typeof desktopBuildErrorCodeSchema>;
 export const DESKTOP_BUILD_CREDITS = 25;
 
 /**
+ * GitHub price of one runner minute per platform, in USD micros
+ * (https://docs.github.com/en/billing/reference/actions-runner-pricing).
+ * The desktop-build task records billed minutes x this price as the vendor
+ * cost of a build. The user price stays DESKTOP_BUILD_CREDITS.
+ */
+export const DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE = {
+	macos: 62_000,
+	windows: 10_000,
+} as const satisfies Record<DesktopPlatform, number>;
+
+/**
  * Name of the app on Windows and macOS. It is the window title, the Start
  * menu entry, the install folder, and the `.app` name. Letters of any script,
  * digits, space, `.`, `_`, and `-`. No quote, `$`, or control character:
@@ -507,11 +518,15 @@ export type GithubWorkflowRun = z.infer<typeof githubWorkflowRunSchema>;
 
 /**
  * The fields of `GET .../actions/runs/{id}/jobs` that the desktop task
- * reads after a failed run: the step names and their conclusions.
+ * reads after a run: the job times, and the step names and their conclusions.
  */
 export const githubWorkflowJobsSchema = z.object({
 	jobs: z.array(
 		z.object({
+			/** When the runner started the job. GitHub bills the job from this time. */
+			started_at: z.iso.datetime({ offset: true }).nullish(),
+			/** When the job ended. Null while the job runs. GitHub bills the job until this time. */
+			completed_at: z.iso.datetime({ offset: true }).nullish(),
 			// Optional in the GitHub schema. A job without steps has no failed step.
 			steps: z
 				.array(
@@ -525,3 +540,6 @@ export const githubWorkflowJobsSchema = z.object({
 		}),
 	),
 });
+
+/** TypeScript jobs answer of one workflow run. */
+export type GithubWorkflowJobs = z.infer<typeof githubWorkflowJobsSchema>;

@@ -63,7 +63,7 @@
 	},
 	"devicePreview": {
 		"start": "Turn on",
-		"startHint": "Stream a real phone with Expo Go in your browser. It uses your device minutes, which come with the first top-up.",
+		"startHint": "Stream a real phone with Expo Go in your browser. Each device minute costs {credits} credits.",
 		"starting": "Starting the device…",
 		"timeLeft": "{time} left",
 		"idleWarning": "The device stops in {seconds} s without activity.",
@@ -294,6 +294,8 @@
 		"noCredits": "When your credits run out, the AI calls of your app stop until you add credits.",
 		"monthCredits": "Credits this month",
 		"monthRequests": "AI calls this month",
+		"monthBudget": "Budget this month",
+		"budgetHint": "The AI calls of your app stop at this budget. Change it in Settings, Spending limits.",
 		"keyUpdated": "Key updated {date}",
 		"models": "Models",
 		"modelsHint": "The agent picks one of these models for each AI feature.",
@@ -477,6 +479,7 @@
 			"GITHUB_LINKER_NO_ACCESS": "The person who linked this repository cannot write to it now.",
 			"GITHUB_PUSH_REJECTED": "GitHub refused the last push, for example because of a branch protection rule.",
 			"GITHUB_WORKFLOW_CHANGED": "The sync stopped: the agent changed a file in .github/workflows. Make workflow changes on GitHub.",
+			"GITHUB_REPO_TOO_LARGE": "The GitHub repository is too large to copy into Wandit (limit 300 MB). Remove the large files from the GitHub history, then push again.",
 			"GITHUB_SYNC_FAILED": "The last sync failed. Wandit tries again soon."
 		}
 	},
@@ -506,6 +509,9 @@
 		"monthlyLimit": "Monthly limit",
 		"monthlyNone": "No limit",
 		"monthlyHelp": "New turns stop when this project uses this number of credits in one month. Empty means no limit.",
+		"appAiMonthlyLimit": "App AI monthly budget",
+		"appAiMonthlyDefault": "Default",
+		"appAiMonthlyHelp": "The AI calls of your app stop when they use this number of credits in one month. Empty means the default of 100 credits.",
 		"creditsUnit": "credits",
 		"limitsInvalid": "Use a number of credits from 0.01, with 2 decimals at most. The limit per turn is 2,500 credits at most.",
 		"limitsSave": "Save limits",
@@ -811,6 +817,7 @@
 			"projectCap": "This project reached its credit cap.",
 			"turnTimeout": "This build ran for 55 minutes, so it stopped. Your changes are saved. Send Continue to go on.",
 			"dailyCap": "You reached today's AI limit. It resets at 00:00 UTC.",
+			"memberLimit": "You reached your monthly credit limit for this workspace. Ask an admin to raise it.",
 			"tooManyTurns": "Too many turns run at the same time. Wait for one to finish.",
 			"approvalPending": "Answer the open approval card first.",
 			"modelDenied": "This model is not available. Choose another model.",
@@ -931,6 +938,7 @@
 			"failed": "Failed"
 		},
 		"liveHint": "The publish continues when you close this panel.",
+		"hostingNote": "A live app uses credits each day: a small hosting fee plus its traffic.",
 		"open": "Open the live app",
 		"unpublish": "Unpublish",
 		"history": "Earlier versions",
@@ -957,6 +965,7 @@
 			"internal": "An error occurred during the publish. Try again."
 		},
 		"suspension": "Wandit staff suspended this app. Reason: {reason}. Contact support to learn more.",
+		"suspensionBilling": "This app is offline because the account has no credits left. Add credits. If the app is still offline one hour after the top-up, contact support.",
 		"suspensionReasons": {
 			"abuse_phishing": "a fake login, bank, or wallet page",
 			"abuse_malware": "malware or a harmful download",
@@ -1111,7 +1120,7 @@
 			"gate_unavailable": "The safety check could not run. Try again in a few minutes.",
 			"ci_start_failed": "The build service did not start the build. Try again.",
 			"ci_failed": "The build failed. Try again.",
-			"self_test_failed": "The app did not open its data in the build test. Ask Wandit in the chat to fix the migrations, then build again.",
+			"self_test_failed": "The app did not open its data in the build test. Ask Wandit in the chat to fix the migrations, then build again. The build ran to the end, so its credits are not refunded.",
 			"artifact_invalid": "The build ended without a valid installer. Try again.",
 			"signing_failed": "The update signature could not be made. Try again.",
 			"upload_failed": "The upload of the installer failed. Try again.",

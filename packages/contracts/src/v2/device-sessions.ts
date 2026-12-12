@@ -3,7 +3,8 @@
  * routes of the API, the Appetize and Expo answers that the server reads, and
  * the Appetize JS SDK events that the web reads. The API controller and the
  * web device panel use the route schemas. The server Appetize client and the
- * upload script parse the vendor answers.
+ * upload script parse the vendor answers. It also holds the price of one
+ * device minute: the server bills it and the web device panel shows it.
  *
  * Covered vendor paths:
  * - GET  https://exp.host/--/api/v2/versions (the Expo Go builds of each SDK)
@@ -12,7 +13,22 @@
  * - GET  https://api.appetize.io/v2/sessions?sessionToken=
  */
 import { z } from "zod";
+import { vendorCostToCentiCredits } from "../v1/billing";
 import { uuidSchema } from "../v1/shared/primitives";
+
+/**
+ * Appetize price of one device minute above the plan minutes: $0.06, in USD micros.
+ * ESTIMATE until the Appetize invoice confirms it. The evidence row records it as the contract rate.
+ */
+export const APPETIZE_USD_MICROS_PER_MINUTE = 60_000;
+
+/**
+ * Price of one device minute in centi-credits: 72 cc, so 0.72 credit.
+ * It is the Appetize rate plus 20 percent at the sale price of a credit (founder rule F2).
+ */
+export const DEVICE_MINUTE_CENTI_CREDITS = vendorCostToCentiCredits(
+	APPETIZE_USD_MICROS_PER_MINUTE,
+);
 
 /** Platform of one device session. It picks the Expo Go build and the Appetize device. */
 export const devicePlatformSchema = z.enum(["ios", "android"]);

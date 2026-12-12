@@ -21,6 +21,7 @@ import {
 	Optional,
 } from "@nestjs/common";
 import {
+	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	type AppLanguage,
 	type AppProject,
 	type ChatCostResponse,
@@ -31,6 +32,7 @@ import {
 	type ProductSettings,
 	type ProjectChatListResponse,
 	type ProjectCostCaps,
+	STANDARD_MODEL_IDS,
 	type TurnErrorData,
 	turnErrorDataSchema,
 	type UpdateProjectCostCapsRequest,
@@ -40,6 +42,7 @@ import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
 import { getErrorMessage } from "@wandit/observability/error";
 
 import { AnalyticsService } from "../../../../infrastructure/analytics/analytics.service";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import {
 	creditPayerOf,
@@ -176,6 +179,9 @@ export class AppProjectsService {
 		private readonly settings: {
 			get(): Promise<Pick<ProductSettings, "v2DisabledModels">>;
 		},
+		/** The paid-owner rule of the create check: a payer that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 		/** Nest passes nothing, so the API gets the catalog and the archive folder. */
 		@Optional()
 		private readonly starterTemplates: StarterTemplateSource = STARTER_TEMPLATE_SOURCE,
@@ -184,6 +190,7 @@ export class AppProjectsService {
 	/**
 	 * `POST /v2/projects` and the MCP `create_project` tool. Answers the ids of the project,
 	 * its first chat, and the first builder turn (null when the turn could not start).
+	 * A payer that is not a paid owner gets 403 V2_MODEL_NEEDS_TOPUP for a model that is not standard, before any row.
 	 * A second create with the same `request.ids` fails on the project primary key, before any credit hold.
 	 */
 	async create(
@@ -206,12 +213,19 @@ export class AppProjectsService {
 		const templateProfile = TEMPLATE_PROFILES[body.targetPlatform];
 
 		assertWanditHostedAttachments(scope.actorUserId, body.attachments);
-		// Before any row: an unpriced or disabled model must not leave a project
-		// whose first turn already failed.
+		// Before any row: a model that is unpriced, disabled, or not standard for a
+		// payer that is not a paid owner must not leave a project whose first turn already failed.
+		const isStandardModelsOnly = !(await this.paidOwners.isPaidOwner(
+			subjectPayer(meteringSubjectFrom(scope)),
+		));
 		const model = resolvePickableModel(
 			body.model,
-			this.v2Env.V2_DEFAULT_MODEL ?? null,
+			// A payer that is not a paid owner never falls to a premium V2_DEFAULT_MODEL.
+			isStandardModelsOnly
+				? STANDARD_MODEL_IDS[0]
+				: (this.v2Env.V2_DEFAULT_MODEL ?? null),
 			(await this.settings.get()).v2DisabledModels,
+			isStandardModelsOnly,
 		);
 
 		await this.assertPayerHasCredits(scope);
@@ -688,6 +702,7 @@ export class AppProjectsService {
 			row ?? {
 				monthlyCapCredits: null,
 				perTurnCapCredits: DEFAULT_PER_TURN_CAP_CREDITS,
+				appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 			}
 		);
 	}

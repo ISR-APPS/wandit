@@ -3,6 +3,7 @@ import {
 	earnedTrophyIds,
 	TROPHIES,
 	TROPHY_LEVELS,
+	TROPHY_POINTS,
 	type TrophyFacts,
 	trophyLevelFor,
 } from "./trophies";
@@ -74,5 +75,17 @@ describe("catalog rules", () => {
 		const minPoints = TROPHY_LEVELS.map((level) => level.minPoints);
 		expect(minPoints).toEqual([...minPoints].sort((a, b) => a - b));
 		expect(new Set(minPoints).size).toBe(minPoints.length);
+	});
+
+	// A catalog edit that removes trophies or lowers points must not make the top level impossible for a new user.
+	// A new user signs up after TROPHY_EARLY_ADOPTER_BEFORE, so the early adopter points do not count.
+	it("gives enough points to reach the top level", () => {
+		const catalogPoints = TROPHIES.filter(
+			(trophy) => trophy.fact !== "earlyAdopter",
+		).reduce((sum, trophy) => sum + TROPHY_POINTS[trophy.rarity], 0);
+		const topLevelPoints = Math.max(
+			...TROPHY_LEVELS.map((level) => level.minPoints),
+		);
+		expect(catalogPoints).toBeGreaterThanOrEqual(topLevelPoints);
 	});
 });

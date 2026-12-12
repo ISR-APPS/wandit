@@ -280,6 +280,10 @@ service checks the scope:
   400 `V2_MODEL_DENIED` (`resolvePickableModel`). So does a model in the
   admin setting `v2DisabledModels`. A default model with no
   price row answers 503 `V2_MODEL_UNPRICED` (a deploy error).
+  A payer that is not a paid owner (`PaidOwnerRepository.isPaidOwner`)
+  runs only `STANDARD_MODEL_IDS`: another model, picked or locked, answers
+  403 `V2_MODEL_NEEDS_TOPUP` before the hold. Its send with no model and
+  no lock runs `STANDARD_MODEL_IDS[0]`, not `V2_DEFAULT_MODEL`.
   The first turn of a chat locks its model tier. The lock is the model of
   the newest turn row of the chat that has one (`findLockedModelByChat`).
   `baseModelIdOf` maps a Fast row `<id>-fast` to its tier model `<id>`.
@@ -377,7 +381,7 @@ member):
   `templates/mobile-app/template_version`, a mobile create answers 503
   `MOBILE_TEMPLATE_UNAVAILABLE` and writes nothing. The service reads the
   files once, at boot. Then it checks attachments, the optional `model`
-  (the turn rule: 400 `V2_MODEL_DENIED` before any row), and the settled balance, and writes the project row (`engine = 'v2_app'`), the
+  (the turn rule: 400 `V2_MODEL_DENIED` or 403 `V2_MODEL_NEEDS_TOPUP` before any row), and the settled balance, and writes the project row (`engine = 'v2_app'`), the
   first chat, the first user message, and the `builder_sessions` row in
   one transaction. The first builder turn starts right after the commit
   and adopts that message row — a failed turn still answers 201 with
@@ -676,26 +680,37 @@ Without `PREVIEW_DOMAIN`, the task still sends the email settings, but it skips 
 It marks the row `active`.
 A failure writes `status = error`, the `failure_*` columns, and a Sentry event: `backend_provision_failed`, `backend_provision_timeout`, `backend_provision_unconfigured`, `backend_base_schema_missing`.
 When the sandbox runs, the run then writes the backend values to its `.env` (see "Backend values" above).
-Before the insert, the D3 entitlement checks the payer's plan (see "Backend lifecycle").
+Before the insert, `BackendsService` checks the paid-owner backend limit of the payer (see "Backend lifecycle").
 
 ## Backend lifecycle (WANDIT-184)
 
-Every number here is a provisional D3 default in `BACKEND_DEFAULTS`
-(`domain/backend-lifecycle.ts`); WANDIT-153 replaces them. The full
-description and the operator steps are in `docs/v2/backend-lifecycle.md`.
+The windows and limits are in `BACKEND_DEFAULTS` (`domain/backend-lifecycle.ts`);
+the idle windows are provisional D3 defaults. The hosting rates are in
+`domain/backend-hosting.ts`. The full description and the operator steps
+are in `docs/v2/backend-lifecycle.md`.
 
 - Activity: `touchActive` stamps `last_active_at` of an `active` row at
   every turn end, every publish that went live, every Cloud tab panel
   read, and every agent backend tool call. A failed stamp only logs.
 - Pause sweep: the Trigger task `backend-pause-sweep` (03:00 UTC, own
-  queue at 1, one attempt, PRODUCTION and STAGING only) pauses at most 50
-  `active` backends idle for 7 days (30 days with a live `deployments`
+  queue at 1, one attempt, `maxDuration` 3600 s). With billing on, it
+  first bills the hosting (`trigger/backend-hosting-meter.ts`, a 30 minute
+  budget). With billing on, it also pauses the `active` backends of a payer
+  with a settled balance of 0 or less, also of a published app. Then it
+  pauses the backends idle for 7 days (30 days with a live `deployments`
   row; env `BACKEND_IDLE_DAYS`, `BACKEND_IDLE_DAYS_PUBLISHED`). It calls
   `POST /v1/projects/{ref}/pause`, then the CAS `markPaused`, then the
-  audit row `backend.paused`.
+  audit row `backend.paused` with the reason `no_credits` or `idle`. Each
+  capped step takes at most 500 rows (`sweepBatchCap`). In DEVELOPMENT it
+  runs only the steps that a restore can undo. There it pauses idle
+  backends, but it never bills, never pauses for no credits, never
+  deletes, and never stops the backend of a published app. PREVIEW runs no
+  step.
 - Delete: the project delete moves the row to `deleting` and pauses the
-  project. The same sweep deletes at most 50 `deleting` backends 7 days
-  later: `DELETE /v1/projects/{ref}` (404 counts as done), `markDeleted`
+  project. The sweep pauses a `deleting` project that still runs and marks
+  the row (`markDeletingProjectStopped`). In PRODUCTION and STAGING it
+  deletes at most 500 `deleting` backends 7 days later:
+  `DELETE /v1/projects/{ref}` (404 counts as done), `markDeleted`
   (the row keeps `deleting` and loses its ref: the terminal state), and
   the audit row `backend.deleted`. The sweep also moves the backend of a
   project deleted more than a day ago to `deleting` when the delete step
@@ -713,11 +728,17 @@ description and the operator steps are in `docs/v2/backend-lifecycle.md`.
 - Entitlement: `provisionBackend` counts the payer's `creating`,
   `active`, `paused`, and `restoring` backends on live projects and
   refuses at the paid-owner limit (`backendLimitFor`: free owner 0, paid
-  personal owner 1, paid team 1000) with 403 `BACKEND_LIMIT_REACHED`. The count and the
+  personal owner 1, paid team 10) with 403 `BACKEND_LIMIT_REACHED`. The count and the
   insert run under one advisory lock per payer. Project creation then goes on without a
   backend. `BACKEND_LIMIT_OFF=true` skips the limit; set it only on staging or on a local API for tests; production forces it off.
-- Billing: no `backend_provision` or `backend_hosting` operation yet; see
-  the doc for what a later issue must do.
+- Billing: the operation `backend_hosting` bills each running minute at
+  the Supabase cost plus 20 percent (`vendorCostToCentiCredits`). The
+  meter writes one `reconciled` event per backend and UTC day through
+  `MeteringService.recordPostpaidUsage`. Its key is
+  `backend-hosting:<ref>:<window start ISO>`. The cursor is
+  `app_backends.compute_billed_through`. A Nano hour costs 36 cc. `POST
+  cloud/backend` and `POST cloud/backend/restore` answer 402 to a payer
+  with a settled balance of 0 or less.
 
 ## Project secrets (WANDIT-185)
 
@@ -809,12 +830,15 @@ Backend state:
 - `POST backend` calls `BackendsService.provisionBackend` and answers the
   row: no row gets one, an `error` row gets a new run, and any other row
   starts nothing. Unconfigured provisioning answers 503
-  `V2_ENV_MISSING`; a plan without a free slot answers 403
+  `V2_ENV_MISSING`; a payer with a settled balance of 0 or less answers
+  402 (`CreditsService.assertPayerCanSpend`, only for no row or an `error`
+  row); a plan without a free slot answers 403
   `BACKEND_LIMIT_REACHED` with `details: { plan, limit }`.
 - `POST backend/restore` calls `POST /projects/{ref}/restore`, then moves
   the row `paused` → `restoring` with the CAS `markRestoring`. A row in
-  another state answers as it is. A failed upstream call leaves the row
-  `paused`.
+  another state answers as it is. A payer with a settled balance of 0 or
+  less answers 402, and the row stays `paused`. A failed upstream call
+  leaves the row `paused`.
 - Every other route needs an `active` row with a ref: `paused` answers
   409 `BACKEND_PAUSED`, every other state 409 `BACKEND_NOT_READY`. An
   active row gets the activity stamp (`touchActive`).
@@ -974,7 +998,14 @@ warning. Every audit row of these routes goes through `AuditEventsService`
   `V2_ENV_MISSING`; without KV (and without `ALLOW_PUBLISH_WITHOUT_KV`)
   503 `PUBLISH_UNAVAILABLE`; with a negative settled balance 402; with no
   saved version 409 `PUBLISH_NO_VERSION`; with a live build 409
-  `PUBLISH_ACTIVE`. A publish costs no credits (WANDIT-178: no debit in P2).
+  `PUBLISH_ACTIVE`. The publish action costs no credits. The hourly
+  `app-hosting` task bills a live app after the fact. It debits one
+  `app_hosting` event per live app and UTC day, at the Cloudflare cost
+  plus 20 percent (`docs/v2/runbook.md`, "Hosting meter"). A payer with
+  no credits gets 7 days of grace. Then the task suspends the app with the
+  reason `billing`. A newest billed day of 1 credit or more suspends it at
+  once. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
+  that asks for credits. After a top-up, the next hourly run lifts it.
 - `POST /rollback` with `{ deploymentId, requestKey }` answers 202 and a
   `queued` build whose `sourceBuildId` names the stored output to upload
   again. Only a `superseded` or `unpublished` row comes back (409
@@ -1042,7 +1073,11 @@ slug pointer, ends the live row, and drains `published/<id>/builds/`.
 
 The Android card of the publish popover builds an APK of a mobile app on
 EAS. iOS joins with WANDIT-284 (D22). The price is 50 credits
-(`MOBILE_BUILD_ANDROID_CREDITS`, D23).
+(`MOBILE_BUILD_ANDROID_CREDITS`, D23), a fixed value price (founder answer
+G3). The hold needs a spendable balance that covers the full price (G6).
+The settle records the EAS cost of 1 USD
+(`EAS_ANDROID_BUILD_COST_USD_MICROS`) for the admin. A failure after the
+EAS start records the same cost on its refund.
 
 Routes under `/api/v2/projects/:projectId/mobile-builds`, behind
 `V2BuilderEnabledGuard`, `RedisRateLimitGuard`, and the workspace permission
@@ -1295,21 +1330,29 @@ One run does this, in order:
    runtime starts a fresh session: the SDK refuses a new prompt on it.
 10. Settles the hold from the `llm_proxy_requests` rows
     (`settleHoldFromRows` reads `LlmProxyRequestsRepository.sumByTurn`,
-    the `status = 'ok'` rows). `pricing` is `"direct"`, `finalCredits`
-    the `usdMicros` sum through `usdMicrosToCentiCredits`. The snapshot
-    carries `source: "llm_proxy_rows"`, `table: "llm-model-prices@7"`
+    the billed rows: `ok`, `client_aborted`, and `upstream_error` with
+    the reason `stream_failed`). Each proxy row bills the cost that the
+    AI gateway reports; the price table is the fallback for a row without
+    a gateway cost (F5). `pricing` is `"direct"`, `finalCredits`
+    the `usdMicros` sum through `usdMicrosToCentiCredits`, at the anchor
+    of the hold snapshot. The snapshot
+    carries `source: "llm_proxy_rows"`, `table: "llm-model-prices@8"`
     (`HARNESS_PRICE_TABLE_VERSION`), `checkpoints`, `modelId`, and
     `usdMicrosPerCredit`, and `rawUsage` the per-model sums. A
-    zero-spend turn with no checkpoints refunds in full instead.
+    turn with no spend (`isZeroSpend`: no row cost, no checkpoint, and no
+    row that waits for its gateway cost) refunds in full instead.
     `recordUsage` and the assistant metadata take the row token sums.
     The `done` frame carries the receipt: `credits` (cc), `modelId`,
     `inputTokens`, `outputTokens`, `cacheReadTokens`,
     `cacheWriteTokens`, and the payer's settled `balanceCredits` after
     the settle.
-    Failure still refunds — the refund pays back the reserve and every
+    A failure settles at the proxy-row sum like a stop (D42), for every
+    failure code (`closeHoldFromRows`). Only a turn with no spend, or a
+    dead run (`run_lost`, `host_lost`, the API cancel of a dead run, the
+    stranded-hold sweep), refunds the reserve and every
     `checkpoint:<id>:<n>` debit. A user Stop (cancel) keeps the file work,
-    so it settles at the proxy-row sum like a stop (D39). A Stop with no
-    spend and no checkpoints refunds in full. Before their last stream
+    so it settles at the proxy-row sum (D39), before the wip commit. A
+    Stop with no spend refunds in full. Before their last stream
     events, failure and cancel also store the assistant message with
     null metadata: the partial parts plus the `data-turn-error` part
     (failure) or the canceled `data-turn-done` part (cancel). A reload
@@ -1417,26 +1460,35 @@ releases per-turn clients (none today — connectors land in a follow-up).
   security scan. The input `depth` picks the Exa type: `standard` sends
   type `auto` (30 s timeout); `deep` sends type `deep` with a text
   `outputSchema` (60 s timeout) and returns the Exa `output.content` as
-  `answer`, cut to 4,000 chars. Each call reserves a fixed-price
-  `web_search` child under the turn hold (`WEB_SEARCH_CREDITS`, or
-  `DEEP_WEB_SEARCH_CREDITS` for deep; default prices; key
+  `answer`, cut to 4,000 chars. Each call holds the documented worst
+  case of its type as a `web_search` child under the turn hold
+  (`WEB_SEARCH_CREDITS`, 21 cc: 10 results with text, $0.017; or
+  `DEEP_WEB_SEARCH_CREDITS`, 27 cc: $0.022; key
   `builder-turn-web-search:<turnId>:<n>`). A success settles it at the
-  same price with the Exa `costDollars.total` as the provider cost, and
-  `rawUsage.exaSearchType` records the type; a failure or a throw refunds
-  it. At most 20 calls per turn (`BUILDER_MAX_WEB_SEARCHES_PER_TURN`), of
-  which at most 5 are deep (`BUILDER_MAX_DEEP_WEB_SEARCHES_PER_TURN`); the
-  text of each result is cut to 2,000 chars. The log line holds no query
-  text. A result keeps the Exa `favicon` only when it is an `https:` URL.
+  Exa `costDollars.total` plus 20 percent (`vendorCostToCentiCredits`).
+  Without a cost from Exa, or with a cost of 0, it settles at the hold.
+  `rawUsage.exaSearchType` records the type. A failure or a throw
+  refunds it. A refund keeps the cost of a search that Exa billed
+  (`refundWithProviderCost`). At most 20 calls per turn
+  (`BUILDER_MAX_WEB_SEARCHES_PER_TURN`), of which at most 5 are deep
+  (`BUILDER_MAX_DEEP_WEB_SEARCHES_PER_TURN`); the text of each result is
+  cut to 2,000 chars. The log line holds no query text. A result keeps
+  the Exa `favicon` only when it is an `https:` URL.
 - `web_fetch` reads one public web page as markdown through Firecrawl
   (`POST /v2/scrape`). The registry adds it only when `FIRECRAWL_API_KEY`
   exists, in build and Plan Mode turns, never in a security scan. The
   input is `publicWebUrlSchema`: a public http(s) URL of at most 500
   chars. A page in the Redis cache (`RedisWebPageCache`, 24 h, shared by
-  all users) costs nothing and does not count. Each other call reserves a
-  fixed-price `web_fetch` child under the turn hold (`WEB_FETCH_CREDITS`,
-  0.2 credit; key `builder-turn-web-fetch:<turnId>:<n>`). A success
-  settles it with the Firecrawl credit count as the provider cost; a
-  failure or a throw refunds it. At most 20 provider calls per turn
+  all users) costs nothing and does not count. Each other call holds the
+  documented worst case as a `web_fetch` child under the turn hold. The
+  hold is `WEB_FETCH_CREDITS`, 18 cc: a PDF of 5 pages, 6 Firecrawl
+  credits. Its key is `builder-turn-web-fetch:<turnId>:<n>`. A success
+  settles it at the Firecrawl cost plus 20 percent: `creditsUsed` x
+  `FIRECRAWL_USD_MICROS_PER_CREDIT` (2,500 uUSD). Without a cost, or with
+  a cost of 0, it settles at the hold. Sometimes Firecrawl reads and bills
+  a page that is not readable (an error page, an empty page). That call
+  also settles at its cost plus 20 percent. A read with no bill, or a
+  throw, refunds it. At most 20 provider calls per turn
   (`BUILDER_MAX_WEB_FETCHES_PER_TURN`). One answer holds 20,000 chars
   (`WEB_FETCH_PAGE_CHARS`), and `offset` gives the next part; the tool
   keeps at most 200,000 chars of a page. The log line holds only the host.
@@ -1445,11 +1497,14 @@ releases per-turn clients (none today — connectors land in a follow-up).
   computed styles, and the image and font files. The registry adds it only
   when `FIRECRAWL_API_KEY` exists, in a build turn of a web app. Firecrawl
   opens the source site; the sandbox gets only files, under
-  `/tmp/wandit/clone/<captureId>` and `public/clone/`. Each call
-  reserves a fixed-price `site_capture` child under the turn hold
-  (`SITE_CAPTURE_CREDITS`, 1 credit; key
-  `builder-turn-site-capture:<turnId>:<n>`). A failure or a throw refunds
-  it. The tool clones any public page, also a sign-in or payment page:
+  `/tmp/wandit/clone/<captureId>` and `public/clone/`. Each call holds
+  the documented worst case as a `site_capture` child under the turn hold
+  (`SITE_CAPTURE_CREDITS`, 12 cc: 2 viewports of at most 2 Firecrawl
+  requests; key `builder-turn-site-capture:<turnId>:<n>`). A capture
+  settles it at the Firecrawl cost of its scrapes plus 20 percent. When a
+  scrape sends no cost, or the sum is 0, it settles at the hold. A failure or a throw
+  refunds it. A failed capture keeps the cost of the scrapes that
+  Firecrawl billed (`refundWithProviderCost`). The tool clones any public page, also a sign-in or payment page:
   the users are business owners, and the audit row finds a user who abuses it. At most 3 calls per turn
   (`BUILDER_MAX_SITE_CAPTURES_PER_TURN`), and one capture stops after
   190 s. The worker downloads each file with `fetchPublicBytes`
@@ -1765,16 +1820,23 @@ Check order, per request:
    `claude-haiku-4-5-20251001` — what Claude Code sends for its aliases —
    is normalized to `anthropic/claude-haiku-4-5` before the check. An
    absent model means the default. A denied model gets 403
-   `V2_MODEL_DENIED` and a `model_denied` row.
+   `V2_MODEL_DENIED` and a `model_denied` row. When the token `model` is
+   not a Claude model, a body model with another base id also gets 403
+   `V2_MODEL_DENIED` (reason `turn_model:<id>`). This pin keeps a pool
+   with no top-up on its standard turn model.
 3. **Rate limit.** Redis `llm:rl:run:{runId}`, `INCR` + `PEXPIRE`, fixed
    60 s window, 120 requests per minute (ESTIMATE). Over the limit: 429
    `V2_RATE_LIMITED` with `retry-after: 60` and a `rate_limited` row.
 4. **Run cap.** Redis `llm:spend:run:{runId}` micros vs `capUsd`. Over:
-   402 `V2_RUN_CAP_REACHED` and a `cap_rejected` row. The runtime mints
-   `capUsd` as the lower of the per-turn cap and the payer's settled
-   balance at the turn start. When the balance is lower or equal, the turn stops
-   as `stopped_no_credits` at the first request over it, and the chat
-   shows the upgrade banner. Else it stops as `stopped_project_cap`.
+   402 `V2_RUN_CAP_REACHED` and a `cap_rejected` row. At the turn start,
+   the runtime mints `capUsd` as the lowest of three values: the per-turn
+   cap, the pool budget, and the rest of the monthly member limit. The pool
+   budget is the spendable balance of the payer plus the unspent hold of
+   this turn (`MeteringService.reportLiveSpend`). When the
+   pool sets the cap, the turn stops as `stopped_no_credits` at the first
+   request over it, and the chat shows the upgrade banner. When the member
+   limit sets it, the turn stops as `stopped_project_cap` with the failure
+   code `member_limit`. Else it stops as `stopped_project_cap`.
    `GENERATION_BILLING_MODE=off` skips this check.
 5. **Daily user cap.** Redis `llm:spend:user:{userId}:{yyyymmdd}` micros vs
    `LLM_PROXY_DAILY_USER_CAP_USD` ($50, ESTIMATE until
@@ -1849,8 +1911,7 @@ Env: `LLM_PROXY_SIGNING_KEY`, `V2_DEFAULT_MODEL`,
 `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, `OPENROUTER_API_KEY`,
 `PAPERINSTRUMENTS_API_KEY` (API only), `REDIS_URL`, `GENERATION_BILLING_MODE` (`off` skips the hold, the
 checkpoints, the settle, and the proxy run and daily spend caps; the env
-schema refuses `off` when `NODE_ENV=production`), `AI_USD_PER_CREDIT` (0.032, the credit
-anchor the settle uses), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`
+schema refuses `off` when `NODE_ENV=production`), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`
 (both unset: no Langfuse export), `LANGFUSE_BASE_URL` (unset →
 `https://cloud.langfuse.com`, the EU region). Logs carry ids, tokens
 counts, micros, and status — never a body, a token, or a provider key.
@@ -1960,11 +2021,18 @@ needs a stronger one. `AppAiGatewayService`
    many steps (a V1 chat turn, a page build) bills the base rates. The
    hold is an estimate, not a money limit: the settle can be above it. An unpriced model or no `AI_GATEWAY_API_KEY` answers 503
    `gateway_unavailable`.
-6. **Reserve.** `MeteringService.reserve("app_ai_gateway", ...)` for the
+6. **Reserve.** First the standard-model rule: when the project owner is
+   not a paid owner, a model outside `STANDARD_MODEL_IDS` answers 403
+   `model_not_allowed`, also with billing off. One check in
+   `AppAiAdmission.hold` covers chat, image, speech, transcription, and
+   video. Then `MeteringService.reserve("app_ai_gateway", ...)` for the
    payer of the project, with the key `app-ai:<requestId>`, at least 1
    centi-credit. No credits or the member credit limit answers 402
-   `insufficient_credits`. `GENERATION_BILLING_MODE=off` skips the reserve
-   and the settle.
+   `insufficient_credits`. The hold also stops at the monthly app AI
+   budget of the project: `appAiMonthlyCapCredits`, or
+   `APP_AI_DEFAULT_MONTHLY_CAP_CREDITS` (100 credits) when the owner set
+   no value. Above it, the answer is 402 `insufficient_credits`.
+   `GENERATION_BILLING_MODE=off` skips the reserve and the settle.
 7. **Forward.** The upstream body is the parsed object. `model` is set,
    `max_tokens` is clamped to `APP_AI_MAX_OUTPUT_TOKENS`, and a stream gets
    `stream_options.include_usage: true`. Without it, a stream carries no
@@ -2121,8 +2189,8 @@ The Seedance rates come from the token rule below:
 - `fixed` means that the model decides the sound. `audio: true` answers
   400. Audio does not change the price of any model.
 - The largest job is `bytedance/seedance-2.5` at `1080p` for 15 s:
-  8,785,185 USD micros, about 8.79 USD, or 27,454 centi-credits at
-  0.032 USD for one credit.
+  8,785,185 USD micros, about 8.79 USD, or 25,101 centi-credits at
+  0.035 USD for one credit.
 
 ### Media flow
 
@@ -2545,9 +2613,13 @@ minute), and `@RequireWorkspacePermission("project", "update")`.
 2. `APPETIZE_IOS_PUBLIC_KEY` or `APPETIZE_ANDROID_PUBLIC_KEY` is set, else
    503 `V2_ENV_MISSING`.
 3. The payer has minutes left this UTC month (`deviceMinutesPerMonth`:
-   free owner 0, paid personal owner 60, paid team 180),
-   else 402 `DEVICE_MINUTES_EXHAUSTED`. `device_sessions` rows count
-   their billed minutes, or their elapsed minutes before the bill.
+   free owner 0, paid personal owner 60, paid team 180; a cap, not free
+   minutes), else 402 `DEVICE_MINUTES_EXHAUSTED`. `device_sessions` rows
+   count their billed minutes, or their elapsed minutes before the bill.
+   With billing on, the start holds the full 15 minutes
+   (`DEVICE_SESSION_HOLD_CREDITS`, 1,080 cc, key
+   `mobile-preview:<sessionId>`) with an execution lease of 92 minutes.
+   No credits answers 402. A failed start refunds the hold.
 4. The user holds no open session: Redis `SET NX PX` on
    `mobile_preview:user:{userId}` for 17 minutes, else 409
    `DEVICE_SESSION_OPEN`.
@@ -2564,10 +2636,14 @@ row holds answers 409 `APPETIZE_SESSION_TAKEN`.
 The `device-minutes` Trigger task runs every 5 minutes on
 `meteringMaintenanceQueue` (concurrency 1). It bills each ended or stale
 row once from the Appetize session log (`closeTime - startTime`, rounded
-up), or from its own clock when the log is missing. It writes one
-`mobile_preview` event through `MeteringService.recordFreeUsage`: zero
-credits, status `reconciled`, and one `appetize` evidence row at $0.06 per
-minute. `pnpm appetize:upload-expo-go` uploads the Expo Go builds. See
+up), or from its own clock when the log is missing. Each minute costs
+`DEVICE_MINUTE_CENTI_CREDITS` (72 cc, 0.72 credit): the Appetize rate of
+$0.06 plus 20 percent. The task settles the session hold at the measured
+minutes, with one `appetize` evidence row (the Appetize session token as
+the provider id). A hold with 0 minutes is refunded. A hold that the
+stale sweep already refunded gets the evidence and no charge. A row with
+no hold (billing off at start) still writes one zero-credit `mobile_preview`
+event through `MeteringService.recordFreeUsage`. `pnpm appetize:upload-expo-go` uploads the Expo Go builds. See
 `docs/v2/spikes/P5-02-appetize.md`.
 
 Env: `APPETIZE_API_TOKEN` (server and Trigger.dev),

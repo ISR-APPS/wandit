@@ -63,7 +63,7 @@
 	},
 	"devicePreview": {
 		"start": "Allumer",
-		"startHint": "Utilise un vrai téléphone avec Expo Go dans ton navigateur. Cela consomme tes minutes d'appareil, incluses dès la première recharge.",
+		"startHint": "Utilise un vrai téléphone avec Expo Go dans ton navigateur. Chaque minute d'appareil coûte {credits} crédits.",
 		"starting": "Démarrage de l'appareil…",
 		"timeLeft": "{time} restantes",
 		"idleWarning": "L'appareil s'arrête dans {seconds} s sans activité.",
@@ -294,6 +294,8 @@
 		"noCredits": "Quand tes crédits sont épuisés, les appels IA de ton app s'arrêtent jusqu'à ce que tu ajoutes des crédits.",
 		"monthCredits": "Crédits ce mois-ci",
 		"monthRequests": "Appels IA ce mois-ci",
+		"monthBudget": "Budget ce mois-ci",
+		"budgetHint": "Les appels IA de ton app s'arrêtent à ce budget. Modifie-le dans Paramètres, Limites de dépenses.",
 		"keyUpdated": "Clé mise à jour le {date}",
 		"models": "Modèles",
 		"modelsHint": "L'agent choisit un de ces modèles pour chaque fonction IA.",
@@ -477,6 +479,7 @@
 			"GITHUB_LINKER_NO_ACCESS": "La personne qui a lié ce dépôt ne peut plus y écrire.",
 			"GITHUB_PUSH_REJECTED": "GitHub a refusé le dernier envoi, par exemple à cause d’une règle de protection de branche.",
 			"GITHUB_WORKFLOW_CHANGED": "La synchronisation s’est arrêtée : l’agent a modifié un fichier de .github/workflows. Fais les modifications de workflow sur GitHub.",
+			"GITHUB_REPO_TOO_LARGE": "Le dépôt GitHub est trop volumineux pour être copié dans Wandit (limite : 300 Mo). Retire les gros fichiers de l’historique GitHub, puis pousse à nouveau.",
 			"GITHUB_SYNC_FAILED": "La dernière synchronisation a échoué. Wandit réessaie bientôt."
 		}
 	},
@@ -506,6 +509,9 @@
 		"monthlyLimit": "Limite mensuelle",
 		"monthlyNone": "Aucune limite",
 		"monthlyHelp": "Les nouvelles opérations s'arrêtent quand ce projet utilise ce nombre de crédits dans le mois. Vide : aucune limite.",
+		"appAiMonthlyLimit": "Budget IA mensuel de l'app",
+		"appAiMonthlyDefault": "Par défaut",
+		"appAiMonthlyHelp": "Les appels IA de ton app s'arrêtent quand ils utilisent ce nombre de crédits dans le mois. Vide : la valeur par défaut de 100 crédits.",
 		"creditsUnit": "crédits",
 		"limitsInvalid": "Utilise un nombre de crédits à partir de 0,01, avec 2 décimales au maximum. La limite par opération est de 2 500 crédits au maximum.",
 		"limitsSave": "Enregistrer les limites",
@@ -811,6 +817,7 @@
 			"projectCap": "Ce projet a atteint son plafond de crédits.",
 			"turnTimeout": "Ce build a duré 55 minutes, il s'est donc arrêté. Vos modifications sont enregistrées. Envoyez Continuer pour reprendre.",
 			"dailyCap": "Vous avez atteint la limite d'IA du jour. Elle se réinitialise à 00:00 UTC.",
+			"memberLimit": "Vous avez atteint votre limite mensuelle de crédits pour cet espace de travail. Demandez à un administrateur de l'augmenter.",
 			"tooManyTurns": "Trop d'opérations s'exécutent en même temps. Attendez que l'une d'elles se termine.",
 			"approvalPending": "Répondez d'abord à la demande d'autorisation en cours.",
 			"modelDenied": "Ce modèle n'est pas disponible. Choisis un autre modèle.",
@@ -931,6 +938,7 @@
 			"failed": "Échec"
 		},
 		"liveHint": "La publication continue si tu fermes ce panneau.",
+		"hostingNote": "Une app en ligne utilise des crédits chaque jour : de petits frais d’hébergement, plus son trafic.",
 		"open": "Ouvrir l’app en ligne",
 		"unpublish": "Dépublier",
 		"history": "Versions précédentes",
@@ -957,6 +965,7 @@
 			"internal": "Une erreur est survenue pendant la publication. Réessaie."
 		},
 		"suspension": "L’équipe Wandit a suspendu cette app. Motif : {reason}. Contacte le support pour en savoir plus.",
+		"suspensionBilling": "Cette app est hors ligne, car le compte n’a plus de crédits. Ajoute des crédits. Si l’app est encore hors ligne une heure après la recharge, contacte le support.",
 		"suspensionReasons": {
 			"abuse_phishing": "une fausse page de connexion, de banque ou de portefeuille",
 			"abuse_malware": "un logiciel malveillant ou un téléchargement dangereux",
@@ -1111,7 +1120,7 @@
 			"gate_unavailable": "Le contrôle de sécurité n’a pas pu tourner. Réessaie dans quelques minutes.",
 			"ci_start_failed": "Le service de build n’a pas démarré le build. Réessaie.",
 			"ci_failed": "Le build a échoué. Réessaie.",
-			"self_test_failed": "L’app n’a pas pu ouvrir ses données pendant le test du build. Demande à Wandit dans le chat de corriger les migrations, puis relance le build.",
+			"self_test_failed": "L’app n’a pas pu ouvrir ses données pendant le test du build. Demande à Wandit dans le chat de corriger les migrations, puis relance le build. Le build est allé jusqu’au bout, donc ses crédits ne sont pas remboursés.",
 			"artifact_invalid": "Le build s’est terminé sans installateur valide. Réessaie.",
 			"signing_failed": "La signature de mise à jour n’a pas pu être créée. Réessaie.",
 			"upload_failed": "L’envoi de l’installateur a échoué. Réessaie.",

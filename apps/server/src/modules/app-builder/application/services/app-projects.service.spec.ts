@@ -6,6 +6,7 @@ import {
 	NotFoundException,
 } from "@nestjs/common";
 import {
+	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	type CreateAppProjectRequest,
 	createAppProjectRequestSchema,
 	type UpdateProjectCostCapsRequest,
@@ -13,6 +14,7 @@ import {
 import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
 import { describe, expect, it, vi } from "vitest";
 
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import {
@@ -187,6 +189,9 @@ function setup() {
 			async () => undefined,
 		),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
 	const starterTemplates = {
 		find: (starterTemplateId: string) =>
 			starterTemplateId === STARTER_TEMPLATE.id ? STARTER_TEMPLATE : undefined,
@@ -208,6 +213,7 @@ function setup() {
 		proxyRequests,
 		starterTemplateTasks,
 		{ get: async () => ({ v2DisabledModels: [] }) },
+		paidOwners,
 		starterTemplates,
 	);
 
@@ -218,6 +224,7 @@ function setup() {
 		chats,
 		costCaps,
 		credits,
+		paidOwners,
 		projects,
 		projectsService,
 		proxyRequests,
@@ -372,6 +379,28 @@ describe("AppProjectsService.create", () => {
 		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
 		expect((failure as BadRequestException).getResponse()).toMatchObject({
 			code: "V2_MODEL_DENIED",
+		});
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
+	});
+
+	// Product rule (founder, 2026-11-22): a payer that is not a paid owner runs only the standard models.
+	it("answers 403 V2_MODEL_NEEDS_TOPUP for a premium model of a payer that is not a paid owner and writes nothing", async () => {
+		const { paidOwners, projects, service, turns } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		const failure = await service
+			.create(
+				SCOPE,
+				{ ...BODY, model: "anthropic/claude-opus-5.5" },
+				{ countryCode: null },
+			)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(HttpException);
+		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
+		expect((failure as HttpException).getResponse()).toMatchObject({
+			code: "V2_MODEL_NEEDS_TOPUP",
 		});
 		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
 		expect(turns.create).not.toHaveBeenCalled();
@@ -897,6 +926,7 @@ describe("AppProjectsService.getCostCaps", () => {
 		costCaps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
+			appAiMonthlyCapCredits: null,
 		});
 
 		const caps = await service.getCostCaps(SCOPE, "project-1");
@@ -904,6 +934,7 @@ describe("AppProjectsService.getCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
+			appAiMonthlyCapCredits: null,
 		});
 		expect(costCaps.findByProjectId).toHaveBeenCalledWith("project-1");
 	});
@@ -916,6 +947,7 @@ describe("AppProjectsService.getCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: null,
 			perTurnCapCredits: DEFAULT_PER_TURN_CAP_CREDITS,
+			appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 		});
 	});
 
@@ -945,6 +977,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 		const body: UpdateProjectCostCapsRequest = {
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
 		};
 
 		const caps = await service.updateCostCaps(SCOPE, "project-1", body);
@@ -953,6 +986,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
 		});
 	});
 
@@ -964,6 +998,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 			service.updateCostCaps(SCOPE, "project-1", {
 				monthlyCapCredits: 1,
 				perTurnCapCredits: 1,
+				appAiMonthlyCapCredits: null,
 			}),
 		).rejects.toBeInstanceOf(NotFoundException);
 		expect(costCaps.upsert).not.toHaveBeenCalled();

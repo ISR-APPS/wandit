@@ -5,6 +5,8 @@
  * the upload and hands the bytes to UploadsService, which validates and
  * stores them in R2. Route: POST /api/v1/attachments (user-scoped — it works
  * before any project exists, for the dashboard composer).
+ * `RedisRateLimitGuard` counts each call before the body is read, and
+ * UploadsService counts the bytes in a daily budget per user.
  */
 import type { MultipartFile } from "@fastify/multipart";
 import {
@@ -14,11 +16,17 @@ import {
 	PayloadTooLargeException,
 	Post,
 	Req,
+	UseGuards,
 } from "@nestjs/common";
 import type { AuthUser } from "@wandit/auth";
 import type { UploadAttachmentResponse } from "@wandit/contracts";
 import type { FastifyRequest } from "fastify";
 
+import {
+	RateLimit,
+	type RateLimitOptions,
+	RedisRateLimitGuard,
+} from "../../../../app-builder";
 import { CurrentUser } from "../../../../auth";
 import {
 	attachmentSizeLimitFor,
@@ -34,6 +42,18 @@ type MultipartRequest = FastifyRequest & {
 
 const MAX_ATTACHMENT_UPLOAD_BYTES = 50 * 1024 * 1024;
 
+/**
+ * 30 uploads per user and 90 per IP in 10 min. Each call stores a permanent public R2 object.
+ * The composer sends at most 6 files per message. The IP cap is three times the user cap (WANDIT-181).
+ */
+// LIMIT: 30 parallel uploads of 50 MiB hold about 1.5 GB of API memory. Upgrade: stream the multipart body to R2.
+const ATTACHMENT_UPLOAD_RATE_LIMIT = {
+	ipLimit: 90,
+	key: "attachment-upload",
+	limit: 30,
+	windowMs: 600_000,
+} satisfies RateLimitOptions;
+
 // main.ts adds `/api`, so this route is `/api/v1/attachments`.
 @Controller("v1")
 export class UploadsController {
@@ -45,6 +65,8 @@ export class UploadsController {
 	// Accept ONE uploaded file and return its hosted reference. Clients loop
 	// over this endpoint for several files (contract §7.2).
 	@Post("attachments")
+	@UseGuards(RedisRateLimitGuard)
+	@RateLimit(ATTACHMENT_UPLOAD_RATE_LIMIT)
 	async upload(
 		@Req() request: FastifyRequest,
 		@CurrentUser() user: AuthUser,

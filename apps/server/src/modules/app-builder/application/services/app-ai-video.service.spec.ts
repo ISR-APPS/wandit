@@ -91,6 +91,7 @@ function holdEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: HOLD_ID,
 		idempotencyKey: "app-ai:request_1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -190,6 +191,9 @@ function setup(options: {
 	catalog?: typeof PRICE_CATALOG;
 }) {
 	const metering = {
+		acquireExecutionLease: vi.fn<MeteringService["acquireExecutionLease"]>(
+			async () => holdEvent(),
+		),
 		refund: vi.fn<MeteringService["refund"]>(async () =>
 			holdEvent({ status: "refunded" }),
 		),
@@ -248,6 +252,8 @@ function setup(options: {
 		rateLimit,
 		metering,
 		{ AI_GATEWAY_API_KEY: "upstream-key" },
+		{ isPaidOwner: async () => true },
+		{ findByProjectId: async () => null },
 	);
 	const pricing = new ModelPricingService(
 		{ findByModelId: async () => null, upsertMany: async () => 0 },

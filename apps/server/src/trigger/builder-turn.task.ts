@@ -7,7 +7,7 @@
  */
 import "./undici-timeouts";
 
-import { logger, schemaTask } from "@trigger.dev/sdk";
+import { logger, schemaTask, usage } from "@trigger.dev/sdk";
 import { z } from "zod";
 
 import { TriggerTurnEventWriter } from "../modules/app-builder/infrastructure/trigger/trigger-turn-events";
@@ -22,6 +22,9 @@ export const builderTurnTask = schemaTask({
 	id: "builder-turn",
 	// One turn fits in the small-2x profile: the agent process runs inside
 	// the sandbox, so the worker only holds the stream and the DB pool.
+	// LIMIT: the platform pays the machine time of a turn, about $0.004 per minute.
+	// A turn bills only its tokens and host tools. Upgrade: bill compute_usd_micros
+	// at cost + 20 percent at the sale price (F2).
 	machine: "small-2x",
 	// 60 minutes: the proxy token TTL assumes the same ceiling.
 	maxDuration: 3600,
@@ -51,7 +54,13 @@ export const builderTurnTask = schemaTask({
 		const resources = await createBuilderTurnDeps(logger);
 		try {
 			await runBuilderTurn(
-				{ ...resources.deps, writer },
+				{
+					...resources.deps,
+					// 1 cent = 10,000 USD micros.
+					readComputeUsdMicros: () =>
+						Math.round(usage.getCurrent().totalCostInCents * 10_000),
+					writer,
+				},
 				{
 					actorUserId: payload.actorUserId,
 					apiCreateMs: payload.apiCreateMs ?? null,

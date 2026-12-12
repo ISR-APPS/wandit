@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { FIRECRAWL_USD_MICROS_PER_CREDIT } from "../../../metering/domain/operation-registry";
 import {
 	captureWithFirecrawl,
 	fetchPageWithFirecrawl,
@@ -30,6 +31,7 @@ afterEach(() => {
 });
 
 describe("fetchPageWithFirecrawl", () => {
+	// Firecrawl bills a page that it read, also an error page. It bills nothing for a read it did not do.
 	it.each([
 		{
 			name: "HTTP 200 with success false",
@@ -39,14 +41,40 @@ describe("fetchPageWithFirecrawl", () => {
 					error: "DNS resolution failed",
 					success: false,
 				}),
+			billedCostUsdMicros: null,
 		},
 		{
-			name: "a target page status of 404",
+			name: "a target page status of 404 with 2 credits used",
+			response: () =>
+				Response.json({
+					data: {
+						markdown: "# Not found",
+						metadata: { creditsUsed: 2, statusCode: 404 },
+					},
+					success: true,
+				}),
+			billedCostUsdMicros: 2 * FIRECRAWL_USD_MICROS_PER_CREDIT,
+		},
+		{
+			name: "a target page status of 404 with no credit count",
 			response: () =>
 				Response.json({
 					data: { markdown: "# Not found", metadata: { statusCode: 404 } },
 					success: true,
 				}),
+			billedCostUsdMicros: FIRECRAWL_USD_MICROS_PER_CREDIT,
+		},
+		{
+			name: "an empty markdown with 5 credits used",
+			response: () =>
+				Response.json({
+					data: {
+						markdown: "  \n",
+						metadata: { creditsUsed: 5, statusCode: 200 },
+					},
+					success: true,
+				}),
+			billedCostUsdMicros: 5 * FIRECRAWL_USD_MICROS_PER_CREDIT,
 		},
 		{
 			name: "HTTP 402",
@@ -55,13 +83,17 @@ describe("fetchPageWithFirecrawl", () => {
 					{ error: "Insufficient credits", success: false },
 					{ status: 402 },
 				),
+			billedCostUsdMicros: null,
 		},
-	])("answers failed on $name", async ({ response }) => {
+	])("answers failed with billed cost $billedCostUsdMicros on $name", async ({
+		billedCostUsdMicros,
+		response,
+	}) => {
 		stubFetch(response());
 
 		const outcome = await fetchPageWithFirecrawl("fc-key", PAGE_URL, undefined);
 
-		expect(outcome.status).toBe("failed");
+		expect(outcome).toMatchObject({ billedCostUsdMicros, status: "failed" });
 	});
 
 	it("keeps the message well-formed when the 500-char cut splits an emoji", async () => {
@@ -73,6 +105,7 @@ describe("fetchPageWithFirecrawl", () => {
 
 		// Postgres jsonb refuses a lone surrogate, so the half must become U+FFFD.
 		expect(outcome).toEqual({
+			billedCostUsdMicros: null,
 			message: `Firecrawl answered 502: ${bodyStart}\uFFFD`,
 			status: "failed",
 		});

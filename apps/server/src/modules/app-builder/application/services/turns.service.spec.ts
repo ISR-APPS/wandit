@@ -12,6 +12,7 @@ import {
 import { env } from "@wandit/env/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import type { CreditsService } from "../../../credits/application/services/credits.service";
 import type { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
@@ -74,6 +75,7 @@ function turnRow(overrides: Partial<BuilderTurnRow> = {}): BuilderTurnRow {
 		cacheWriteTokens: null,
 		chatId: "chat-1",
 		completedAt: null,
+		computeUsdMicros: null,
 		createdAt: new Date(0),
 		credits: null,
 		error: null,
@@ -121,6 +123,7 @@ function usageEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "event-1",
 		idempotencyKey: "builder-turn:turn-1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -281,6 +284,9 @@ function setup(
 			topup: 0,
 		})),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
 
 	const service = new TurnsService(
 		turns as unknown as BuilderTurnsRepository,
@@ -299,6 +305,7 @@ function setup(
 		credits,
 		{ findBranch: vi.fn(async () => null) },
 		{ get: async () => ({ v2DisabledModels }) },
+		paidOwners,
 	);
 
 	return {
@@ -309,6 +316,7 @@ function setup(
 		counters,
 		lock,
 		metering,
+		paidOwners,
 		projects,
 		service,
 		sessions,
@@ -520,6 +528,7 @@ describe("TurnsService.create", () => {
 		caps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: null,
 			perTurnCapCredits: 5_000,
+			appAiMonthlyCapCredits: null,
 		});
 		metering.medianSettledCredits.mockResolvedValue(9_000);
 
@@ -661,6 +670,75 @@ describe("TurnsService.create", () => {
 		}
 	});
 
+	// Product rule (founder, 2026-11-22): a payer that is not a paid owner runs only the standard models.
+	// The deploy default DEFAULT_MODEL is a premium model.
+	it.each([
+		{
+			case: "a premium pick refuses",
+			locked: null,
+			picked: "anthropic/claude-opus-5.5",
+			refusal: "V2_MODEL_NEEDS_TOPUP",
+			runsOn: null,
+		},
+		{
+			case: "a send with no model runs the standard model, not the premium default",
+			locked: null,
+			picked: undefined,
+			refusal: null,
+			runsOn: "deepseek/deepseek-v4.1-flash-1017",
+		},
+		{
+			case: "the Fast row of the standard model runs",
+			locked: null,
+			picked: "deepseek/deepseek-v4.1-flash-1017-fast",
+			refusal: null,
+			runsOn: "deepseek/deepseek-v4.1-flash-1017-fast",
+		},
+		{
+			case: "a chat locked on a premium model refuses a send with no model",
+			locked: "anthropic/claude-opus-5.5",
+			picked: undefined,
+			refusal: "V2_MODEL_NEEDS_TOPUP",
+			runsOn: null,
+		},
+	])("standard models only: $case", async ({
+		locked,
+		picked,
+		refusal,
+		runsOn,
+	}) => {
+		const { metering, paidOwners, service, turns } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+		turns.findLockedModelByChat.mockResolvedValue(locked);
+
+		const result = await service
+			.create(SCOPE, "project-1", {
+				...BODY,
+				...(picked === undefined ? {} : { model: picked }),
+			})
+			.catch((error: unknown) => error);
+
+		if (refusal !== null) {
+			expect(result).toBeInstanceOf(ForbiddenException);
+			// SAFETY: toBeInstanceOf above proves the error type; getResponse
+			// carries the { code, message } body passed to the constructor.
+			expect((result as ForbiddenException).getResponse()).toMatchObject({
+				code: refusal,
+			});
+			expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+			expect(turns.create).not.toHaveBeenCalled();
+		} else {
+			expect(metering.reserveWithReplay).toHaveBeenCalledWith(
+				"agent_session",
+				expect.anything(),
+				expect.objectContaining({ model: runsOn }),
+			);
+			expect(turns.create).toHaveBeenCalledWith(
+				expect.objectContaining({ model: runsOn }),
+			);
+		}
+	});
+
 	it.each([
 		["a picked model", "anthropic/claude-opus-5", null],
 		["the deploy default", undefined, null],
@@ -737,6 +815,7 @@ describe("TurnsService.create", () => {
 		caps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: 4_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
 		});
 		metering.monthlySpendCredits.mockResolvedValue(4_500);
 

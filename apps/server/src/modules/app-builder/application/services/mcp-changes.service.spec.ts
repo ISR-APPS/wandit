@@ -5,6 +5,7 @@ import {
 } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
+import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { ProjectScope } from "../../../projects/domain/project-scope";
 import type { GitStore } from "../../domain/ports/git-store";
 import type {
@@ -86,6 +87,10 @@ type ProjectState = {
 	sandbox?: "running" | "none";
 	/** `projects.framework`. Default: `web-app`. */
 	framework?: string;
+	/** True when the payer gate refuses: no credits or no Starter pass. */
+	payerRefused?: boolean;
+	/** True when the daily byte budget of the user has no room for the call. */
+	budgetSpent?: boolean;
 };
 
 async function setup(state: ProjectState = {}) {
@@ -143,6 +148,14 @@ async function setup(state: ProjectState = {}) {
 		turns,
 		starter,
 		{ scheduleIfLinked: async () => undefined },
+		{
+			assertPayerCanSpend: async () => {
+				if (state.payerRefused) {
+					throw new InsufficientCreditsError(1, 0);
+				}
+			},
+		},
+		{ reserve: async () => !state.budgetSpent },
 	);
 	return { inserted, sandboxes, service, turnLock };
 }
@@ -282,6 +295,21 @@ describe("McpChangesService.apply", () => {
 			{},
 			"FILE_NOT_FOUND",
 		],
+		// The turn holds the lock: the 402 proves that the gate runs before the lock acquire.
+		[
+			"the payer has no credits",
+			{ lockedByTurn: true, payerRefused: true },
+			INPUT,
+			null,
+			"INSUFFICIENT_CREDITS",
+		],
+		[
+			"the daily byte budget is spent",
+			{ budgetSpent: true },
+			INPUT,
+			{},
+			"RATE_LIMITED",
+		],
 	];
 
 	it.each(
@@ -295,6 +323,10 @@ describe("McpChangesService.apply", () => {
 		expect(await errorCodeOf(service.apply(SCOPE, input))).toBe(code);
 
 		expect(inserted).toEqual([]);
+		// No guarded write script ran, so the worktree is as it was.
+		expect(
+			commandLinesOf(sandboxes).some((line) => line.startsWith("bash ")),
+		).toBe(false);
 		expect(
 			commandLinesOf(sandboxes).some((line) => line.includes(" commit ")),
 		).toBe(false);

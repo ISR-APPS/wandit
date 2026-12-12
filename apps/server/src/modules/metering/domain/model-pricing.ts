@@ -7,7 +7,12 @@ import { z } from "zod";
 
 export const AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
 export const DEFAULT_MODEL_PRICE_CACHE_TTL_MS = 60 * 60 * 1000;
-export const DEFAULT_USD_MICROS_PER_CREDIT = 32_000;
+/**
+ * The AI credit anchor (a product rule): one whole credit pays for 0.035 USD of
+ * provider cost. This is the one source; no env variable changes it. A hold
+ * stores it in its pricing snapshot and settles at that value.
+ */
+export const DEFAULT_USD_MICROS_PER_CREDIT = 35_000;
 
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
 const NON_NEGATIVE_DECIMAL_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
@@ -122,7 +127,7 @@ export type PricingSnapshot = {
 	refreshedAt: string;
 	source: ModelPriceSource;
 	transcriptionUsdMicrosPerSecond: number | null;
-	/** Micros per WHOLE credit (32,000), never per centi-credit. */
+	/** Micros per WHOLE credit (the anchor at the hold time), never per centi-credit. */
 	usdMicrosPerCredit: number;
 };
 
@@ -179,7 +184,7 @@ export function perTokenDollarsStringToUsdMicrosPerMTok(value: string): number {
 
 /**
  * Convert provider cost to integer CENTI-credits (1 credit = 100 cc).
- * `usdMicrosPerCredit` stays micros per WHOLE credit (32,000); this function
+ * `usdMicrosPerCredit` stays micros per WHOLE credit (the anchor); this function
  * owns the ×100. Minimum charge is 1 cc (0.01 credit).
  */
 export function usdMicrosToCentiCredits(

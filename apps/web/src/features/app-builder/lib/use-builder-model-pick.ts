@@ -2,14 +2,20 @@
  * State of the model menu: the priced models, the model pick and the
  * thinking pick of one project or of the next new project, and their
  * setters. The builder page and the dashboard (through the barrel) call it.
- * Reads `GET /api/v2/models` through app-builder.queries.ts, and the stored
- * picks through helpers.ts. The builder composer and the dashboard prompt
- * box show the thinking pick.
+ * Reads `GET /api/v2/models` through app-builder.queries.ts, the billing
+ * wallet through the billing barrel, and the stored picks through helpers.ts.
+ * The builder composer and the dashboard prompt box show the thinking pick.
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { BuilderThinking, LlmModelPrice } from "@wandit/contracts";
+import {
+	type BuilderThinking,
+	isStandardModel,
+	type LlmModelPrice,
+} from "@wandit/contracts";
 import { useMemo, useState } from "react";
+
+import { useBillingWalletQuery } from "@/features/billing";
 
 import { builderModelsQuery } from "../api/app-builder.queries";
 import {
@@ -42,7 +48,27 @@ function useBuilderModelPickInBuild(
 	projectId: string | null,
 	isEnabled: boolean,
 ): BuilderModelPick {
-	const { data } = useQuery({ ...builderModelsQuery(), enabled: isEnabled });
+	const { data: listedModels } = useQuery({
+		...builderModelsQuery(),
+		enabled: isEnabled,
+	});
+	const wallet = useBillingWalletQuery();
+	const isPaidOwner = wallet.data?.isPaidOwner;
+	// Product rule (founder, 2026-11-22): a wallet with no top-up of 10 USD or more runs only the standard models.
+	// LIMIT: the wallet is the active workspace, not the payer of a shared project. The API refuses a wrong pick with 403 V2_MODEL_NEEDS_TOPUP. Upgrade: a payer flag on the turn estimate answer.
+	// While the wallet loads, the full list shows. The server is the guard.
+	const data = useMemo(
+		() =>
+			listedModels !== undefined && isPaidOwner === false
+				? {
+						...listedModels,
+						models: listedModels.models.filter((row) =>
+							isStandardModel(row.modelId),
+						),
+					}
+				: listedModels,
+		[listedModels, isPaidOwner],
+	);
 	// A project switch in place keeps this hook, so a pick of another project reads as none.
 	const [pick, setPick] = useState<{
 		projectId: string | null;

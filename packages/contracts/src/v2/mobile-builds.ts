@@ -90,6 +90,13 @@ export const mobileBuildErrorCodeSchema = z.enum(mobileBuildErrorCodes);
 export type MobileBuildErrorCode = z.infer<typeof mobileBuildErrorCodeSchema>;
 
 /**
+ * EAS price of one Android build on the default medium worker, in USD micros
+ * (https://expo.dev/pricing). EAS sends no cost per build. The mobile-build task
+ * records this value as the vendor cost of each build that EAS started.
+ */
+export const EAS_ANDROID_BUILD_COST_USD_MICROS = 1_000_000;
+
+/**
  * Price of one Android APK build, in whole credits (D23, Zack). At $0.032
  * per credit (D2) it is $1.60. The default EAS worker costs about $1.
  */

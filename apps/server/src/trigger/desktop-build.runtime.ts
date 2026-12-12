@@ -25,6 +25,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import {
+	DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE,
 	DESKTOP_MIGRATION_MAX_BYTES,
 	DESKTOP_MIGRATIONS_DIR,
 	DESKTOP_MIGRATIONS_MAX_COUNT,
@@ -341,13 +342,40 @@ export async function runDesktopBuild(
 		credentials.reduce((result, url) => result.replaceAll(url, "***"), text);
 
 	/**
-	 * Settles a still-reserved hold at the fixed price. The row is already
-	 * `ready`, so a failed settle is logged and captured, never thrown.
+	 * The GitHub cost of the CI run in USD micros: billed minutes x the runner
+	 * price of the platform. Null before the dispatch, or when GitHub gives no
+	 * job times. Never throws.
+	 */
+	const readCiCostUsdMicros = async (): Promise<number | null> => {
+		if (ciRunId === null || deps.runner === null) {
+			return null;
+		}
+		try {
+			const minutes = await deps.runner.getBilledMinutes(ciRunId);
+			return minutes === null
+				? null
+				: minutes * DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE[build.platform];
+		} catch (error) {
+			// The cost is a record for the admin only. The user price stays fixed.
+			deps.logger.warn("desktop-build.billed-minutes-read-failed", {
+				...logFields,
+				ciRunId,
+				error: getErrorMessage(error),
+			});
+			return null;
+		}
+	};
+
+	/**
+	 * Settles a still-reserved hold at the fixed price and records the GitHub
+	 * cost of the run. The row is already `ready`, or `failed` after a failed
+	 * self-test, so a failed settle is logged and captured, never thrown.
 	 */
 	const settleHold = async (): Promise<void> => {
+		const costUsdMicros = await readCiCostUsdMicros();
 		try {
 			await hold.settle({
-				costUsdMicros: null,
+				costUsdMicros,
 				finalCredits: DESKTOP_BUILD_CREDITS_CENTI,
 				pricing: "direct",
 				pricingSnapshot: {
@@ -447,10 +475,13 @@ export async function runDesktopBuild(
 					to: "canceled",
 				})) !== null
 			) {
-				await hold.refund("desktop_build_canceled");
+				await hold.refund(
+					"desktop_build_canceled",
+					await readCiCostUsdMicros(),
+				);
 			}
 		} else if (reason === "row_gone") {
-			await hold.refund("desktop_build_canceled");
+			await hold.refund("desktop_build_canceled", await readCiCostUsdMicros());
 		}
 		deps.logger.info("desktop-build.stopped", { ...logFields, reason });
 		return CANCELED;
@@ -467,9 +498,10 @@ export async function runDesktopBuild(
 		stop((await findStopReason()) ?? "suspension_lifted");
 
 	/**
-	 * One exit for every failure. Only a won compare-and-set releases the
-	 * hold, captures to Sentry, and logs. A lost one means the API canceled
-	 * the row and released the hold first.
+	 * One exit for every failure. Only a won compare-and-set ends the hold,
+	 * captures to Sentry, and logs. A lost one means the API canceled the row
+	 * and released the hold first. A failed self-test settles the hold; every
+	 * other failure refunds it and records the GitHub cost of the run.
 	 */
 	const fail = async (
 		errorCode: DesktopBuildErrorCode,
@@ -486,7 +518,14 @@ export async function runDesktopBuild(
 			deps.logger.info("desktop-build.fail-lost", { ...logFields, errorCode });
 			return CANCELED;
 		}
-		await hold.refund("desktop_build_failed");
+		// Product rule: a failed self-test is a fault of the app migrations. It
+		// fails again on each retry, and GitHub bills the full run. So the build is charged.
+		if (errorCode === "self_test_failed") {
+			await settleHold();
+		} else {
+			// LIMIT: every other failure (ci_failed, timeout) is refunded, also when GitHub billed up to 45 macOS minutes, about $2.79. The event records that cost. One payer has at most 2 live builds. Upgrade: charge the runner minutes of a CI failure that the app code caused.
+			await hold.refund("desktop_build_failed", await readCiCostUsdMicros());
+		}
 		// Sentry keeps the original stack, unless the text holds a presigned URL.
 		deps.captureException(
 			errorMessage === getErrorMessage(error) ? error : new Error(errorMessage),
@@ -763,6 +802,7 @@ export async function runDesktopBuild(
 			return await stopAfterLostTransition();
 		}
 		// One random folder per build. The key is the public download URL.
+		// LIMIT: the files of each ready build (at most 300 MiB per file) stay in R2 until the project delete, also when a newer release exists. Upgrade: delete the files of builds older than the current release.
 		const folder = desktopBuildFolderKey(projectId, buildId);
 		// The fields of the `ready` write. The installer is the setup exe or the disk image.
 		let signed: {

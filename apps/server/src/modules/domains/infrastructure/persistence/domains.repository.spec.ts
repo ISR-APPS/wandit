@@ -101,6 +101,7 @@ describe("canExternalAttachReplace", () => {
 		projectDeletedAt: null,
 		projectId: null,
 		projectOrganizationId: null,
+		providerDomainId: null,
 		source: "external",
 		status: "configuring",
 		userId: OTHER_USER_ID,
@@ -156,6 +157,20 @@ describe("canExternalAttachReplace", () => {
 			true,
 			{ projectId: PROJECT_ID, status: "failed" },
 		],
+		[
+			"failed purchase with no registrar id, other user",
+			true,
+			{ source: "purchased", status: "failed" },
+		],
+		[
+			"failed purchase with a registrar id, other user",
+			false,
+			{
+				providerDomainId: "example.com",
+				source: "purchased",
+				status: "failed",
+			},
+		],
 	])("%s -> %s", (_label, expected, holder, attacher = personal) => {
 		expect(
 			canExternalAttachReplace(
@@ -173,6 +188,7 @@ describe("canRelinkPurchasedDomain", () => {
 		projectDeletedAt: null,
 		projectId: null,
 		projectOrganizationId: null,
+		providerDomainId: "bought.com",
 		source: "purchased",
 		status: "active",
 		userId: USER_ID,

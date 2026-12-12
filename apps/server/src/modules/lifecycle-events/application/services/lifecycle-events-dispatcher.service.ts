@@ -131,7 +131,7 @@ export class LifecycleEventsDispatcher {
 			}
 
 			// Product rule: "free" means not a paid owner and no open offline request.
-			// A past customer stays a paid owner, so the free-only follow-ups never reach them.
+			// A refunded past customer is free again and gets the free-only follow-ups. A paid owner does not.
 			// An open request answers first and skips the paid-owner read.
 			const isFree =
 				!context.hasOpenPersonalManualRequest &&

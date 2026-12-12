@@ -251,7 +251,6 @@ describe("AdminUsersService.getUserDetail", () => {
 		const adminRepository = {
 			findLatestSubscription: vi.fn().mockResolvedValue(null),
 			findUserDetail: vi.fn().mockResolvedValue(detailRow),
-			listRecentCreditLedger: vi.fn().mockResolvedValue([]),
 			listRecentProjects: vi.fn().mockResolvedValue([]),
 			readTransaction: vi.fn(async (fn: (tx: typeof TX) => Promise<unknown>) =>
 				fn(TX),
@@ -321,11 +320,6 @@ describe("AdminUsersService.getUserDetail", () => {
 			TX,
 		);
 		expect(adminRepository.listRecentProjects).toHaveBeenCalledWith(
-			USER_ID,
-			expect.any(Number),
-			TX,
-		);
-		expect(adminRepository.listRecentCreditLedger).toHaveBeenCalledWith(
 			USER_ID,
 			expect.any(Number),
 			TX,
@@ -580,7 +574,6 @@ describe("AdminUsersService.grantCredits", () => {
 			updatedAt: PROJECT_UPDATED_AT,
 		},
 		null,
-		[],
 		[],
 		[],
 		{ meteredOperations: 0, totalCostUsdMicros: 0 },

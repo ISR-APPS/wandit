@@ -1,9 +1,10 @@
 /**
  * W4P orphan sweep runtime: deletes the user Workers whose project row is
- * gone or soft-deleted, so no deleted app keeps serving.
- * `w4p-orphan-sweep.task.ts` calls it through `createW4pOrphanSweepRuntime`;
- * the spec calls `runW4pOrphanSweep` with fakes. No Nest here — Trigger
- * workers compose dependencies by hand.
+ * gone or soft-deleted, so no deleted app keeps serving. It also retries the
+ * code.storage repository delete of recently soft-deleted V2 projects.
+ * `w4p-orphan-sweep.task.ts` calls both through `createW4pOrphanSweepRuntime`;
+ * the spec calls `runW4pOrphanSweep` and `runDeletedRepositorySweep` with
+ * fakes. No Nest here — Trigger workers compose dependencies by hand.
  */
 import {
 	APP_WORKER_PROJECT_TAG_PREFIX,
@@ -15,12 +16,14 @@ import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/node";
 
+import type { GitStore } from "../modules/app-builder/domain/ports/git-store";
 import type { SandboxLogger } from "../modules/app-builder/domain/ports/sandbox-provider";
 import {
 	type AppWorkerScope,
 	type WorkersForPlatformsApi,
 	workersForPlatformsClientFromEnv,
 } from "../modules/app-builder/infrastructure/cloudflare/workers-for-platforms.client";
+import { CodeStorageGitStore } from "../modules/app-builder/infrastructure/git/code-storage.git-store";
 import { ProjectLivenessRepository } from "../modules/app-builder/infrastructure/persistence/project-liveness.repository";
 
 type TriggerDatabase = ReturnType<typeof createDb>;
@@ -32,14 +35,29 @@ type TriggerDatabase = ReturnType<typeof createDb>;
  */
 export const W4P_ORPHAN_SWEEP_MAX_DELETES = 50;
 
-// Only these Trigger environments own a namespace and its database, and
-// each one owns exactly this namespace. A dev run reads a local database,
-// so every staging Worker would look orphaned; a staging run on the
-// production namespace would delete every live production Worker.
-const NAMESPACE_OF_ENVIRONMENT: Record<string, string> = {
+/**
+ * The W4P namespace of each Trigger environment that owns one and its own
+ * database. The sweeps run only in these environments (not PREVIEW or
+ * DEVELOPMENT). A dev run reads a local database, so every staging Worker
+ * would look orphaned; a staging run on the production namespace would
+ * delete every live production Worker.
+ */
+export const NAMESPACE_OF_ENVIRONMENT: Record<string, string> = {
 	PRODUCTION: "production",
 	STAGING: "staging",
 };
+
+// LIMIT: a project gets retries for 7 days, 50 projects per run, oldest
+// first. More than 50 deletes per day leave some repositories with no retry.
+// Upgrade: a repository_deleted_at column on projects.
+// 50, the same cap as the Worker sweep. A code.storage outage can take
+// minutes per call. The task runs this sweep after the Worker sweep, so a
+// slow code.storage cannot use the time of the Worker sweep.
+const DELETED_REPOSITORY_SWEEP_MAX_DELETES = 50;
+// 1 h, so the `delete-app-project` run of the project ends first.
+const DELETED_REPOSITORY_MIN_AGE_MS = 60 * 60_000;
+// 7 days. After this age the sweep stops the retries.
+const DELETED_REPOSITORY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 /** The slice of the sweep the spec fakes. */
 export type W4pOrphanSweepDeps = {
@@ -173,9 +191,77 @@ export async function runW4pOrphanSweep(
 	return result;
 }
 
+/** What `runDeletedRepositorySweep` calls. The runtime wires the real ones; the spec passes fakes. */
+export type DeletedRepositorySweepDeps = {
+	/** Lists the V2 projects soft-deleted in the retry window, oldest first. */
+	projects: Pick<ProjectLivenessRepository, "listDeletedAppIds">;
+	/** `CodeStorageGitStore` in production. Its delete treats 404 and 409 as done. */
+	gitStore: Pick<GitStore, "deleteRepository">;
+	/** `Sentry.logger` in production; every field value is a string. */
+	logger: SandboxLogger;
+	/** `ctx.environment.type` of the run: PRODUCTION, STAGING, PREVIEW, or DEVELOPMENT. */
+	environmentType: string;
+	/** The clock of the retry window. */
+	now: () => Date;
+};
+
+/** Outcome of one repository sweep run. */
+export type DeletedRepositorySweepResult = {
+	/** "environment" outside PRODUCTION and STAGING. Null when it ran. */
+	skipped: "environment" | null;
+	/** Soft-deleted V2 projects that the window read returned. */
+	scanned: number;
+	/** Deletes that succeeded. Also counts a repository that was already gone: code.storage answers 404, which the store treats as done. */
+	deleted: number;
+	/** Deletes that threw; the next run tries them again while the project is in the window. */
+	failed: number;
+};
+
 /**
- * Composes the liveness repository and the W4P client for the Trigger
- * worker. The caller ends the `db` pool in its `finally`.
+ * Retries the code.storage repository delete of V2 projects soft-deleted
+ * between 7 days and 1 hour ago. The daily `w4p-orphan-sweep` task calls it
+ * after the Worker sweep. A failed window read rejects; a failed delete logs
+ * and the loop continues.
+ */
+export async function runDeletedRepositorySweep(
+	deps: DeletedRepositorySweepDeps,
+): Promise<DeletedRepositorySweepResult> {
+	const result: DeletedRepositorySweepResult = {
+		deleted: 0,
+		failed: 0,
+		scanned: 0,
+		skipped: null,
+	};
+	// A dev run reads a local database, so its ids can name repositories of another environment.
+	if (NAMESPACE_OF_ENVIRONMENT[deps.environmentType] === undefined) {
+		return { ...result, skipped: "environment" };
+	}
+	const now = deps.now().getTime();
+	const projectIds = await deps.projects.listDeletedAppIds({
+		deletedAfter: new Date(now - DELETED_REPOSITORY_MAX_AGE_MS),
+		deletedBefore: new Date(now - DELETED_REPOSITORY_MIN_AGE_MS),
+		limit: DELETED_REPOSITORY_SWEEP_MAX_DELETES,
+	});
+	result.scanned = projectIds.length;
+	// `deleteRepository` treats 404 and 409 as done, so a repeated call is a no-op.
+	for (const projectId of projectIds) {
+		try {
+			await deps.gitStore.deleteRepository(projectId);
+			result.deleted += 1;
+		} catch (error) {
+			result.failed += 1;
+			deps.logger.warn("repository.deleted-sweep.delete-failed", {
+				error: getErrorMessage(error),
+				projectId,
+			});
+		}
+	}
+	return result;
+}
+
+/**
+ * Composes the liveness repository, the W4P client, and the code.storage
+ * store for the Trigger worker. The caller ends the `db` pool in its `finally`.
  */
 export function createW4pOrphanSweepRuntime(
 	db: TriggerDatabase,
@@ -190,6 +276,14 @@ export function createW4pOrphanSweepRuntime(
 				namespace: env.CLOUDFLARE_W4P_NAMESPACE,
 				projects: new ProjectLivenessRepository(db),
 				workers: workersForPlatformsClientFromEnv(env, Sentry.logger),
+			}),
+		sweepRepositories: () =>
+			runDeletedRepositorySweep({
+				environmentType,
+				gitStore: new CodeStorageGitStore(env),
+				logger: Sentry.logger,
+				now: () => new Date(),
+				projects: new ProjectLivenessRepository(db),
 			}),
 	};
 }

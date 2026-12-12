@@ -22,9 +22,9 @@
  * -------------
  * The `status: "running"` branch (spinner + shimmer) is currently
  * forward-looking: as of now nothing in the web app produces a running part —
- * The demo path only creates status "complete" cards, and the SSE stream
- * hook (use-project-chat.tsx) doesn't yet emit artifact-updated parts. The
- * running UI will light up once the real streaming events are wired through.
+ * The demo path only creates status "complete" cards, and the live chat
+ * (lib/use-ai-chat.ts) does not render this card. No code sets the running
+ * status now.
  */
 
 import { cn } from "@wandit/ui/lib/utils";

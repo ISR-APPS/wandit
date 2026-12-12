@@ -34,6 +34,7 @@ import { ModelPricingService } from "../../../metering/application/services/mode
 import { MeteringStateConflictError } from "../../../metering/domain/metering";
 import { parseAppAiJsonBody } from "../../domain/app-ai-request";
 import {
+	APP_AI_VIDEO_HOLD_LEASE_MS,
 	AppAiVideoTokenError,
 	appAiVideoSettlement,
 	appAiVideoUpstreamFields,
@@ -111,7 +112,10 @@ export class AppAiVideoService {
 		@Inject(ModelPricingService)
 		private readonly pricing: Pick<ModelPricingService, "quoteVideoEstimate">,
 		@Inject(MeteringService)
-		private readonly metering: Pick<MeteringService, "refund" | "settle">,
+		private readonly metering: Pick<
+			MeteringService,
+			"acquireExecutionLease" | "refund" | "settle"
+		>,
 		@Inject(LLM_PROXY_FETCH) private readonly upstreamFetch: typeof fetch,
 		@Inject(LLM_PROXY_ENV) private readonly env: AppAiVideoEnv,
 	) {}
@@ -186,8 +190,8 @@ export class AppAiVideoService {
 			};
 			// Every path below that gives no job id refunds the hold. A started job
 			// keeps the hold reserved: a poll or the webhook settles it.
-			// LIMIT: a lost webhook and no poll for 40 minutes make the video free,
-			// because the sweep refunds the hold. Upgrade: a Trigger.dev task that follows the job.
+			// LIMIT: a lost webhook and no poll for 3 hours make the video free, because the sweep
+			// refunds the hold after the lease. Upgrade: store the job and read its status in the stranded-metering task.
 			let jobId: string | null = null;
 			try {
 				const gateway = createGateway({
@@ -249,7 +253,28 @@ export class AppAiVideoService {
 					{ kind: "app_ai_video_job", ...billing, operation: operation.data },
 					keys,
 				);
+				// Lock: the lease keeps the stale-hold sweep away while the job runs and the
+				// webhook can still come. The token is a new uuid: the column is a uuid, and nobody renews it.
+				if (hold !== null) {
+					await this.metering
+						.acquireExecutionLease(
+							hold.eventId,
+							randomUUID(),
+							APP_AI_VIDEO_HOLD_LEASE_MS,
+						)
+						.catch((error: unknown) => {
+							// The job runs, so a 503 here is wrong. Without the lease, the sweep refunds after 40 minutes.
+							this.admission.alert(
+								"App AI video hold lease failed",
+								trace,
+								error,
+							);
+						});
+				}
 			} finally {
+				// LIMIT: a start that timed out or gave an operation that the schema refuses is refunded,
+				// but the provider can still render and bill the job. The app has no job id, so the
+				// platform pays. Upgrade: store the job and settle it from the webhook.
 				if (jobId === null) {
 					await this.refund(
 						hold?.eventId ?? null,
@@ -615,7 +640,7 @@ export class AppAiVideoService {
 			});
 			return "settled";
 		} catch (error) {
-			// The 40 minute stale sweep refunded the hold, so no video is given.
+			// The stale sweep refunded the hold after the 3 hour lease, so no video is given.
 			// Other conflict states go to the alert below.
 			if (
 				error instanceof MeteringStateConflictError &&
@@ -640,8 +665,9 @@ export class AppAiVideoService {
 		try {
 			await this.metering.refund(eventId, reason);
 		} catch (error) {
-			// LIMIT: a lost refund leaves the hold reserved until the 40 minute sweep
-			// refunds it. Upgrade: retry the refund in a Trigger.dev task.
+			// LIMIT: a lost refund leaves the hold reserved until the stale sweep refunds it:
+			// 40 minutes after a failed start, or after the 3 hour lease of a started job.
+			// Upgrade: retry the refund in a Trigger.dev task.
 			this.admission.alert("App AI video refund failed", trace, error);
 		}
 	}

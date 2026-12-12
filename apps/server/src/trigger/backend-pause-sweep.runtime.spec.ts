@@ -1,5 +1,5 @@
 import type { SupabaseProjectStatus } from "@wandit/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BACKEND_DEFAULTS } from "../modules/app-builder/domain/backend-lifecycle";
 import type { BackendLifecycleRow } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
@@ -8,6 +8,9 @@ import {
 	type BackendRef,
 	SupabaseManagementError,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
+import type { SettledCreditBalance } from "../modules/credits/application/services/credits.service";
+import type { MeteringService } from "../modules/metering/application/services/metering.service";
+import type { AiUsageEvent } from "../modules/metering/domain/metering";
 import {
 	type BackendPauseSweepDeps,
 	runBackendPauseSweep,
@@ -19,6 +22,21 @@ const WINDOWS = { deleteGraceDays: 7, idleDays: 7, publishedIdleDays: 30 };
 
 function daysAgo(days: number): Date {
 	return new Date(NOW.getTime() - days * DAY_MS);
+}
+
+// A balance answer with every bucket in the plan bucket.
+function settled(settledBalance: number): SettledCreditBalance {
+	return {
+		balance: settledBalance,
+		plan: settledBalance,
+		promo: 0,
+		settledBalance,
+		settledPlan: settledBalance,
+		settledPromo: 0,
+		settledTopup: 0,
+		starterPassRequired: false,
+		topup: 0,
+	};
 }
 
 function makeLogger() {
@@ -48,17 +66,23 @@ function row(
 	overrides: Partial<BackendLifecycleRow> = {},
 ): BackendLifecycleRow {
 	return {
+		// No cursor: the hosting meter bills nothing unless a case sets one.
+		computeBilledThrough: null,
 		createdAt: daysAgo(60),
 		deletingAt: null,
 		id: `backend-${index}`,
 		lastActiveAt: daysAgo(8),
+		mauBilled: 0,
+		mauMonth: null,
 		organizationId: null,
+		pausedAt: null,
 		projectDeletedAt: null,
 		projectId: `project-${index}`,
 		published: false,
 		ref: `ref-${index}`,
 		status: "active",
 		updatedAt: NOW,
+		userId: "user-1",
 		...overrides,
 	};
 }
@@ -100,13 +124,22 @@ function fakeClient(options: {
 			},
 			pauseProject: (scope: BackendRef) => call("pause", scope),
 			restoreProject: (scope: BackendRef) => call("restore", scope),
-		},
+			// The usage reads of the hosting meter: no functions, no storage, no users.
+			listFunctions: async () => [],
+			queryLogs: async () => [],
+			runQuery: async (_scope, input) => [
+				input.rowSchema.parse({ active_users: 0, storage_bytes: 0 }),
+			],
+		} satisfies NonNullable<BackendPauseSweepDeps["client"]>,
 	};
 }
 
 function setup(
 	rows: BackendLifecycleRow[],
 	options: {
+		/** True makes every balance read throw, like a database outage. */
+		balanceFails?: boolean;
+		billingDisabled?: boolean;
 		environmentType?: string;
 		failDelete?: string[];
 		failGet?: string[];
@@ -116,6 +149,8 @@ function setup(
 		/** Projects whose row a retry moves during the pause call: the mark answers false. */
 		movedDuringPause?: string[];
 		notFound?: string[];
+		/** Settled balance of every payer, in centi-credits. Default: 10_000 (100 credits). */
+		settledBalance?: number;
 		statuses?: [string, SupabaseProjectStatus][];
 	} = {},
 ) {
@@ -133,11 +168,15 @@ function setup(
 	/** Row writes, as `<method>:<projectId>`, in call order. */
 	const writes: string[] = [];
 	const secretsDeleted: string[] = [];
-	const listCutoffs: Date[] = [];
+	const list = { reads: 0 };
 	const write = async (method: string, projectId: string) => {
 		writes.push(`${method}:${projectId}`);
 		return true;
 	};
+	const recordPostpaidUsage = vi.fn<MeteringService["recordPostpaidUsage"]>(
+		// SAFETY: the meter reads only `replayed` from the answer.
+		async () => ({ event: {} as AiUsageEvent, replayed: false }),
+	);
 	const deps: BackendPauseSweepDeps = {
 		auditEvents: {
 			insert: async (input) => {
@@ -145,6 +184,8 @@ function setup(
 			},
 		},
 		backends: {
+			advanceHostingCursor: (projectId) =>
+				write("advanceHostingCursor", projectId),
 			// The current row; a moved project reads `creating`, like a retry.
 			findByProjectId: async (projectId) => {
 				const found = rows.find(
@@ -170,12 +211,14 @@ function setup(
 							userId: "user-1",
 						};
 			},
-			listLifecycleCandidates: async (idleBefore) => {
-				listCutoffs.push(idleBefore);
+			listLifecycleCandidates: async () => {
+				list.reads += 1;
 				return rows;
 			},
 			markDeleted: (projectId) => write("markDeleted", projectId),
 			markDeleting: (projectId) => write("markDeleting", projectId),
+			markDeletingProjectStopped: (projectId) =>
+				write("markDeletingProjectStopped", projectId),
 			markCreatingTimedOut: (projectId) =>
 				write("markCreatingTimedOut", projectId),
 			markErrorProjectStopped: async (projectId) => {
@@ -190,9 +233,20 @@ function setup(
 				write("markRestoreTimedOut", projectId),
 			markRestored: (projectId) => write("markRestored", projectId),
 		},
+		billingDisabled: options.billingDisabled ?? false,
 		client,
+		credits: {
+			getSettledBalance: async () => {
+				if (options.balanceFails) {
+					throw new Error("db down");
+				}
+				return settled(options.settledBalance ?? 10_000);
+			},
+		},
 		environmentType: options.environmentType ?? "PRODUCTION",
+		instanceSize: null,
 		logger,
+		metering: { recordPostpaidUsage },
 		now: () => NOW,
 		projectSecrets: {
 			deleteAllForProject: async (projectId) => {
@@ -202,7 +256,16 @@ function setup(
 		},
 		windows: WINDOWS,
 	};
-	return { audits, calls, deps, lines, listCutoffs, secretsDeleted, writes };
+	return {
+		audits,
+		calls,
+		deps,
+		lines,
+		list,
+		recordPostpaidUsage,
+		secretsDeleted,
+		writes,
+	};
 }
 
 function messages(lines: { message: string }[]): string[] {
@@ -216,16 +279,25 @@ describe("runBackendPauseSweep", () => {
 		const result = await runBackendPauseSweep(world.deps);
 
 		expect(result).toEqual({
+			balanceCheckFailed: 0,
 			deleteFailed: 0,
 			deleted: 0,
+			deletingCheckFailed: 0,
+			deletingMarked: 0,
+			deletingPaused: 0,
 			creatingTimedOut: 0,
 			errorCheckFailed: 0,
 			errorMarked: 0,
 			errorPaused: 0,
 			expired: 0,
+			hostingBilled: 0,
+			hostingClosed: 0,
+			hostingFailed: 0,
+			hostingLeft: 0,
 			idle: 1,
 			orphanFailed: 0,
 			orphaned: 0,
+			outOfCredits: 0,
 			pauseFailed: 0,
 			paused: 1,
 			restoreCheckFailed: 0,
@@ -241,15 +313,86 @@ describe("runBackendPauseSweep", () => {
 			{
 				action: "backend.paused",
 				actorUserId: null,
-				metadata: { ref: "ref-1" },
+				metadata: { reason: "idle", ref: "ref-1" },
 				organizationId: null,
 				projectId: "project-1",
 				targetId: "backend-1",
 				targetType: "app_backend",
 			},
 		]);
-		// The query cutoff is the shorter window: 7 days before the run.
-		expect(world.listCutoffs).toEqual([daysAgo(7)]);
+	});
+
+	it.each([
+		{ billingDisabled: false, debits: 1 },
+		{ billingDisabled: true, debits: 0 },
+	])("bills the hosting of an active backend only when billing is on (off: $billingDisabled)", async ({
+		billingDisabled,
+		debits,
+	}) => {
+		const world = setup(
+			[row(1, { computeBilledThrough: daysAgo(1), lastActiveAt: NOW })],
+			{ billingDisabled },
+		);
+
+		const result = await runBackendPauseSweep(world.deps);
+
+		expect(result.hostingBilled).toBe(debits);
+		expect(world.recordPostpaidUsage).toHaveBeenCalledTimes(debits);
+	});
+
+	it.each([
+		{ paused: true, settledBalance: 0 },
+		{ paused: false, settledBalance: 1 },
+	])("pauses a recent backend whose payer has $settledBalance cc only at 0, and closes its hosting at the pause", async ({
+		paused,
+		settledBalance,
+	}) => {
+		const hourAgo = new Date(NOW.getTime() - 3_600_000);
+		const world = setup(
+			[row(1, { computeBilledThrough: hourAgo, lastActiveAt: hourAgo })],
+			{ settledBalance },
+		);
+
+		const result = await runBackendPauseSweep(world.deps);
+
+		expect(result.outOfCredits).toBe(paused ? 1 : 0);
+		expect(world.calls).toEqual(
+			paused ? [{ method: "pause", ref: "ref-1" }] : [],
+		);
+		expect(world.writes).toEqual(
+			paused ? ["markPaused:project-1", "advanceHostingCursor:project-1"] : [],
+		);
+		// One closing event bills the hour between the cursor and the pause.
+		expect(
+			world.recordPostpaidUsage.mock.calls.map(([, , usage]) => usage.snapshot),
+		).toEqual(
+			paused
+				? [
+						expect.objectContaining({
+							minutes: 60,
+							windowEnd: NOW.toISOString(),
+						}),
+					]
+				: [],
+		);
+		expect(world.audits.map((audit) => audit.metadata)).toEqual(
+			paused ? [{ reason: "no_credits", ref: "ref-1" }] : [],
+		);
+	});
+
+	it("pauses nothing and counts the failure when the balance read throws", async () => {
+		const world = setup([row(1, { lastActiveAt: NOW })], {
+			balanceFails: true,
+		});
+
+		const result = await runBackendPauseSweep(world.deps);
+
+		expect(result.balanceCheckFailed).toBe(1);
+		expect(result.paused).toBe(0);
+		expect(world.calls).toEqual([]);
+		expect(messages(world.lines)).toContain(
+			"backend.pause-sweep.balance-check-failed",
+		);
 	});
 
 	it("keeps a recently active backend", async () => {
@@ -377,8 +520,10 @@ describe("runBackendPauseSweep", () => {
 				projectDeletedAt: daysAgo(8),
 				status: "deleting",
 			}),
+			// Inside the grace window; an earlier run found its project stopped.
 			row(2, {
 				deletingAt: daysAgo(2),
+				pausedAt: daysAgo(1),
 				projectDeletedAt: daysAgo(2),
 				status: "deleting",
 			}),
@@ -395,7 +540,44 @@ describe("runBackendPauseSweep", () => {
 		expect(world.audits.map((audit) => audit.action)).toEqual([
 			"backend.deleted",
 		]);
-		expect(world.audits[0]?.metadata).toEqual({ ref: "ref-1" });
+		expect(world.audits[0]?.metadata).toEqual({ reason: null, ref: "ref-1" });
+	});
+
+	it.each([
+		{ audits: 1, calls: ["get", "pause"], status: "ACTIVE_HEALTHY" },
+		{ audits: 0, calls: ["get"], status: "INACTIVE" },
+	] as const)("stops a deleted app's project that reads $status inside the grace window, and skips a marked row", async ({
+		audits,
+		calls,
+		status,
+	}) => {
+		const world = setup(
+			[
+				row(1, {
+					deletingAt: daysAgo(2),
+					projectDeletedAt: daysAgo(2),
+					status: "deleting",
+				}),
+				row(2, {
+					deletingAt: daysAgo(2),
+					pausedAt: daysAgo(1),
+					projectDeletedAt: daysAgo(2),
+					status: "deleting",
+				}),
+			],
+			{ statuses: [["ref-1", status]] },
+		);
+
+		const result = await runBackendPauseSweep(world.deps);
+
+		expect(world.calls).toEqual(
+			calls.map((method) => ({ method, ref: "ref-1" })),
+		);
+		expect(world.writes).toEqual(["markDeletingProjectStopped:project-1"]);
+		expect(result.deletingPaused + result.deletingMarked).toBe(1);
+		expect(world.audits.map((audit) => audit.metadata)).toEqual(
+			audits === 1 ? [{ reason: "deleted", ref: "ref-1" }] : [],
+		);
 	});
 
 	it("counts and audits a delete when the row moved during the call", async () => {
@@ -664,18 +846,52 @@ describe("runBackendPauseSweep", () => {
 		const result = await runBackendPauseSweep(world.deps);
 
 		expect(result.skipped).toBe("unconfigured");
-		expect(world.listCutoffs).toEqual([]);
+		expect(world.list.reads).toBe(0);
 		expect(messages(world.lines)).toEqual(["backend.pause-sweep.unconfigured"]);
 	});
 
-	it("does nothing in a dev environment", async () => {
-		const world = setup([row(1)], { environmentType: "DEVELOPMENT" });
+	it("does nothing in a preview environment", async () => {
+		const world = setup([row(1)], { environmentType: "PREVIEW" });
 
 		const result = await runBackendPauseSweep(world.deps);
 
 		expect(result.skipped).toBe("environment");
-		expect(world.listCutoffs).toEqual([]);
+		expect(world.list.reads).toBe(0);
 		expect(world.calls).toEqual([]);
+	});
+
+	it("in DEVELOPMENT pauses an idle unpublished backend only: it stops no published app, and bills and deletes nothing", async () => {
+		const world = setup(
+			[
+				row(1, { computeBilledThrough: daysAgo(1) }),
+				// Its payer has no credits too: DEVELOPMENT runs no zero-balance pause.
+				row(2, { lastActiveAt: daysAgo(31), published: true }),
+				row(3, {
+					deletingAt: daysAgo(8),
+					pausedAt: daysAgo(8),
+					projectDeletedAt: daysAgo(8),
+					status: "deleting",
+				}),
+				// A published row in each other step that stops a project: error, orphan, deleting.
+				row(4, { published: true, status: "error" }),
+				row(5, { projectDeletedAt: daysAgo(3), published: true }),
+				row(6, {
+					deletingAt: daysAgo(1),
+					projectDeletedAt: daysAgo(1),
+					published: true,
+					status: "deleting",
+				}),
+			],
+			{ environmentType: "DEVELOPMENT", settledBalance: 0 },
+		);
+
+		const result = await runBackendPauseSweep(world.deps);
+
+		expect(result.skipped).toBeNull();
+		expect(world.calls).toEqual([{ method: "pause", ref: "ref-1" }]);
+		expect(world.writes).toEqual(["markPaused:project-1"]);
+		expect(world.recordPostpaidUsage).not.toHaveBeenCalled();
+		expect(world.secretsDeleted).toEqual([]);
 	});
 
 	it("rejects the run and calls nothing when the list read fails", async () => {

@@ -1,3 +1,8 @@
+/**
+ * Zod schemas and routes of the admin analytics API: revenue, acquisition, funnel, engagement, features, and health.
+ * AdminAnalyticsController and admin-analytics.metrics.ts build these responses on the server.
+ * The admin app parses each response with them in analytics.services.ts.
+ */
 import { z } from "zod";
 import { paginationQuerySchema } from "../http/pagination";
 import { adminOverviewQuerySchema, adminOverviewRangeSchema } from "./admin";
@@ -196,18 +201,19 @@ export type AdminAnalyticsArpuByPlan = z.infer<
 	typeof adminAnalyticsArpuByPlanSchema
 >;
 
-// Margin after AI, per plan — measured numbers only ("option 2"): collected
-// subscription cash minus the metered AI-provider cost of that plan's owners.
-// Shared infrastructure bills are deliberately NOT allocated here (they stay
-// in the blended unitEconomics gross margin). "free" is not a billing plan:
-// it is every owner without a live subscription — zero revenue, real AI cost.
-// Owners are attributed to their CURRENT plan (subscriptions store no
-// history). Owners with overlapping live plans are assigned business, then
-// pro, then starter.
+// Margin after AI, per row: measured numbers only ("option 2").
+// Revenue is collected cash. Cost is the metered provider cost of the owners of the row.
+// Shared infrastructure bills are not allocated here. They stay in the blended unitEconomics gross margin.
+// "topup" and "free" are not billing plans. "topup" is every owner with a top-up receipt and no live subscription.
+// "free" is every owner with no live subscription and no top-up receipt: zero revenue, real provider cost.
+// Owners count on their CURRENT plan, because subscriptions store no history.
+// An owner with overlapping live plans counts on business, then pro, then starter.
+// The order of this list is the row order of the response and of the admin card.
 export const adminAnalyticsMarginAfterAiPlans = [
 	"starter",
 	"pro",
 	"business",
+	"topup",
 	"free",
 ] as const;
 
@@ -221,12 +227,13 @@ export type AdminAnalyticsMarginAfterAiPlan = z.infer<
 
 export const adminAnalyticsMarginAfterAiRowSchema = z.object({
 	plan: adminAnalyticsMarginAfterAiPlanSchema,
-	// Collected subscription cash in range (USD cents); always 0 for "free".
+	// USD cents collected in range: the subscription cash of the plan.
+	// For "topup", the USD value of the top-up receipts of all providers. Always 0 for "free".
 	revenueCents: z.int().nonnegative(),
-	// Metered AI-provider cost of this plan's owners in range (USD cents).
+	// Metered provider cost of the owners of this row in range (USD cents).
 	aiCostCents: z.int().nonnegative(),
 	marginCents: z.int(),
-	// null when the plan collected no revenue in range (free always).
+	// null when the row collected no revenue in range (free always).
 	marginPct: z.number().nullable(),
 });
 
@@ -372,7 +379,7 @@ export const adminAnalyticsRevenueResponseSchema = z.object({
 	retention: adminAnalyticsRetentionSchema,
 	churnBreakdown: adminAnalyticsChurnBreakdownSchema,
 	unitEconomics: adminAnalyticsUnitEconomicsSchema,
-	// Fixed order: starter, pro, business, free.
+	// Fixed order: starter, pro, business, topup, free (adminAnalyticsMarginAfterAiPlans).
 	marginAfterAi: z.array(adminAnalyticsMarginAfterAiRowSchema),
 });
 

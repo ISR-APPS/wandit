@@ -1,9 +1,12 @@
 import { BadRequestException, Logger, NotFoundException } from "@nestjs/common";
+import { STANDARD_MODEL_IDS } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isUserUploadUrl } from "../../../../infrastructure/storage/r2";
 import type { DeleteAppProjectTaskStarter } from "../../../app-builder/domain/ports/delete-app-project-task-starter";
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
+import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import type { ModelPricingService } from "../../../metering/application/services/model-pricing.service";
@@ -69,12 +72,17 @@ function setup(
 	const lifecycleEvents = {
 		enqueue: vi.fn().mockResolvedValue(null),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn(async (_owner: CreditOwner) => true),
+	};
 	const service = new ProjectsService(
 		projectsRepository as unknown as ProjectsRepository,
 		meteringService as unknown as MeteringService,
 		modelPricingService as unknown as ModelPricingService,
 		projectTitleService as unknown as ProjectTitleService,
 		lifecycleEvents as unknown as LifecycleEventsService,
+		paidOwners,
+		{ releaseProjectDomains: vi.fn().mockResolvedValue(undefined) },
 		starter,
 		nameHook,
 	);
@@ -83,6 +91,7 @@ function setup(
 		lifecycleEvents,
 		meteringService,
 		modelPricingService,
+		paidOwners,
 		projectsRepository,
 		projectTitleService,
 		service,
@@ -201,6 +210,7 @@ describe("ProjectsService", () => {
 			attachments: undefined,
 			fallbackTitle: "Create a fast landing page for a launch",
 			organizationId: null,
+			payer: { type: "user", userId: "user_1" },
 			prompt:
 				"Create a fast landing page for a launch campaign with proof and pricing",
 			usageEventId: "usage_event_1",
@@ -499,15 +509,92 @@ describe("ProjectsService.delete", () => {
 	});
 });
 
-describe("ProjectsService sender name sync", () => {
-	const TITLE_INPUT = {
-		attachments: undefined,
-		derivedName: "Build a shop for my",
-		projectId: "project_1",
-		prompt: "Build a shop for my brand",
-		scope: personalScope,
-	};
+const TITLE_INPUT = {
+	attachments: undefined,
+	derivedName: "Build a shop for my",
+	projectId: "project_1",
+	prompt: "Build a shop for my brand",
+	scope: personalScope,
+};
 
+describe("ProjectsService.startBackgroundTitle hold", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it("reserves a bundled chat hold and gives its id to the title call", async () => {
+		const { meteringService, projectTitleService, service } = setup();
+		meteringService.reserve.mockResolvedValue({ id: "title_event_1" });
+
+		await service.startBackgroundTitle(TITLE_INPUT);
+
+		// The bundled-pending ref lets generate complete the hold and the sweep reconcile it.
+		expect(meteringService.reserve).toHaveBeenCalledWith(
+			"chat",
+			expect.anything(),
+			expect.objectContaining({
+				attemptRef: "bundled-pending:project-title:project_1",
+				idempotencyKey: "project-title:project_1",
+			}),
+		);
+		expect(projectTitleService.generate).toHaveBeenCalledWith(
+			expect.objectContaining({ usageEventId: "title_event_1" }),
+		);
+	});
+
+	it("runs no title call and keeps the name when the hold is refused", async () => {
+		const {
+			meteringService,
+			projectsRepository,
+			projectTitleService,
+			service,
+		} = setup();
+		meteringService.reserve.mockRejectedValue(
+			new InsufficientCreditsError(10, 0),
+		);
+
+		await expect(
+			service.startBackgroundTitle(TITLE_INPUT),
+		).resolves.toBeUndefined();
+
+		expect(projectTitleService.generate).not.toHaveBeenCalled();
+		expect(projectsRepository.updateByIdForScope).not.toHaveBeenCalled();
+	});
+
+	it("gives the workspace owner pool to the title call in a shared personal workspace", async () => {
+		vi.stubEnv("AI_TITLE_MODEL", "openai/gpt-5.6-luna");
+		const { meteringService, paidOwners, projectTitleService, service } =
+			setup();
+		// The member topped up. The owner of the shared personal workspace did not.
+		paidOwners.isPaidOwner.mockImplementation(
+			async (owner) => owner.type === "user" && owner.userId === "member_1",
+		);
+
+		await service.startBackgroundTitle({
+			...TITLE_INPUT,
+			scope: {
+				actorIsLimitExempt: false,
+				actorRoles: ["member"],
+				actorUserId: "member_1",
+				kind: "personal",
+				ownerUserId: "owner_1",
+			},
+		});
+
+		expect(meteringService.reserve).toHaveBeenCalledWith(
+			"chat",
+			expect.anything(),
+			expect.objectContaining({ model: STANDARD_MODEL_IDS[0] }),
+		);
+		expect(projectTitleService.generate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				payer: { type: "user", userId: "owner_1" },
+			}),
+		);
+	});
+});
+
+describe("ProjectsService sender name sync", () => {
 	it.each<{
 		case: string;
 		engine: ProjectQueryRow["engine"];

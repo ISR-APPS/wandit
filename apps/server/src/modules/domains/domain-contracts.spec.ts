@@ -1,7 +1,6 @@
 import {
 	attachExternalDomainBodySchema,
 	catalogFor,
-	DOMAIN_RETAIL_MARGIN_USD_CENTS,
 	DOMAIN_TLD_CATALOG,
 	dnsRecordDiagnosticSchema,
 	domainDnsSchema,
@@ -148,11 +147,18 @@ describe("domain TLD catalog", () => {
 		});
 	});
 
-	it("adds the fixed USD-cents retail margin to the rounded wholesale quote", () => {
-		expect(DOMAIN_RETAIL_MARGIN_USD_CENTS).toBe(200);
-		expect(domainRetailUsdCentsFromWholesale(12.99)).toBe(1_499);
-		expect(domainRetailUsdCentsFromWholesale(12.994)).toBe(1_499);
-		expect(domainRetailUsdCentsFromWholesale(12.995)).toBe(1_500);
+	it.each([
+		{ wholesaleUsd: 10.99, retailCents: 1_319, rule: "20 percent markup" },
+		{ wholesaleUsd: 35.99, retailCents: 4_319, rule: "20 percent markup" },
+		{ wholesaleUsd: 10, retailCents: 1_200, rule: "the two rules meet" },
+		{ wholesaleUsd: 5, retailCents: 700, rule: "2 USD floor" },
+		{ wholesaleUsd: 1.99, retailCents: 399, rule: "2 USD floor on a promo" },
+		{ wholesaleUsd: 12.995, retailCents: 1_560, rule: "round, then ceil" },
+	])("prices a $wholesaleUsd USD quote at $retailCents cents ($rule)", ({
+		wholesaleUsd,
+		retailCents,
+	}) => {
+		expect(domainRetailUsdCentsFromWholesale(wholesaleUsd)).toBe(retailCents);
 	});
 
 	it("identifies unsupported TLDs", () => {

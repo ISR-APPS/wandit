@@ -99,7 +99,7 @@ const MODEL = "anthropic/claude-sonnet-5";
 /** `createdAt` of the fake turn row; the timing line measures the queue from it. */
 const TURN_CREATED_AT = new Date("2026-09-17T10:00:00.000Z");
 const PROXY_BASE_URL = "https://api.test/api/v2/llm";
-/** Micros per whole credit; the AI_USD_PER_CREDIT anchor ($0.032). */
+/** Micros per whole credit of the old $0.032 anchor. The spec passes it explicitly. */
 const USD_MICROS_PER_CREDIT = 32_000;
 /** The fake hold's reserve in cc; the monthly sums below include it. */
 const HOLD_RESERVE_CREDITS = 500;
@@ -282,6 +282,8 @@ class FakeTurns {
 		this.usageCalls.push({ turnId, usage });
 	}
 
+	async recordComputeCost(_turnId: string, _computeUsdMicros: number) {}
+
 	async complete(
 		turnId: string,
 		input: {
@@ -360,6 +362,16 @@ class FakeMetering {
 		fakeHoldEvent("reserved");
 	/** The `monthlySpendCredits` answer, in cc. */
 	monthlySpend = 0;
+	/** The pool budget each `reportLiveSpend` call answers, in cc; makeWorld scripts it. */
+	nextPoolCredits: () => number = () => 50_000;
+	/** The member budget each `reportLiveSpend` call answers, in cc; null means no member limit. */
+	nextMemberCredits: () => number | null = () => null;
+	/** The tool charges under the hold that each `childSpendCredits` call answers, in cc. */
+	nextChildSpend: () => number = () => 0;
+	/** Every `reportLiveSpend` call: the hold id and the live LLM spend in cc. */
+	readonly liveSpendCalls: { credits: number; eventId: string }[] = [];
+	/** The anchor of the hold snapshot that `reconciliationUsdMicrosPerCredit` answers, in USD micros per credit. */
+	holdUsdMicrosPerCredit = USD_MICROS_PER_CREDIT;
 	/** Reject this many `checkpoint` calls first; the calls still record. */
 	failCheckpoints = 0;
 	/** True once the hold left `reserved`: the heartbeat and the acquire both fail. */
@@ -411,6 +423,30 @@ class FakeMetering {
 		_monthStartUtc: Date,
 	): Promise<number> {
 		return this.monthlySpend;
+	}
+
+	async childSpendCredits(
+		_projectId: string,
+		_parentEventId: string,
+	): Promise<number> {
+		return this.nextChildSpend();
+	}
+
+	async reportLiveSpend(
+		eventId: string,
+		liveSpendCredits: number,
+	): ReturnType<MeteringService["reportLiveSpend"]> {
+		this.liveSpendCalls.push({ credits: liveSpendCredits, eventId });
+		return {
+			memberCredits: this.nextMemberCredits(),
+			poolCredits: this.nextPoolCredits(),
+		};
+	}
+
+	reconciliationUsdMicrosPerCredit(
+		_event: Parameters<MeteringService["reconciliationUsdMicrosPerCredit"]>[0],
+	): number {
+		return this.holdUsdMicrosPerCredit;
 	}
 
 	async acquireExecutionLease(
@@ -529,7 +565,7 @@ function fakeCapsRow(
 	perTurnCapCredits: number | null,
 	monthlyCapCredits: number | null = null,
 ): ProjectCostCapsRow {
-	return { monthlyCapCredits, perTurnCapCredits };
+	return { monthlyCapCredits, perTurnCapCredits, appAiMonthlyCapCredits: null };
 }
 
 function fakeHoldEvent(
@@ -567,6 +603,7 @@ function fakeProxySum(over?: Partial<LlmProxyTurnSum>): LlmProxyTurnSum {
 		cacheWriteTokens: 500,
 		inputTokens: 10_000,
 		outputTokens: 4_000,
+		unpricedGatewayRows: 0,
 		usdMicros: 700_000,
 		...over,
 	};
@@ -633,6 +670,12 @@ function makeWorld(over?: {
 	touchActiveFails?: boolean;
 	/** `readBalance` answers, in cc; drained scripts repeat the last. */
 	balances?: number[];
+	/** `reportLiveSpend` pool budgets, in cc, one per call; absent repeats the `balances` values. */
+	poolCredits?: number[];
+	/** `reportLiveSpend` member budgets, in cc, one per call; absent means no member limit. */
+	memberCredits?: number[];
+	/** `childSpendCredits` answers, in cc, one per call; absent reads 0. */
+	childSpend?: number[];
 	billingDisabled?: boolean;
 	caps?: ProjectCostCapsRow | null;
 	/** `firstRequestStartedAtMs` answers, epoch ms; absent means no proxy row. */
@@ -692,8 +735,15 @@ function makeWorld(over?: {
 	const nextSpend = scripted(over?.runSpend ?? [0], 0);
 	// 50_000 cc = 500 credits: enough that no default stop rule fires.
 	const nextBalance = scripted(over?.balances ?? [50_000], 50_000);
-	/** Every `readBalance` answer, in call order; counts the stop-rule runs. */
-	const balanceReads: number[] = [];
+	// The pool budget and the settled balance agree unless a spec sets both.
+	metering.nextPoolCredits = scripted(
+		over?.poolCredits ?? over?.balances ?? [50_000],
+		50_000,
+	);
+	const memberCredits = over?.memberCredits;
+	metering.nextMemberCredits =
+		memberCredits === undefined ? () => null : scripted(memberCredits, 0);
+	metering.nextChildSpend = scripted(over?.childSpend ?? [0], 0);
 	/** The subject of every `hostTools.build` call: the payer the turn bills. */
 	const toolSubjects: MeteringSubject[] = [];
 	const nextV2 = scripted(over?.v2Enabled ?? [true], true);
@@ -867,11 +917,8 @@ function makeWorld(over?: {
 				return proxySum;
 			},
 		},
-		readBalance: async () => {
-			const balance = nextBalance();
-			balanceReads.push(balance);
-			return balance;
-		},
+		readBalance: async () => nextBalance(),
+		readComputeUsdMicros: null,
 		readUpload: async (url) => uploads.get(url) ?? null,
 		readV2Enabled: async () => nextV2(),
 		readDisabledModels: async () => [],
@@ -905,7 +952,6 @@ function makeWorld(over?: {
 		audited,
 		backendCalls,
 		backendTouches,
-		balanceReads,
 		commits,
 		deps,
 		eventTypesAtCommit,
@@ -1177,6 +1223,29 @@ describe("runBuilderTurn", () => {
 		expect(world.touched.length).toBeGreaterThanOrEqual(2);
 	});
 
+	it("converts the spend at the anchor of the hold, not at the worker anchor", async () => {
+		// The API admitted the hold at 35_000 micros per credit; the worker still runs at 32_000.
+		const world = makeWorld({
+			proxyRows: fakeProxySum({ usdMicros: 10_000_000 }),
+		});
+		world.metering.holdUsdMicrosPerCredit = 35_000;
+		world.harness.events = happyEvents();
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		// ceil(10_000_000 × 100 / 35_000) = 28_572 cc; the worker anchor gives 31_250.
+		const settlement = world.metering.settleCalls[0]?.settlement;
+		expect(settlement?.pricing === "direct" && settlement.finalCredits).toBe(
+			28_572,
+		);
+		expect(
+			settlement?.pricing === "direct" &&
+				settlement.pricingSnapshot.usdMicrosPerCredit,
+		).toBe(35_000);
+	});
+
 	it.each([
 		{ completeWon: true, settleTailFails: false, written: ["succeeded"] },
 		// A cancel finalized the row first: the cancel path owns the end.
@@ -1209,7 +1278,7 @@ describe("runBuilderTurn", () => {
 		).toEqual(written.map((status) => ["turn.end", { status }]));
 	});
 
-	it("fails the turn on a harness stream error and refunds the hold", async () => {
+	it("fails the turn on a harness stream error and bills the tokens used", async () => {
 		const world = makeWorld();
 		world.harness.streamError = new Error("provider blew up");
 		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
@@ -1228,19 +1297,24 @@ describe("runBuilderTurn", () => {
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.status).toBe("failed");
 
-		expect(world.metering.refundCalls).toEqual([
-			{ eventId: "evt_hold_1", reason: "builder_turn_failed" },
-		]);
-		expect(world.metering.settleCalls).toHaveLength(0);
+		// D42: the provider billed the tokens, so the hold settles at the row sum.
+		expect(
+			world.metering.settleCalls.map(({ settlement }) =>
+				settlement.pricing === "direct" ? settlement.finalCredits : null,
+			),
+		).toEqual([2188]);
+		expect(world.metering.refundCalls).toHaveLength(0);
 		expect(world.harness.detachCalls).toHaveLength(1);
-		expect(world.revoked).toEqual([RUN_ID]);
+		// Revoked before the row sum, then again in the cleanup tail.
+		expect(world.revoked).toEqual([RUN_ID, RUN_ID]);
 		expect(world.promoted).toEqual([
 			{ endedTurnId: TURN_ID, projectId: PROJECT_ID },
 		]);
 	});
 
 	it("writes one error event for a harness error chunk", async () => {
-		const world = makeWorld();
+		// The error comes before any model call, so the turn has no spend.
+		const world = makeWorld({ proxyRows: emptyProxySum() });
 		// The harness yields the raw error chunk first, then its error event.
 		world.harness.events = [
 			{ chunk: { errorText: "boom", type: "error" }, type: "part" },
@@ -1504,17 +1578,22 @@ describe("runBuilderTurn", () => {
 		expect(eventTypesAtInsert[0]).not.toContain("done");
 	});
 
-	it("ends with the row status and no error when the fail CAS loses after complete", async () => {
+	it("ends with the row status and no error when the fail CAS loses after complete, and settles again", async () => {
 		const world = makeWorld();
 		world.harness.events = happyEvents();
 		world.turns.failResult = false;
-		world.metering.settle = async () => {
-			// `complete` already moved the row; then the settle tail throws.
-			world.turns.row = fakeTurnRow({
-				outputCommitSha: "commit-sha-1",
-				status: "succeeded",
-			});
-			throw new Error("settle failed");
+		const recordSettle = world.metering.settle.bind(world.metering);
+		world.metering.settle = async (eventId, settlement) => {
+			const settled = await recordSettle(eventId, settlement);
+			if (world.metering.settleCalls.length === 1) {
+				// `complete` already moved the row; then the first settle throws.
+				world.turns.row = fakeTurnRow({
+					outputCommitSha: "commit-sha-1",
+					status: "succeeded",
+				});
+				throw new Error("settle failed");
+			}
+			return settled;
 		};
 		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
 		const { controller, input } = makeInput();
@@ -1526,6 +1605,9 @@ describe("runBuilderTurn", () => {
 		expect(
 			events.flatMap((event) => (event.type === "done" ? [event.data] : [])),
 		).toEqual([{ outputCommitSha: "commit-sha-1", status: "succeeded" }]);
+		// The hold is still reserved after the throw, so the fail path settles it.
+		expect(world.metering.settleCalls).toHaveLength(2);
+		expect(world.metering.refundCalls).toHaveLength(0);
 	});
 
 	it("fails with model_missing before the sandbox starts", async () => {
@@ -1645,22 +1727,53 @@ describe("runBuilderTurn", () => {
 	});
 
 	// A Stop keeps the file work, so it bills the tokens used. A Stop with no spend stays free.
+	// The run settles before its own CAS, so an API cancel that wins the row still bills.
 	it.each([
 		{
 			name: "settles the spend of a Stop after real work",
 			proxyRows: fakeProxySum(),
-			settles: 1,
+			isApiCasFirst: false,
+			settledCredits: [2188],
 			refunds: [],
 		},
 		{
 			name: "refunds a Stop with no spend",
 			proxyRows: emptyProxySum(),
-			settles: 0,
+			isApiCasFirst: false,
+			settledCredits: [],
 			refunds: [{ eventId: "evt_hold_1", reason: "builder_turn_canceled" }],
+		},
+		{
+			name: "settles the spend of a Stop when the API cancel won the row",
+			proxyRows: fakeProxySum(),
+			isApiCasFirst: true,
+			settledCredits: [2188],
+			refunds: [],
+		},
+		{
+			name: "settles at 0 a Stop whose only row waits for its gateway cost",
+			proxyRows: {
+				...emptyProxySum(),
+				byModel: [
+					{
+						cacheReadTokens: 0,
+						cacheWriteTokens: 0,
+						inputTokens: 0,
+						model: MODEL,
+						outputTokens: 0,
+						usdMicros: 0,
+					},
+				],
+				unpricedGatewayRows: 1,
+			},
+			isApiCasFirst: false,
+			settledCredits: [0],
+			refunds: [],
 		},
 	])("commits wip state, marks the turn canceled on abort, and $name", async ({
 		proxyRows,
-		settles,
+		isApiCasFirst,
+		settledCredits,
 		refunds,
 	}) => {
 		vi.useFakeTimers();
@@ -1674,6 +1787,11 @@ describe("runBuilderTurn", () => {
 
 		const run = runBuilderTurn(world.deps, input, controller.signal);
 		await waitForStream(world.harness);
+		if (isApiCasFirst) {
+			// The API `cancelling -> canceled` CAS ran first: the run's own CAS loses.
+			world.turns.row = fakeTurnRow({ status: "canceled" });
+			world.turns.transitionResult = false;
+		}
 		controller.abort();
 		release();
 		await run;
@@ -1694,7 +1812,11 @@ describe("runBuilderTurn", () => {
 		expect(world.turns.transitionCalls).toEqual([
 			{ from: ["cancelling", "running"], to: "canceled", turnId: TURN_ID },
 		]);
-		expect(world.metering.settleCalls).toHaveLength(settles);
+		expect(
+			world.metering.settleCalls.map(({ settlement }) =>
+				settlement.pricing === "direct" ? settlement.finalCredits : null,
+			),
+		).toEqual(settledCredits);
 		expect(world.metering.refundCalls).toEqual(refunds);
 		// The row wait and finishTurn both revoke; a second revoke is a no-op SET.
 		expect(new Set(world.revoked)).toEqual(new Set([RUN_ID]));
@@ -1819,6 +1941,8 @@ describe("runBuilderTurn", () => {
 		]);
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.status).toBe("stalled");
+		// D42: a stall after model calls bills the tokens used.
+		expect(world.metering.settleCalls).toHaveLength(1);
 	});
 
 	it("keeps a silent turn while a proxy call is in flight, and stalls it at 10 minutes", async () => {
@@ -1924,9 +2048,9 @@ describe("runBuilderTurn", () => {
 		expect(error?.data).toEqual(
 			expect.objectContaining({ code: "empty_reply", retryable: true }),
 		);
-		expect(world.metering.refundCalls).toEqual([
-			{ eventId: "evt_hold_1", reason: "builder_turn_failed" },
-		]);
+		// D42: the model calls ran, so the empty reply bills the tokens used.
+		expect(world.metering.settleCalls).toHaveLength(1);
+		expect(world.metering.refundCalls).toHaveLength(0);
 	});
 
 	// The API lock has a 30 min TTL from enqueue. A Trigger queue wait can be longer.
@@ -2041,6 +2165,8 @@ describe("runBuilderTurn", () => {
 		expect(world.turns.failCalls[0]?.failure.failureCode).toBe("lock_lost");
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.status).toBe("failed");
+		// D42: a turn that loses the project still bills the tokens used.
+		expect(world.metering.settleCalls).toHaveLength(1);
 	});
 
 	it("aborts with hold_lost when the hold leaves reserved during the run", async () => {
@@ -2057,6 +2183,7 @@ describe("runBuilderTurn", () => {
 		await waitForStream(world.harness);
 		// An operator refunded the hold: the heartbeat and the re-acquire fail.
 		world.metering.holdLost = true;
+		world.metering.event = fakeHoldEvent("refunded");
 		await vi.advanceTimersByTimeAsync(30_000);
 		release();
 		await run;
@@ -2067,6 +2194,9 @@ describe("runBuilderTurn", () => {
 		expect(done?.type === "done" && done.data.status).toBe("failed");
 		// The start acquire plus the re-acquire after the lost heartbeat.
 		expect(world.metering.leaseCalls).toHaveLength(2);
+		// The rows hold spend, but the refunded hold took no payment: the row stores no usage.
+		expect(world.metering.settleCalls).toHaveLength(0);
+		expect(world.turns.usageCalls).toHaveLength(0);
 	});
 
 	it("checkpoints the hold as the run spend crosses each 250k-micros step", async () => {
@@ -2132,9 +2262,9 @@ describe("runBuilderTurn", () => {
 
 		await vi.advanceTimersByTimeAsync(30_000);
 
-		// The failed debit did not skip the stop rules: one balance read at
+		// The failed debit did not skip the stop rules: one budget read at
 		// the start, one on this tick.
-		expect(world.balanceReads).toHaveLength(2);
+		expect(world.metering.liveSpendCalls).toHaveLength(2);
 
 		await vi.advanceTimersByTimeAsync(30_000);
 		release();
@@ -2173,18 +2303,21 @@ describe("runBuilderTurn", () => {
 				message.includes("builder-turn.spend-counter-invalid"),
 			),
 		).toHaveLength(1);
-		// The tick did not die: the balance read ran after the counter read.
-		expect(world.balanceReads).toHaveLength(2);
+		// The tick did not die: the budget read ran after the counter read.
+		expect(world.metering.liveSpendCalls).toHaveLength(2);
 
 		release();
 		await run;
 	});
 
-	it("stops as stopped_no_credits when the balance hits zero on a tick", async () => {
+	it("stops as stopped_no_credits when the pool budget hits zero on a tick", async () => {
 		vi.useFakeTimers();
+		// The settled balance stays at 500 credits: only the pool budget, with
+		// the live spend of the payer's running turns out, reaches zero.
 		const world = makeWorld({
-			balances: [50_000, 0],
-			runSpend: [300_000],
+			balances: [50_000],
+			poolCredits: [50_000, 0],
+			runSpend: [320_000],
 		});
 		let release: () => void = () => {};
 		world.harness.streamHold = new Promise<void>((resolve) => {
@@ -2236,6 +2369,46 @@ describe("runBuilderTurn", () => {
 		);
 		expect(error?.type === "error" && error.data.retryable).toBe(false);
 		expect(await world.lock.holder(PROJECT_ID)).toBeNull();
+		// The start reports no spend; the tick reports 320_000 micros = 1000 cc at $0.032.
+		expect(world.metering.liveSpendCalls).toEqual([
+			{ credits: 0, eventId: "evt_hold_1" },
+			{ credits: 1000, eventId: "evt_hold_1" },
+		]);
+	});
+
+	it("stops as member_limit on a tick when the member budget hits zero", async () => {
+		vi.useFakeTimers();
+		const world = makeWorld({
+			memberCredits: [5_000, 0],
+			runSpend: [32_000],
+		});
+		let release: () => void = () => {};
+		world.harness.streamHold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		const run = runBuilderTurn(world.deps, input, controller.signal);
+		await waitForStream(world.harness);
+
+		await vi.advanceTimersByTimeAsync(30_000);
+		release();
+		await run;
+
+		// The member limit shares the project cap status; its code hides Retry on the web.
+		expect(world.turns.transitionCalls).toEqual([
+			{
+				from: ["running", "cancelling"],
+				patch: expect.objectContaining({ failureCode: "member_limit" }),
+				to: "stopped_project_cap",
+				turnId: TURN_ID,
+			},
+		]);
+		const error = world.stream
+			.eventsOf(TURN_ID)
+			.find((event) => event.type === "error");
+		expect(error?.type === "error" && error.data.code).toBe("member_limit");
 	});
 
 	it.each([
@@ -2249,7 +2422,7 @@ describe("runBuilderTurn", () => {
 		event,
 		refunds,
 	}) => {
-		const world = makeWorld();
+		const world = makeWorld({ proxyRows: emptyProxySum() });
 		world.metering.event = event;
 		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
 		const { controller, input } = makeInput();
@@ -2382,6 +2555,17 @@ describe("runBuilderTurn", () => {
 			status: "stopped_no_credits",
 		},
 		{
+			name: "a clean end after a run cap refusal at the member budget",
+			events: [],
+			// 500 cc = 5 credits × $0.032 = $0.16, below the per-turn cap and the pool.
+			balance: 300_000,
+			memberCredits: [500],
+			capReason: "run_cap" as const,
+			capUsd: 0.16,
+			errorCode: "member_limit",
+			status: "stopped_project_cap",
+		},
+		{
 			name: "an error chunk after a daily cap refusal",
 			events: [
 				{
@@ -2409,6 +2593,7 @@ describe("runBuilderTurn", () => {
 	])("ends $status when the harness ends with $name, before a tick", async ({
 		events,
 		balance,
+		memberCredits,
 		capReason,
 		capUsd,
 		errorCode,
@@ -2419,6 +2604,7 @@ describe("runBuilderTurn", () => {
 			balances: [balance],
 			capReason,
 			caps: fakeCapsRow(1000),
+			memberCredits,
 			runSpend: [320_000],
 		});
 		world.harness.events = events;
@@ -2427,7 +2613,7 @@ describe("runBuilderTurn", () => {
 
 		await runBuilderTurn(world.deps, input, controller.signal);
 
-		// The run cap is the lower of the per-turn cap and the balance at start.
+		// The run cap is the lowest of the per-turn cap, the pool, and the member budget at start.
 		expect(world.minted[0]?.capUsd).toBeCloseTo(capUsd);
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.status).toBe(status);
@@ -2528,6 +2714,68 @@ describe("runBuilderTurn", () => {
 		expect(world.metering.refundCalls).toHaveLength(0);
 	});
 
+	// A tool charge is its own event under the hold, with its own debit. The live
+	// spend leaves it out, but both cap rules count it: 100 cc of LLM spend plus 450 cc of tools.
+	it.each([
+		{
+			name: "the per-turn cap",
+			caps: fakeCapsRow(500),
+			monthlySpend: 0,
+			// No monthly cap, so only the tick reads the tool charges.
+			childSpend: [450],
+			status: "stopped_project_cap",
+		},
+		{
+			name: "the monthly cap",
+			caps: fakeCapsRow(null, 2_000),
+			// The start spend is 1_500 after the runtime takes out the own reserve.
+			monthlySpend: 1_500 + HOLD_RESERVE_CREDITS,
+			// The start read finds no tool charge yet; the tick finds 450 cc.
+			childSpend: [0, 450],
+			status: "stopped_project_cap",
+		},
+		{
+			name: "the monthly cap of a resumed turn",
+			caps: fakeCapsRow(null, 2_000),
+			// The month sum already holds the 450 cc of tools under this hold. They
+			// count once: 1_000 + 100 + 450 = 1_550 stays below the cap.
+			monthlySpend: 1_000 + HOLD_RESERVE_CREDITS + 450,
+			childSpend: [450],
+			status: "succeeded",
+		},
+	])("applies $name to the LLM spend plus the tool charges: $status", async ({
+		caps,
+		monthlySpend,
+		childSpend,
+		status,
+	}) => {
+		vi.useFakeTimers();
+		// 32_000 micros = 100 cc at $0.032, below each cap alone.
+		const world = makeWorld({
+			caps,
+			childSpend,
+			monthlySpend,
+			runSpend: [32_000],
+		});
+		world.harness.events = happyEvents();
+		let release: () => void = () => {};
+		world.harness.streamHold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		const run = runBuilderTurn(world.deps, input, controller.signal);
+		await waitForStream(world.harness);
+
+		await vi.advanceTimersByTimeAsync(30_000);
+		release();
+		await run;
+
+		const done = world.stream.eventsOf(TURN_ID).at(-1);
+		expect(done?.type === "done" && done.data.status).toBe(status);
+	});
+
 	it("stops as stopped_disabled when the flag flips off on a tick", async () => {
 		vi.useFakeTimers();
 		const world = makeWorld({ v2Enabled: [true, false] });
@@ -2588,14 +2836,33 @@ describe("runBuilderTurn", () => {
 			{ eventId: "evt_hold_1", reason: "builder_turn_failed" },
 		]);
 		expect(world.metering.settleCalls).toHaveLength(0);
-		expect(world.turns.usageCalls[0]?.usage.credits).toBe(0);
+		// A refunded turn writes no usage, like a failure with no spend.
+		expect(world.turns.usageCalls).toHaveLength(0);
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.status).toBe("stopped_disabled");
 	});
 
-	it("stops as stopped_no_credits before the sandbox when the balance is empty", async () => {
+	// The member limit shares the project cap status; its code hides Retry on the web.
+	it.each([
+		{
+			budget: { balances: [0] },
+			failureCode: "stopped_no_credits",
+			name: "the pool budget is empty",
+			status: "stopped_no_credits",
+		},
+		{
+			budget: { memberCredits: [0] },
+			failureCode: "member_limit",
+			name: "the member budget is empty",
+			status: "stopped_project_cap",
+		},
+	])("stops as $failureCode before the sandbox when $name", async ({
+		budget,
+		failureCode,
+		status,
+	}) => {
 		const world = makeWorld({
-			balances: [0],
+			...budget,
 			proxyRows: emptyProxySum(),
 		});
 		const { controller, input } = makeInput();
@@ -2605,10 +2872,8 @@ describe("runBuilderTurn", () => {
 		expect(world.turns.transitionCalls).toEqual([
 			{
 				from: ["running", "cancelling"],
-				patch: expect.objectContaining({
-					failureCode: "stopped_no_credits",
-				}),
-				to: "stopped_no_credits",
+				patch: expect.objectContaining({ failureCode }),
+				to: status,
 				turnId: TURN_ID,
 			},
 		]);
@@ -2622,11 +2887,10 @@ describe("runBuilderTurn", () => {
 			{ eventId: "evt_hold_1", reason: "builder_turn_failed" },
 		]);
 		expect(world.metering.settleCalls).toHaveLength(0);
-		expect(world.turns.usageCalls[0]?.usage.credits).toBe(0);
+		// A refunded turn writes no usage, like a failure with no spend.
+		expect(world.turns.usageCalls).toHaveLength(0);
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
-		expect(done?.type === "done" && done.data.status).toBe(
-			"stopped_no_credits",
-		);
+		expect(done?.type === "done" && done.data.status).toBe(status);
 	});
 
 	it("stops as stopped_project_cap before the sandbox at the monthly cap", async () => {
@@ -2728,7 +2992,7 @@ describe("runBuilderTurn", () => {
 	});
 
 	it("fails the turn before the harness starts when the sweep refunded the hold", async () => {
-		const world = makeWorld();
+		const world = makeWorld({ proxyRows: emptyProxySum() });
 		world.metering.event = fakeHoldEvent("refunded");
 		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
 		const { controller, input } = makeInput();

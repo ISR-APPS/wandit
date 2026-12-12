@@ -87,6 +87,12 @@ export interface DesktopBuildRunner {
 	 * workflow files use the same step name. The task asks after a failed run only. Throws `DesktopBuildRunnerError`.
 	 */
 	hasFailedSelfTest(runId: string): Promise<boolean>;
+	/**
+	 * The billed runner minutes of one run: each job rounded up to a full minute, as GitHub bills it.
+	 * A job with no end time counts until now; a job with no start time counts 0.
+	 * Null when the sum is 0. Throws `DesktopBuildRunnerError`.
+	 */
+	getBilledMinutes(runId: string): Promise<number | null>;
 	/** Cancels one run. A run that already ended counts as done. */
 	cancel(runId: string): Promise<void>;
 }

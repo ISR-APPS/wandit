@@ -9,13 +9,11 @@
 // Decorators tell Nest which URL/method each class method handles.
 import {
 	BadRequestException,
-	Body,
 	Controller,
 	Get,
 	Inject,
 	NotFoundException,
 	Param,
-	Post,
 	Query,
 	Req,
 	Res,
@@ -26,9 +24,6 @@ import {
 	type ChatMessagesResponse,
 	type ChatUsageResponse,
 	isStaffRole,
-	type SendChatMessageBody,
-	type SendChatMessageResponse,
-	sendChatMessageBodySchema,
 	uuidSchema,
 } from "@wandit/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -106,21 +101,6 @@ export class ChatsController {
 			projectScopeFrom(workspace, user.id),
 			chatId,
 		);
-	}
-
-	// Save the user's prompt and enqueue generation. The answer streams later.
-	// Legacy BullMQ path: personal workspaces only (teams-workspaces.md §0).
-	@PersonalWorkspaceOnly()
-	@Post(":chatId/messages")
-	sendMessage(
-		@Param("chatId", new ZodValidationPipe(uuidSchema))
-		chatId: string,
-		// Validate the JSON body with the shared contract schema.
-		@Body(new ZodValidationPipe(sendChatMessageBodySchema))
-		body: SendChatMessageBody,
-		@CurrentUser() user: AuthUser,
-	): Promise<SendChatMessageResponse> {
-		return this.chatService.sendMessage(user.id, chatId, body);
 	}
 
 	// Open the SSE stream used for live assistant text.

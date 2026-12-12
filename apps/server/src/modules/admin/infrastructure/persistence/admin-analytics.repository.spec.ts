@@ -1421,7 +1421,7 @@ describe("AdminAnalyticsRepository revenue SQL", () => {
 			"max(case when s.plan = 'business' then 3 when s.plan = 'pro' then 2 when s.plan = 'starter' then 1 else 0 end) as plan_rank",
 		);
 		expect(margin.sql).toContain(
-			"when o.plan_rank = 3 then 'business' when o.plan_rank = 2 then 'pro' when o.plan_rank = 1 then 'starter' else 'free' end",
+			"when o.plan_rank = 3 then 'business' when o.plan_rank = 2 then 'pro' when o.plan_rank = 1 then 'starter' when tu.owner_id is not null then 'topup' else 'free' end",
 		);
 		expect(margin.sql).toContain(
 			"round(sum(c.cost_micros)::numeric / 10000)::bigint as ai_cost_cents",

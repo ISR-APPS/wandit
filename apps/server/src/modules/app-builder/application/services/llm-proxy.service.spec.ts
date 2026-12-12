@@ -681,6 +681,74 @@ describe("LlmProxyService", () => {
 		}
 	});
 
+	// The token names a DeepSeek turn model. The harness pins every Claude
+	// Code alias to it, so a call to another base model is not a harness call.
+	it.each([
+		{
+			name: "a premium body model",
+			bodyModel: "anthropic/claude-opus-5.5",
+			status: 403,
+			code: "V2_MODEL_DENIED",
+			rowStatus: "model_denied",
+			upstreamCalls: 0,
+		},
+		{
+			name: "no body model and a premium deploy default",
+			bodyModel: undefined,
+			status: 403,
+			code: "V2_MODEL_DENIED",
+			rowStatus: "model_denied",
+			upstreamCalls: 0,
+		},
+		{
+			name: "the Fast row of the turn model",
+			bodyModel: "deepseek/deepseek-v4.1-flash-1017-fast",
+			status: 200,
+			code: undefined,
+			rowStatus: "ok",
+			upstreamCalls: 1,
+		},
+	] as const)("answers $status to $name on a DeepSeek turn", async ({
+		bodyModel,
+		status,
+		code,
+		rowStatus,
+		upstreamCalls,
+	}) => {
+		const { upstreamFetch, sent } = scriptedFetch([
+			() =>
+				new Response(
+					JSON.stringify({ usage: { input_tokens: 1, output_tokens: 1 } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+		]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+			V2_DEFAULT_MODEL: "anthropic/claude-opus-5.5",
+		};
+		const { inserted, service } = makeService(env, upstreamFetch);
+		const reply = new FakeReply();
+		const { input } = inbound(env, {
+			authorization: token(env, { model: "deepseek/deepseek-v4.1-flash-1017" }),
+			body: Buffer.from(
+				JSON.stringify({
+					...(bodyModel === undefined ? {} : { model: bodyModel }),
+					messages: [],
+				}),
+				"utf8",
+			),
+		});
+
+		await service.proxyAnthropic(input, reply);
+
+		expect(reply.statusCode).toBe(status);
+		const body: { code?: string } = JSON.parse(reply.bodyText);
+		expect(body.code).toBe(code);
+		expect(sent).toHaveLength(upstreamCalls);
+		expect(inserted[0]?.status).toBe(rowStatus);
+	});
+
 	it("normalizes a dated bare model id and forwards it verbatim to api.anthropic.com", async () => {
 		// Claude Code resolves its aliases to ids like claude-haiku-4-5-20251001.
 		// No socket here: the fetch stub captures the request the service would
@@ -1441,6 +1509,60 @@ describe("LlmProxyService", () => {
 		}
 	});
 
+	// A gateway stream: zero input in message_start, then the real counts and
+	// the cost in the final message_delta. The Sonnet table price of these
+	// counts is 1,000 x $2 + 100 x $10 per MTok = 3,000 micros.
+	it.each([
+		{ cost: "0.0045", billedUsdMicros: 4_500 },
+		{ cost: "0.002", billedUsdMicros: 2_000 },
+	])("bills the gateway cost $cost, not the table price", async ({
+		cost,
+		billedUsdMicros,
+	}) => {
+		const gateway = {
+			cost,
+			marketCost: cost,
+			routing: {
+				finalProvider: "anthropic",
+				modelAttempts: [
+					{
+						providerAttempts: [
+							{
+								provider: "anthropic",
+								credentialType: "system",
+								success: true,
+							},
+						],
+					},
+				],
+			},
+		};
+		const stream = [
+			'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":0}}}\n\n',
+			`event: message_delta\ndata: ${JSON.stringify({
+				type: "message_delta",
+				delta: { stop_reason: "end_turn" },
+				usage: { input_tokens: 1_000, output_tokens: 100 },
+				provider_metadata: { gateway },
+			})}\n\n`,
+			'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+		].join("");
+		const { upstreamFetch } = scriptedFetch([() => sseResponse(stream)]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+		};
+		const { counters, inserted, service } = makeService(env, upstreamFetch);
+
+		await service.proxyAnthropic(inbound(env).input, new FakeReply());
+
+		expect(inserted[0]).toMatchObject({
+			usdMicros: billedUsdMicros,
+			gatewayUsdMicros: billedUsdMicros,
+		});
+		expect(await counters.readRunSpend("run_test")).toBe(billedUsdMicros);
+	});
+
 	const [messageStartFrame] = SSE_STREAM.split("\n\n");
 	it.each([
 		{
@@ -1462,7 +1584,7 @@ describe("LlmProxyService", () => {
 
 		await service.proxyAnthropic(inbound(env).input, new FakeReply());
 
-		// The settle bills only ok rows; the tokens before the problem count.
+		// The row stays ok, so the settle bills the tokens before the problem.
 		expect(inserted[0]?.status).toBe("ok");
 		expect(inserted[0]?.reason).toBe(reason);
 		expect(inserted[0]?.inputTokens).toBe(120);
@@ -1714,6 +1836,39 @@ describe("LlmProxyService", () => {
 		} finally {
 			await upstream.close();
 		}
+	});
+
+	it("counts the spend of a request whose row insert fails against the run cap", async () => {
+		const answer = JSON.stringify({
+			usage: { input_tokens: 100, output_tokens: 10 },
+		});
+		const { upstreamFetch } = scriptedFetch([
+			() =>
+				new Response(answer, {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+		]);
+		const env = makeEnv("https://api.anthropic.com");
+		const counters = new FakeLlmSpendCounters();
+		const service = new LlmProxyService(
+			env,
+			counters,
+			{ insert: () => Promise.reject(new Error("Postgres is down")) },
+			upstreamFetch,
+			null,
+			{ get: async () => ({ v2DisabledModels: [] }) },
+			{ getMany: async () => new Map(), set: async () => undefined },
+			fakeDescriber(async () => BLUE_BUTTON_DESCRIPTION).describer,
+		);
+		const reply = new FakeReply();
+
+		await service.proxyAnthropic(inbound(env).input, reply);
+
+		expect(reply.statusCode).toBe(200);
+		expect(reply.bodyText).toBe(answer);
+		// Sonnet price: 100 x $2 + 10 x $10 per MTok = 300 micros.
+		expect(await counters.readRunSpend("run_test")).toBe(300);
 	});
 
 	it("accepts a token signed with the second configured key", async () => {

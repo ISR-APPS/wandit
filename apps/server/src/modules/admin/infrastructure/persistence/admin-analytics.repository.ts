@@ -368,9 +368,9 @@ export type AdminAnalyticsRevenueRepositorySnapshot = {
 		domainCostCents: number;
 		domainCostUnknownOrders: number;
 	};
-	// One row per plan that collected cash or burned AI cost in range. "free"
-	// covers every owner without a live subscription. The assembler owns the
-	// contract order and fills the plans this query never saw.
+	// One row per plan that collected cash or burned provider cost in range.
+	// "topup" covers the owners with a top-up receipt and no live subscription. "free" covers the other owners.
+	// The assembler owns the contract order and fills the plans this query never saw.
 	marginAfterAi: Array<{
 		plan: string;
 		revenueCents: number;
@@ -2565,15 +2565,18 @@ export class AdminAnalyticsRepository {
 		};
 	}
 
-	// Margin after AI per plan — measured numbers only. Revenue is the same
-	// collected subscription cash getRevenueBySource totals, attributed to the
-	// plan of the invoiced subscription; invoice cash whose subscription row
-	// resolves no plan is EXCLUDED from the split, so the per-plan revenues can
-	// sum to less than revenueBySource.subscriptionsCents. Cost is the metered
-	// provider spend of the plan's owners, where an owner is
-	// organization_id ?? user_id and the plan is the owner's CURRENT live
-	// subscription (subscriptions keep no plan history): overlapping live plans
-	// use Business > Pro > Starter precedence; no live subscription counts as free.
+	// Margin after AI per plan, measured numbers only.
+	// Plan revenue is the subscription cash of getRevenueBySource, split by the plan of the invoiced subscription.
+	// Invoice cash with no plan is not in the split, so the plan rows can sum to less than subscriptionsCents.
+	// Top-up revenue is the USD value of the top-up receipts of all providers in range, with the Starter pass receipts.
+	// Cost is the metered provider spend of each payer pool: organization_id ?? payer_user_id ?? user_id.
+	// A pool counts on its CURRENT live subscription, because subscriptions keep no plan history.
+	// Overlapping live plans use Business > Pro > Starter.
+	// A pool with no live subscription and a top-up receipt counts as "topup". Every other pool counts as "free".
+	// LIMIT: the top-up cash of a plan owner is in the topup row, but its cost stays in the plan row.
+	// Upgrade: split the receipts by the current plan of the owner.
+	// Revenue is gross cash before refunds, as in the "Gross collected" tile. The net revenue card shows the refunds.
+	// A Stripe refund does not set reversed_at, so a refunded pool stays in the topup row.
 	private async getMarginAfterAi(
 		client: AdminAnalyticsDbClient,
 		input: AdminDashboardRangeBounds,
@@ -2609,10 +2612,35 @@ export class AdminAnalyticsRepository {
 					and s.status in (${liveSubscriptionStatusList()})
 				group by 1
 			),
+			-- Every pool with a top-up receipt. A receipt that an admin reversed does not count.
+			topup_owners as (
+				select distinct coalesce(t.organization_id, t.user_id) as owner_id
+				from billing_topup_receipts t
+				cross join bounds b
+				where t.reversed_at is null
+					and t.paid_at < b.snapshot_end
+			),
+			-- USD cents of all providers. amount_usd_cents is null on receipts from before v8.
+			-- Those are Stripe receipts, so amount_cents holds the USD cents when the currency is USD.
+			topup_revenue as (
+				select
+					'topup'::text as plan,
+					sum(coalesce(
+						t.amount_usd_cents,
+						case when lower(t.currency) = 'usd' then t.amount_cents end,
+						0
+					))::bigint as revenue_cents
+				from billing_topup_receipts t
+				cross join bounds b
+				where t.paid_at >= b.range_start
+					and t.paid_at < b.range_end
+					and t.reversed_at is null
+			),
 			owner_cost as (
 				select
 					coalesce(
 						ai_usage_events.organization_id,
+						ai_usage_events.payer_user_id,
 						ai_usage_events.user_id
 					) as owner_id,
 					sum(coalesce(${aiUsageEventCostUsdMicros}, 0))::bigint as cost_micros
@@ -2629,18 +2657,25 @@ export class AdminAnalyticsRepository {
 						when o.plan_rank = 3 then 'business'
 						when o.plan_rank = 2 then 'pro'
 						when o.plan_rank = 1 then 'starter'
+						when tu.owner_id is not null then 'topup'
 						else 'free'
 					end as plan,
 					round(sum(c.cost_micros)::numeric / 10000)::bigint as ai_cost_cents
 				from owner_cost c
 				left join owner_plans o on o.owner_id = c.owner_id
+				left join topup_owners tu on tu.owner_id = c.owner_id
 				group by 1
 			)
 			select
 				coalesce(r.plan, c.plan) as plan,
 				coalesce(r.revenue_cents, 0)::bigint as revenue_cents,
 				coalesce(c.ai_cost_cents, 0)::bigint as ai_cost_cents
-			from plan_revenue r
+			from (
+				select plan, revenue_cents from plan_revenue
+				union all
+				-- sum() returns null when the range has no receipt, so the filter drops that row.
+				select plan, revenue_cents from topup_revenue where revenue_cents > 0
+			) r
 			full join plan_cost c on c.plan = r.plan
 		`);
 
@@ -4081,10 +4116,8 @@ export class AdminAnalyticsRepository {
 					greatest(0, coalesce(sum(-l.delta) filter (where ${netConsumptionPredicate("l")}), 0))::bigint as consumed
 				from ledger_range l
 			),
-			-- Best-known cost per spend event (reconciled, else settle snapshot,
-			-- else estimate) with its provenance, and whether the customer was
-			-- debited for it: historical bundled helper calls carry real provider
-			-- cost against zero charge.
+			-- Cost of each spend event (aiUsageEventCostUsdMicros has the rules), its provenance,
+			-- and whether the customer paid for it. Old bundled helper calls have a real provider cost and a charge of 0.
 			spend_events as (
 				select
 					${aiUsageEventCostUsdMicros} as cost_micros,
@@ -4886,8 +4919,9 @@ function paymentEventsSql(): SQL {
 	`;
 }
 
-// Paid owners at the snapshot: a first payment before snapshot_end. A paid
-// owner never becomes free again (design record D9), so no range applies.
+// Paid owners at the snapshot: a first payment before snapshot_end.
+// This count is "paid one time or more", so no range applies.
+// It keeps an owner after a refund; `isPaidOwner` does not.
 // Needs the CTE `bounds` in scope. Column: owner_id.
 function paidOwnersSql(): SQL {
 	return sql`

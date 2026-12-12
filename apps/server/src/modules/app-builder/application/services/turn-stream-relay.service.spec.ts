@@ -122,6 +122,7 @@ function setup(
 	const rateLimit: RateLimitStore = {
 		hit: vi.fn(async () => ({ count: 1, ttlMs: 60_000 })),
 		release: vi.fn(async () => undefined),
+		reserve: async () => true,
 	};
 	const relay = new TurnStreamRelayService(
 		reader ?? new FakeTurnEventStream(),

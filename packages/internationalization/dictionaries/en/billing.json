@@ -206,6 +206,7 @@
 		"why": "Wandit asks for one small real payment before you use credits. It keeps fake accounts and abuse away.",
 		"youGet": "You get {credits}.",
 		"welcomeUnlock": "Your welcome credits unlock too.",
+		"standardModels": "The Starter pass uses the Standard model. A top-up of {amount} or more opens all models.",
 		"methods": "Pay by card or with CIB / Edahabia. A cash or transfer payment does not buy the Starter pass.",
 		"cta": "Get the Starter pass · {price}",
 		"askOwner": "The credits of this wallet stay locked until its owner buys the Starter pass. Ask the owner to buy it.",

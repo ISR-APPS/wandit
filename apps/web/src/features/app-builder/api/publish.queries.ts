@@ -3,7 +3,7 @@
  * queryFn delegates to publish.services.ts. Read by the web body of
  * publish-popover.tsx and by the builder page for the live URL, and written
  * by publish.mutations.ts. The query polls while a publish runs and
- * refreshes the project when one ends.
+ * refreshes the project and the trophies when one ends.
  */
 
 import { queryOptions } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import {
 	liveAppBuildStatuses,
 } from "@wandit/contracts";
 
+import { trophiesKeys } from "@/features/trophies";
 import type { apiClient } from "@/lib/api-client";
 import { appBuilderKeys } from "./app-builder.queries";
 import { getAppPublishStatus } from "./publish.services";
@@ -60,6 +61,8 @@ export const appPublishQuery = (
 				void client.invalidateQueries({
 					queryKey: appBuilderKeys.project(projectId),
 				});
+				// The action can unlock a trophy. The read stores it, and the toaster shows it.
+				void client.invalidateQueries({ queryKey: trophiesKeys.all });
 			}
 			return status;
 		},

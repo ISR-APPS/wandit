@@ -2,15 +2,21 @@
  * Calls Exa `POST /search` (https://docs.exa.ai/reference/search) for the
  * `web_search` host tool. `builder-turn.deps.ts` binds it to `EXA_API_KEY`,
  * and the tool calls it once per search, with type "auto" or "deep". It calls `fetch` and parses the
- * answer with `exaSearchResponseSchema`. No SDK and no retry: the agent can
- * search again.
+ * answer with `exaSearchResponseSchema`. A 2xx answer that the schema refuses
+ * is a failure with its billed cost, read with `exaSearchCostSchema`.
+ * No SDK and no retry: the agent can search again.
  */
 import {
 	type ExaSearchResponse,
+	exaSearchCostSchema,
 	exaSearchResponseSchema,
 } from "@wandit/contracts";
 
 import { redactProviderText } from "../../../ai-errors/domain";
+import {
+	EXA_RESULT_TEXT_USD_MICROS,
+	EXA_SEARCH_USD_MICROS,
+} from "../../../metering/domain/operation-registry";
 
 const EXA_SEARCH_URL = "https://api.exa.ai/search";
 // The turn stall watchdog (4 min) must never fire on one search.
@@ -22,6 +28,8 @@ const DEEP_ANSWER_DESCRIPTION =
 	"A concise answer to the query in at most 300 words. Put the source URL after each fact.";
 // The Exa error JSON is short. 500 chars keep its message and drop a long HTML page.
 const ERROR_MESSAGE_MAX_CHARS = 500;
+// Exa reports its cost in US dollars; metering stores USD micros.
+const USD_MICROS_PER_DOLLAR = 1_000_000;
 
 /** One search as the `web_search` tool asks for it. */
 export type ExaSearchRequest = {
@@ -37,12 +45,22 @@ export type ExaSearchRequest = {
 };
 
 /**
- * The answer of one search. `failed` is a non-2xx answer; its `message` is
- * redacted and cut. A network error, a timeout, or an abort throws.
+ * The answer of one search. `failed` is a non-2xx answer, or a 2xx answer that
+ * the schema refuses; its `message` is redacted and cut. A network error, a
+ * timeout, or an abort throws.
  */
 export type ExaSearchOutcome =
 	| { status: "ok"; response: ExaSearchResponse }
-	| { status: "failed"; httpStatus: number; message: string };
+	| {
+			status: "failed";
+			httpStatus: number;
+			message: string;
+			/**
+			 * Exa cost of a search that Exa ran and billed, in millionths of a US dollar.
+			 * Null when Exa did not run the search (a non-2xx answer), so it billed nothing.
+			 */
+			billedCostUsdMicros: number | null;
+	  };
 
 /**
  * Runs one Exa search. `abortSignal` is the signal of the tool call; the
@@ -88,14 +106,33 @@ export async function searchExa(
 			ERROR_MESSAGE_MAX_CHARS,
 		);
 		return {
+			billedCostUsdMicros: null,
 			httpStatus: response.status,
 			message: `Exa answered ${response.status}: ${body}`,
 			status: "failed",
 		};
 	}
 
+	const answer: unknown = await response.json();
+	const parsed = exaSearchResponseSchema.safeParse(answer);
+	if (parsed.success) {
+		return { response: parsed.data, status: "ok" };
+	}
+
+	// Exa bills each 2xx answer, also one that Wandit cannot read. Without a reported cost,
+	// the documented price of this request applies.
+	const reportedCost = exaSearchCostSchema.safeParse(answer);
+	const reportedTotal = reportedCost.success
+		? reportedCost.data.costDollars?.total
+		: undefined;
 	return {
-		response: exaSearchResponseSchema.parse(await response.json()),
-		status: "ok",
+		billedCostUsdMicros:
+			reportedTotal === undefined
+				? EXA_SEARCH_USD_MICROS[request.type] +
+					EXA_RESULT_TEXT_USD_MICROS * request.numResults
+				: Math.round(reportedTotal * USD_MICROS_PER_DOLLAR),
+		httpStatus: response.status,
+		message: "Exa sent an answer that Wandit cannot read",
+		status: "failed",
 	};
 }

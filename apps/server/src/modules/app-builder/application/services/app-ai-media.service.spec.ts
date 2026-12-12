@@ -115,6 +115,7 @@ function holdEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "hold_1",
 		idempotencyKey: "app-ai:request_1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -299,6 +300,8 @@ function setup(upstream: () => Response) {
 		},
 		metering,
 		{ AI_GATEWAY_API_KEY: "upstream-key" },
+		{ isPaidOwner: async () => true },
+		{ findByProjectId: async () => null },
 	);
 	const pricing = new ModelPricingService(
 		{ findByModelId: async () => null, upsertMany: async () => 0 },

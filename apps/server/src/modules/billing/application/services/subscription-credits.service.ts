@@ -741,10 +741,10 @@ export class SubscriptionCreditsService {
 
 	/**
 	 * Paid-invoice safety: the money Stripe collected must match the catalog
-	 * before any credits are minted. Exact match (or $0 for trials, or a short
-	 * payment whose gap is exactly the Stripe customer balance applied) on
-	 * create/cycle; at most the full new price on updates (proration
-	 * arithmetic); USD only. Any other value dead-letters for a human.
+	 * before any credits are minted. On create/cycle: an exact match, or a
+	 * payment whose gap to the catalog price is exactly the Stripe customer
+	 * balance applied, down to $0 paid. On updates: at most the full new price
+	 * (proration arithmetic). USD only. Any other value dead-letters for a human.
 	 */
 	private assertInvoiceAmountMatchesCatalog(
 		invoice: Stripe.Invoice,
@@ -792,7 +792,9 @@ export class SubscriptionCreditsService {
 			return;
 		}
 
-		if (amountPaid === 0 || amountPaid === expectedMinor) {
+		// No trial and no coupon exists in this product. A $0 invoice grants
+		// only when the customer balance paid it (rule below).
+		if (amountPaid === expectedMinor) {
 			return;
 		}
 

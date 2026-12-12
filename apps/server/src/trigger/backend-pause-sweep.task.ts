@@ -1,8 +1,8 @@
 /**
- * Scheduled task: once a day, pause the Supabase projects of idle
- * backends and delete the ones of deleted projects after the grace window
- * (WANDIT-184). The Trigger scheduler calls it; the work lives in
- * `backend-pause-sweep.runtime.ts` so a spec can run it on fakes.
+ * Scheduled task: once a day, bill the hosting of the Supabase backends,
+ * pause idle backends and the backends of a payer with no credits, and delete
+ * the projects of deleted apps after the grace window (WANDIT-184). The Trigger
+ * scheduler calls it; the work lives in `backend-pause-sweep.runtime.ts` so a spec can run it on fakes.
  */
 import "./undici-timeouts";
 import { logger, schedules } from "@trigger.dev/sdk";
@@ -15,11 +15,11 @@ export const backendPauseSweepTask = schedules.task({
 	id: "backend-pause-sweep",
 	// 03:00 UTC: a quiet hour, and a free slot before the 04:00 W4P sweep.
 	cron: { pattern: "0 3 * * *", timezone: "UTC" },
-	// 900 s: six steps of at most 50 rows take a few minutes at normal
-	// speed. In a Supabase outage one call can take 165 s (5 timeouts of
-	// 30 s plus the backoff), so the run stops at 900 s and the next day
-	// continues.
-	maxDuration: 900,
+	// 3600 s: the hosting step has a budget of 30 minutes. The pause and
+	// delete steps handle at most `sweepBatchCap` (500) rows each. In a
+	// Supabase outage one call can take 165 s (5 timeouts of 30 s plus the
+	// backoff). A run that reaches the limit stops, and the next day continues.
+	maxDuration: 3600,
 	// Its own queue at 1: a slow run never takes a slot of the provisioning
 	// queue that project creation uses, and two runs never overlap.
 	queue: { concurrencyLimit: 1 },

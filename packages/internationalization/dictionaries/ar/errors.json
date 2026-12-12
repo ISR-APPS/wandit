@@ -33,6 +33,8 @@
 		"INVALID_DOMAIN_STATE": "حالة هذا النطاق لا تسمح بهذا الإجراء.",
 		"EXTERNAL_DOMAIN_UNREGISTERED": "هذا النطاق غير مسجّل. اشتره أولًا أو تحقّق من كتابته.",
 		"CUSTOM_DOMAINS_PRODUCTION_ONLY": "النطاقات المخصصة تعمل في بيئة الإنتاج فقط.",
+		"CUSTOM_DOMAIN_PAID_OWNER_REQUIRED": "اشحن 10 USD أو أكثر لربط نطاقك الخاص.",
+		"EXTERNAL_DOMAIN_LIMIT_REACHED": "بلغت الحد الأقصى للنطاقات المتصلة. أزِل نطاقًا أولًا.",
 		"FORBIDDEN": "ليست لديك صلاحية لتنفيذ هذا الإجراء.",
 		"INSUFFICIENT_CREDITS": "ليست لديك أرصدة كافية لهذا الإجراء.",
 		"MOBILE_TEMPLATE_UNAVAILABLE": "تطبيقات الهاتف غير متاحة حاليًا. حاول مرة أخرى لاحقًا.",

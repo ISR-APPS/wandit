@@ -9,6 +9,7 @@ import {
 	USER_REFERRAL_ACTIVATION_CAP,
 	USER_REFERRAL_ACTIVATION_MIN_CREDITS,
 	USER_REFERRAL_ACTIVATION_WINDOW_DAYS,
+	USER_REFERRAL_PAID_CAP,
 	USER_REFERRAL_PAID_HOLD_DAYS,
 } from "@wandit/contracts";
 import { formatNumber } from "@wandit/internationalization";
@@ -147,7 +148,11 @@ export default function ReferPage() {
 					</>
 				)}
 
-				<ProgramRules />
+				<ProgramRules
+					showsPaidRewardRule={
+						rewards !== undefined && rewards.paidCredits !== null
+					}
+				/>
 			</div>
 		</DashboardShell>
 	);
@@ -318,22 +323,26 @@ function CountTile({
 }
 
 /** The short rules of the program. The numbers come from the contract constants. */
-function ProgramRules() {
+function ProgramRules({
+	showsPaidRewardRule,
+}: {
+	/** True when a friend can pay, so the paid reward shows on the page. */
+	showsPaidRewardRule: boolean;
+}) {
 	const { locale, t } = useTranslation();
 	const creditPhrase = useCreditPhrase();
+	// The activation window and the paid cap window are the same 30 days.
+	const windowDays = t("userReferrals.units.days", {
+		count: USER_REFERRAL_ACTIVATION_WINDOW_DAYS,
+		countDisplay: formatNumber(USER_REFERRAL_ACTIVATION_WINDOW_DAYS, locale),
+	});
 
 	const rules = [
 		{ id: "newAccounts", text: t("userReferrals.rules.newAccounts") },
 		{
 			id: "window",
 			text: t("userReferrals.rules.window", {
-				days: t("userReferrals.units.days", {
-					count: USER_REFERRAL_ACTIVATION_WINDOW_DAYS,
-					countDisplay: formatNumber(
-						USER_REFERRAL_ACTIVATION_WINDOW_DAYS,
-						locale,
-					),
-				}),
+				days: windowDays,
 				min: creditPhrase(USER_REFERRAL_ACTIVATION_MIN_CREDITS),
 				friends: t("userReferrals.units.friends", {
 					count: USER_REFERRAL_ACTIVATION_CAP,
@@ -341,6 +350,20 @@ function ProgramRules() {
 				}),
 			}),
 		},
+		...(showsPaidRewardRule
+			? [
+					{
+						id: "paidReward",
+						text: t("userReferrals.rules.paidReward", {
+							days: windowDays,
+							friends: t("userReferrals.units.friends", {
+								count: USER_REFERRAL_PAID_CAP,
+								countDisplay: formatNumber(USER_REFERRAL_PAID_CAP, locale),
+							}),
+						}),
+					},
+				]
+			: []),
 		{ id: "noCash", text: t("userReferrals.rules.noCash") },
 		{ id: "abuse", text: t("userReferrals.rules.abuse") },
 	];

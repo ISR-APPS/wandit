@@ -123,6 +123,27 @@ describe("SupabaseManagementClient.createProject", () => {
 			{ bucket: "supabase:rl:org", limitPerMinute: 120 },
 		]);
 	});
+
+	it("sends no desired_instance_size for a null size, so the project is Nano", async () => {
+		const fixture = makeClient([
+			jsonResponse(201, JSON.stringify(CREATED_PROJECT)),
+		]);
+
+		await fixture.client.createProject({
+			projectId: PROJECT_ID,
+			region: "eu-central-1",
+			dbPassword: "db-password-1",
+			instanceSize: null,
+		});
+
+		// JSON has no undefined, so toEqual proves the key is absent.
+		expect(JSON.parse(fixture.requests[0]?.body ?? "null")).toEqual({
+			name: `wandit-${PROJECT_ID}`,
+			organization_slug: ORG_SLUG,
+			db_pass: "db-password-1",
+			region: "eu-central-1",
+		});
+	});
 });
 
 describe("SupabaseManagementClient create safety", () => {

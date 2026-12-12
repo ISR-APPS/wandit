@@ -27,8 +27,9 @@ const PAGE_URL = "https://react.dev/reference/react/useEffect";
 
 function pageOf(markdown: string): FetchWebPage {
 	return async (url) => ({
-		costUsdMicros: 990,
+		costUsdMicros: 2_500,
 		page: { finalUrl: url, markdown, title: "useEffect" },
+		providerRequestId: "scrape-1",
 		status: "ok",
 	});
 }
@@ -114,14 +115,48 @@ describe("createWebFetchTool", () => {
 			}),
 		);
 		expect(metering.settle).toHaveBeenCalledTimes(1);
+		expect(metering.refund).not.toHaveBeenCalled();
+	});
+
+	// Vendor rule: the Firecrawl cost plus 20 percent. Without a cost, the hold.
+	it.each([
+		// 2,500 x 1.2 / 1,000 is 3 cc.
+		{ costUsdMicros: 2_500, providerRequestId: "scrape-1", finalCredits: 3 },
+		{
+			costUsdMicros: null,
+			providerRequestId: null,
+			finalCredits: WEB_FETCH_CREDITS,
+		},
+	])("settles the child at $finalCredits cc for a Firecrawl cost of $costUsdMicros", async ({
+		costUsdMicros,
+		finalCredits,
+		providerRequestId,
+	}) => {
+		const { metering, read } = setup({
+			fetchWebPage: async (url) => ({
+				costUsdMicros,
+				page: { finalUrl: url, markdown: "# useEffect", title: null },
+				providerRequestId,
+				status: "ok",
+			}),
+		});
+
+		await read();
+
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
 			expect.objectContaining({
-				costUsdMicros: 990,
-				finalCredits: WEB_FETCH_CREDITS,
+				costUsdMicros,
+				finalCredits,
+				pricingSnapshot: expect.objectContaining({
+					creditsPerUnit: finalCredits,
+				}),
+				rawUsage: {
+					firecrawlScrapeIds:
+						providerRequestId === null ? [] : [providerRequestId],
+				},
 			}),
 		);
-		expect(metering.refund).not.toHaveBeenCalled();
 	});
 
 	it("bills one page once per turn when Redis is down", async () => {
@@ -139,10 +174,11 @@ describe("createWebFetchTool", () => {
 		expect(metering.reserve).toHaveBeenCalledTimes(1);
 	});
 
-	it("refunds a failed page and does not cache it", async () => {
+	it("refunds a failed page that the provider did not bill and does not cache it", async () => {
 		const { metering, read } = setup({
 			fetchWebPage: async () => ({
-				message: "The page answered HTTP 404",
+				billedCostUsdMicros: null,
+				message: "Firecrawl answered 200: DNS resolution failed",
 				status: "failed",
 			}),
 		});
@@ -151,7 +187,7 @@ describe("createWebFetchTool", () => {
 		await read();
 
 		expect(first).toEqual({
-			message: "The page answered HTTP 404",
+			message: "Firecrawl answered 200: DNS resolution failed",
 			status: "failed",
 		});
 		expect(metering.refund).toHaveBeenCalledWith(
@@ -161,6 +197,29 @@ describe("createWebFetchTool", () => {
 		expect(metering.settle).not.toHaveBeenCalled();
 		// The second read is a cache miss, so it reserves again.
 		expect(metering.reserve).toHaveBeenCalledTimes(2);
+	});
+
+	// Product rule: Firecrawl read the error page and billed it, so the user pays the cost plus 20 percent.
+	it("settles a billed failed page at the provider cost and does not refund it", async () => {
+		const { metering, read } = setup({
+			fetchWebPage: async () => ({
+				billedCostUsdMicros: 2_500,
+				message: "The page answered HTTP 404",
+				status: "failed",
+			}),
+		});
+
+		const output = await read();
+
+		expect(output).toEqual({
+			message: "The page answered HTTP 404",
+			status: "failed",
+		});
+		expect(metering.settle).toHaveBeenCalledWith(
+			"evt_child_1",
+			expect.objectContaining({ costUsdMicros: 2_500, finalCredits: 3 }),
+		);
+		expect(metering.refund).not.toHaveBeenCalled();
 	});
 
 	it("refunds a fetch that throws and keeps a cut message well-formed", async () => {
@@ -262,12 +321,13 @@ describe("createWebFetchTool", () => {
 		// The source page controls the title and the final URL. Each holds half an emoji here.
 		const { read } = setup({
 			fetchWebPage: async () => ({
-				costUsdMicros: 990,
+				costUsdMicros: 2_500,
 				page: {
 					finalUrl: "https://react.dev/\ud83d",
 					markdown,
 					title: "use\ud83dEffect",
 				},
+				providerRequestId: null,
 				status: "ok",
 			}),
 		});

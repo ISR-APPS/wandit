@@ -1,7 +1,7 @@
 /**
  * Grants, consumes, refunds, and revokes credits of one pool in the
  * append-only `credit_ledger`, and tracks plan holds. Metering, billing, admin,
- * and the credits controller call it. It reads and writes through CreditsRepository.
+ * the credits controller, and the MCP edit gate call it. It reads and writes through CreditsRepository.
  * Pricing v8: no method writes an `expire` row or lowers a plan hold at a refill.
  */
 import { BadRequestException, Inject, Injectable } from "@nestjs/common";
@@ -60,6 +60,16 @@ type CreditWriteOptions = {
 	admission?: "requirePositiveBalance";
 	/** Metering-only escape hatch for post-provider settlement debt. */
 	allowOverdraft?: boolean;
+	/**
+	 * Only with admission "requirePositiveBalance": the raw balance must be above 0, not above the stacking floor.
+	 * Metering sets it for the operations in UNSTACKED_RESERVE_OPERATIONS. It is not in the fingerprint: a replay returns before the check.
+	 */
+	requireUnheldBalance?: boolean;
+	/**
+	 * Only with requireUnheldBalance: the open reserve of the parent hold, in cc. Metering reads it from the parent event.
+	 * The raw-balance check adds it back, so the child of a chat turn does not count its own parent as a parallel hold.
+	 */
+	parentHoldCredits?: number;
 	/**
 	 * The acting member for ORG consumption rows (ledger provenance) and for
 	 * the `payer` of a 402. Personal rows already carry the pool owner.
@@ -156,6 +166,61 @@ export class CreditsService {
 		return this.creditsRepository.getSettledBalanceSnapshot(owner);
 	}
 
+	/**
+	 * Centi-credits the pool of `owner` can still spend: the ledger balance plus the unspent part of each running hold.
+	 * A build hold or a device-session hold counts as spent. MeteringService.reportLiveSpend reads it. It can be below 0.
+	 */
+	getSpendableBalance(
+		owner: CreditOwner,
+		transaction?: CreditsTransaction,
+	): Promise<number> {
+		return this.creditsRepository.getSpendableBalance(owner, transaction);
+	}
+
+	/**
+	 * Centi-credits a fixed-price build can use (founder rule G6). Only a builder turn or page build hold adds back its unspent part.
+	 * Those runs stop on the pool budget; any other hold can still spend its full reserve. The fixed-build reserve reads it.
+	 */
+	getBuildAdmissionBalance(
+		owner: CreditOwner,
+		transaction?: CreditsTransaction,
+	): Promise<number> {
+		return this.creditsRepository.getBuildAdmissionBalance(owner, transaction);
+	}
+
+	/**
+	 * The one payer gate for work that holds no credits: it throws `InsufficientCreditsError` (402) and writes nothing.
+	 * `McpChangesService.apply` calls it. The Cloud restore and create gates must call it too, not a private copy.
+	 * @param requiredCentiCredits The amount that the 402 shows as required. The refusal rule does not read it.
+	 */
+	async assertPayerCanSpend(
+		payer: CreditOwner,
+		actorUserId: string,
+		requiredCentiCredits: number,
+	): Promise<void> {
+		const balance =
+			await this.creditsRepository.getSettledBalanceSnapshot(payer);
+		// Fraud gate: with the switch on, a pool that never paid cannot start new work.
+		if (balance.starterPassRequired) {
+			throw new InsufficientCreditsError(
+				requiredCentiCredits,
+				balance.balance,
+				balance.settledBalance,
+				creditPayerOf(payer, actorUserId),
+				"starter_pass_required",
+			);
+		}
+		// The settled view, as in the reserve admission: a running hold does not lock the payer out.
+		if (balance.settledBalance <= 0) {
+			throw new InsufficientCreditsError(
+				requiredCentiCredits,
+				balance.balance,
+				balance.settledBalance,
+				creditPayerOf(payer, actorUserId),
+			);
+		}
+	}
+
 	listLedger(owner: CreditOwner, query: CreditLedgerQuery) {
 		return this.creditsRepository.listByOwner(owner, query);
 	}
@@ -231,10 +296,13 @@ export class CreditsService {
 				// shows. The raw balance still bounds how deep concurrent holds may
 				// stack, so a near-zero wallet cannot fan out unbounded parallel
 				// reserves.
-				if (
-					balance.settledBalance <= 0 ||
-					balance.balance <= RESERVE_STACKING_FLOOR_CENTI_CREDITS
-				) {
+				// Product rule: a second parallel page build or marketing asset does not start
+				// when running holds use the whole balance. The parent hold of the child is not a parallel hold.
+				const isRawBalanceUsedUp =
+					options.requireUnheldBalance === true
+						? balance.balance + (options.parentHoldCredits ?? 0) <= 0
+						: balance.balance <= RESERVE_STACKING_FLOOR_CENTI_CREDITS;
+				if (balance.settledBalance <= 0 || isRawBalanceUsedUp) {
 					throw new InsufficientCreditsError(
 						amount,
 						balance.balance,

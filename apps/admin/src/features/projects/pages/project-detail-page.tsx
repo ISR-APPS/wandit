@@ -1,3 +1,8 @@
+/**
+ * The admin project detail page: header, metrics, conversations, costs, infrastructure, and the project content cards.
+ * The route /users/$userId/projects/$projectId renders it. It reads useAdminProjectQuery.
+ * The Costs and Infrastructure cards need costs:read.
+ */
 import { Link } from "@tanstack/react-router";
 import { AlertCircleIcon, ArrowLeftIcon, FolderSearchIcon } from "lucide-react";
 import type { PropsWithChildren } from "react";
@@ -12,12 +17,14 @@ import {
 	EmptyTitle,
 } from "@/components/ui/empty";
 import { useAdminPermission } from "@/features/auth/lib/permissions";
+import { UsageCostsCard } from "@/features/conversations";
 import { ProjectConversationsCard } from "@/features/conversations/components/project-conversations-card";
 import { useAdminProjectQuery } from "@/features/projects/api/projects.queries";
 import { ProjectAssetsCard } from "@/features/projects/components/project-assets-card";
 import { ProjectDetailHeader } from "@/features/projects/components/project-detail-header";
 import { ProjectDetailSkeleton } from "@/features/projects/components/project-detail-skeleton";
 import { ProjectDomainsCard } from "@/features/projects/components/project-domains-card";
+import { ProjectInfrastructureCard } from "@/features/projects/components/project-infrastructure-card";
 import { ProjectIntegrationsCard } from "@/features/projects/components/project-integrations-card";
 import { ProjectLandingPageVariationsCard } from "@/features/projects/components/project-landing-page-variations-card";
 import { ProjectLeadExportsCard } from "@/features/projects/components/project-lead-exports-card";
@@ -40,6 +47,7 @@ export function ProjectDetailPage({
 	const canReadConversations = useAdminPermission({
 		conversations: ["read"],
 	});
+	const canReadCosts = useAdminPermission({ costs: ["read"] });
 
 	if (projectQuery.isLoading) {
 		return (
@@ -103,6 +111,16 @@ export function ProjectDetailPage({
 		<ProjectDetailContainer>
 			<ProjectDetailHeader detail={detail} />
 			<ProjectMetrics detail={detail} />
+			{/* The usage, cost check, and infrastructure routes need costs:read. The server checks it again. */}
+			{canReadCosts ? (
+				<>
+					<ProjectInfrastructureCard projectId={detail.project.id} />
+					<UsageCostsCard
+						key={detail.project.id}
+						scope={{ kind: "project", id: detail.project.id }}
+					/>
+				</>
+			) : null}
 			{canReadConversations ? (
 				<ProjectConversationsCard
 					projectId={detail.project.id}

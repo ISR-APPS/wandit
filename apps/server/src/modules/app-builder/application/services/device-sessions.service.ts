@@ -3,6 +3,7 @@
  * (WANDIT-196). `DeviceSessionsController` calls it. It checks the project,
  * the month minutes of the payer, and the one-session-per-user lock. Then
  * it mints a phone link through `PreviewTokenService` and the preview Worker.
+ * It holds the credits of the full session through `MeteringService`; the `device-minutes` task settles them.
  */
 import { randomUUID } from "node:crypto";
 
@@ -15,10 +16,12 @@ import {
 	Logger,
 	NotFoundException,
 } from "@nestjs/common";
-import type {
-	DevicePlatform,
-	StartDeviceSessionResponse,
+import {
+	APPETIZE_USD_MICROS_PER_MINUTE,
+	type DevicePlatform,
+	type StartDeviceSessionResponse,
 } from "@wandit/contracts";
+import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 
 import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
@@ -26,16 +29,20 @@ import {
 	subjectPayer,
 	subjectPayerUserId,
 } from "../../../credits/domain/credit-owner";
+import { MeteringService } from "../../../metering/application/services/metering.service";
 import {
 	meteringSubjectFrom,
 	type ProjectScope,
 } from "../../../projects/domain/project-scope";
 import {
 	APPETIZE_DEVICES,
+	DEVICE_SESSION_HOLD_CREDITS,
+	DEVICE_SESSION_HOLD_LEASE_MS,
 	DEVICE_SESSION_LOCK_TTL_MS,
 	DEVICE_SESSION_TIME_LIMIT_SECONDS,
 	deviceMinutesLeft,
 	deviceMinutesPerMonth,
+	deviceSessionHoldKey,
 } from "../../domain/device-minutes";
 import {
 	DEVICE_SESSION_LOCK,
@@ -101,14 +108,20 @@ export class DeviceSessionsService {
 		/** Decides if the payer is a paid owner; that decides the month minutes. */
 		@Inject(PaidOwnerRepository)
 		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		/** Holds the credits of one session at start, and refunds them when the start fails. */
+		@Inject(MeteringService)
+		private readonly metering: Pick<
+			MeteringService,
+			"acquireExecutionLease" | "refund" | "reserve"
+		>,
 		@Inject(V2_ENV)
 		private readonly v2Env: V2EnvSource,
 	) {}
 
 	/**
-	 * Starts one device session and answers the Appetize client config.
+	 * Starts one device session, holds its credits, and answers the Appetize client config.
 	 * 404 for a project that is missing, out of scope, or not a V2 mobile
-	 * app. 402 `DEVICE_MINUTES_EXHAUSTED`, 409 `DEVICE_SESSION_OPEN`,
+	 * app. 402 `DEVICE_MINUTES_EXHAUSTED`, 402 insufficient credits, 409 `DEVICE_SESSION_OPEN`,
 	 * 409 `SANDBOX_NOT_RUNNING`, and 409 `METRO_NOT_READY` refuse the start.
 	 */
 	async start(
@@ -132,12 +145,10 @@ export class DeviceSessionsService {
 			this.v2Env,
 		);
 
-		// Product rule (spec section 6): a paid owner gets device minutes each month, a free owner none.
-		// The allowance belongs to the payer, the owner of the pool.
+		// Product rule (spec section 6): a paid owner can use device minutes up to a monthly cap, a free owner none.
+		// Each minute costs credits. The cap belongs to the payer, the owner of the pool.
 		// This read only fails fast; the insert checks again under the payer lock.
-		// LIMIT: an open session counts only its elapsed minutes, so parallel
-		// sessions of one pool can each run to the time limit. Upgrade: count an
-		// open session at the full time limit.
+		// Each session holds its full time limit in credits, so parallel sessions of one pool cannot run unpaid.
 		const now = new Date();
 		const subject = meteringSubjectFrom(scope);
 		const payer = subjectPayer(subject);
@@ -167,6 +178,8 @@ export class DeviceSessionsService {
 				message: "A device session is already open",
 			});
 		}
+		// Id of the credit hold of this session; null before the reserve and when billing is off.
+		let holdEventId: string | null = null;
 		try {
 			// The phone link lives 60 minutes, longer than the 15-minute session.
 			const token = await this.previewTokens.mint(scope, pid, {
@@ -181,6 +194,33 @@ export class DeviceSessionsService {
 					code: "METRO_NOT_READY",
 					message: "The app server is not ready yet",
 				});
+			}
+			// GENERATION_BILLING_MODE=off is the local dev bypass: no hold.
+			// InsufficientCreditsError passes through unchanged (402).
+			if (env.GENERATION_BILLING_MODE !== "off") {
+				const hold = await this.metering.reserve("mobile_preview", subject, {
+					attemptRef: deviceSessionId,
+					credits: DEVICE_SESSION_HOLD_CREDITS,
+					// The time limit converts from seconds to minutes.
+					estimatedCostUsdMicros:
+						(DEVICE_SESSION_TIME_LIMIT_SECONDS / 60) *
+						APPETIZE_USD_MICROS_PER_MINUTE,
+					idempotencyKey: deviceSessionHoldKey(deviceSessionId),
+					projectId: pid,
+					provider: "appetize",
+				});
+				holdEventId = hold.id;
+				// Lock: the lease keeps the 40 minute stale-hold sweep away until the minutes task settles.
+				// The session id is the token, because the lease column is a uuid.
+				// The lease comes before the insert, so a failed lease leaves no open row.
+				const leased = await this.metering.acquireExecutionLease(
+					hold.id,
+					deviceSessionId,
+					DEVICE_SESSION_HOLD_LEASE_MS,
+				);
+				if (leased === null) {
+					throw new Error(`Device session hold ${hold.id} got no lease`);
+				}
 			}
 			const inserted = await this.sessions.insertOpenWithinAllowance(
 				{
@@ -219,6 +259,17 @@ export class DeviceSessionsService {
 						error: getErrorMessage(releaseError),
 					});
 				});
+			// No session runs, so the payer owes nothing. After the lease ends, the stale-hold sweep refunds a hold that this refund misses.
+			if (holdEventId !== null) {
+				await this.metering
+					.refund(holdEventId, "mobile_preview_start_failed")
+					.catch((refundError: unknown) => {
+						this.logger.error("device-session.hold-refund-failed", {
+							deviceSessionId,
+							error: getErrorMessage(refundError),
+						});
+					});
+			}
 			throw error;
 		}
 	}

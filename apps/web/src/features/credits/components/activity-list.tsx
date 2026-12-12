@@ -6,8 +6,10 @@
 import type { Icon } from "@phosphor-icons/react";
 import { BookOpenIcon } from "@phosphor-icons/react/BookOpen";
 import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
+import { CloudIcon } from "@phosphor-icons/react/Cloud";
 import { CopySimpleIcon } from "@phosphor-icons/react/CopySimple";
 import { CreditCardIcon } from "@phosphor-icons/react/CreditCard";
+import { DatabaseIcon } from "@phosphor-icons/react/Database";
 import { DesktopIcon } from "@phosphor-icons/react/Desktop";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { FileTextIcon } from "@phosphor-icons/react/FileText";
@@ -57,6 +59,8 @@ const OPERATION_ICONS: Record<CreditActivityOperation, Icon> = {
 	web_search: GlobeIcon,
 	web_fetch: BookOpenIcon,
 	site_capture: CopySimpleIcon,
+	backend_hosting: DatabaseIcon,
+	app_hosting: CloudIcon,
 	topup_adjust: ScalesIcon,
 };
 

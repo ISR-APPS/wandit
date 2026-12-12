@@ -114,6 +114,7 @@ function holdEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "hold_1",
 		idempotencyKey: `mobile_build:${BUILD_ID}`,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,

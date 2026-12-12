@@ -1,6 +1,7 @@
 /**
  * AI panel of the More view: the app AI gateway of the project. It shows the
- * On or Off state, the credits and the calls of this month, and the models by kind.
+ * On or Off state, the credits and the calls of this month, the monthly
+ * budget, and the models by kind. The owner changes the budget in the Settings panel.
  * It turns the gateway on, rotates the key, or turns it off, each after a
  * confirm dialog. The panel never shows the key. Rendered by more-view.tsx
  * inside PanelShell. Reads appAiStatusQuery; writes through useChangeAppAiKey.
@@ -95,6 +96,7 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 		keyUpdatedAt,
 		monthCredits,
 		monthRequests,
+		monthCapCredits,
 		defaultModel,
 		models,
 		mediaModels,
@@ -118,6 +120,10 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 		{
 			label: t("appBuilder.ai.monthRequests"),
 			value: formatNumber(monthRequests, locale),
+		},
+		{
+			label: t("appBuilder.ai.monthBudget"),
+			value: formatCreditAmount(centiCreditsToCredits(monthCapCredits), locale),
 		},
 	];
 
@@ -162,7 +168,7 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.keySafety")}</p>
 					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.noCredits")}</p>
 				</div>
-				<dl className="grid gap-3 sm:grid-cols-2">
+				<dl className="grid gap-3 sm:grid-cols-3">
 					{usage.map((item) => (
 						<div
 							key={item.label}
@@ -177,6 +183,7 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 						</div>
 					))}
 				</dl>
+				<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.budgetHint")}</p>
 				{enabled && keyUpdatedAt !== null ? (
 					<p className="font-sans text-[13px] text-night/50 dark:text-foreground/50">
 						{t("appBuilder.ai.keyUpdated", {

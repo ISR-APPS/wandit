@@ -314,8 +314,10 @@ export async function createBuilderTurnDeps(
 			// public URL. Local dev sets a tunnel; deployed APIs are public.
 			proxyBaseUrl: llmProxyBaseUrl(),
 			proxyRows: new LlmProxyRequestsRepository(db),
-			// Holds are added back and checkpoint debits are not, so the
-			// number falls as the turn's checkpoints land (D5).
+			// The Trigger task binds its run cost; the harness host has no price per run.
+			readComputeUsdMicros: null,
+			// The receipt reads it. The stop rules read `metering.reportLiveSpend`.
+			// Holds are added back and checkpoint debits are not (D5).
 			readBalance: async (subject) =>
 				(await credits.getSettledBalance(subjectPayer(subject))).settledBalance,
 			// `ProductSettingsService.get` caches 30 s; the tick reads it.
@@ -341,7 +343,7 @@ export async function createBuilderTurnDeps(
 				thumbnails.schedule(projectId, commitSha),
 			sessions: new BuilderSessionsRepository(db),
 			turns,
-			// The service already converts AI_USD_PER_CREDIT at build.
+			// The service holds the anchor constant.
 			usdMicrosPerCredit: metering.usdMicrosPerCredit,
 			versions: new AppCommitsRepository(db),
 		};

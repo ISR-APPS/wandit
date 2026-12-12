@@ -16,10 +16,15 @@ import { HandWavingIcon } from "@phosphor-icons/react/HandWaving";
 import { PowerIcon } from "@phosphor-icons/react/Power";
 import { StopIcon } from "@phosphor-icons/react/Stop";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
+import {
+	centiCreditsToCredits,
+	DEVICE_MINUTE_CENTI_CREDITS,
+} from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
 import { cn } from "@wandit/ui/lib/utils";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 
+import { formatCreditAmount } from "@/features/credits";
 import { useTranslation } from "@/lib/i18n";
 import type { MobilePreviewTarget, PhoneDevice } from "../../lib/constants";
 import type { DevicePhase } from "../../lib/use-device-session";
@@ -109,7 +114,7 @@ function DeviceCard({
 	phase,
 	onStart,
 }: Pick<DeviceScreenProps, "platform" | "phase" | "onStart">) {
-	const { t } = useTranslation();
+	const { t, locale } = useTranslation();
 	const PlatformIcon = MOBILE_TARGET_ICON[platform];
 	const platformTitle = t(
 		platform === "ios"
@@ -121,7 +126,13 @@ function DeviceCard({
 		<PlatformIcon aria-hidden weight="fill" className="size-6" />
 	);
 	let heading = platformTitle;
-	let note: ReactNode = t("appBuilder.devicePreview.startHint");
+	// The contract price is in centi-credits; the credit formatter takes whole credits.
+	let note: ReactNode = t("appBuilder.devicePreview.startHint", {
+		credits: formatCreditAmount(
+			centiCreditsToCredits(DEVICE_MINUTE_CENTI_CREDITS),
+			locale,
+		),
+	});
 	let buttonLabel: string | null = t("appBuilder.devicePreview.start");
 	let ButtonIcon: Icon = PowerIcon;
 	let isButtonDisabled = false;

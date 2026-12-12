@@ -5,6 +5,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import type {
+	ListUserCreditLedgerParams,
 	ListUserPagesParams,
 	ListUserProjectsParams,
 	ListUsersParams,
@@ -13,6 +14,8 @@ import {
 	getProjectVersionHtml,
 	getUser,
 	getUserRefundPreview,
+	getUserTrophies,
+	listUserCreditLedger,
 	listUserPages,
 	listUserProjects,
 	listUsers,
@@ -31,8 +34,15 @@ export const userKeys = {
 		[...userKeys.detail(userId), "projects"] as const,
 	projectList: (params: ListUserProjectsParams) =>
 		[...userKeys.projects(params.userId), params] as const,
+	// Under the detail prefix: the refund invalidates the detail prefix, so it also refreshes the ledger pages.
+	creditLedger: (userId: string) =>
+		[...userKeys.detail(userId), "credit-ledger"] as const,
+	creditLedgerPage: (params: ListUserCreditLedgerParams) =>
+		[...userKeys.creditLedger(params.userId), params] as const,
 	refundPreview: (userId: string) =>
 		[...userKeys.detail(userId), "refund-preview"] as const,
+	trophies: (userId: string) =>
+		[...userKeys.detail(userId), "trophies"] as const,
 	versionHtml: (projectId: string, versionId: string) =>
 		[
 			...userKeys.all,
@@ -68,6 +78,22 @@ export function useUserRefundPreviewQuery(userId: string) {
 		// Money: no cache. Each open starts in the loading state and shows the live Stripe amounts.
 		staleTime: 0,
 		gcTime: 0,
+	});
+}
+
+/** One page of the personal pool ledger. The Credit ledger tab calls it. A new page starts in the pending state. */
+export function useUserCreditLedgerQuery(params: ListUserCreditLedgerParams) {
+	return useQuery({
+		queryKey: userKeys.creditLedgerPage(params),
+		queryFn: () => listUserCreditLedger(params),
+	});
+}
+
+/** The stored trophies of a user. The trophies card on the user detail page calls it. */
+export function useUserTrophiesQuery(userId: string) {
+	return useQuery({
+		queryKey: userKeys.trophies(userId),
+		queryFn: () => getUserTrophies(userId),
 	});
 }
 

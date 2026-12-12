@@ -1,10 +1,14 @@
+/**
+ * Builds the V1 chat brain: one ToolLoopAgent per chat request, with the first-party tools and the MCP tools.
+ * AiChatService.stream calls createChatAgent. The controller reads aiChatToolsForValidation.
+ * It calls the AI Gateway through createLlmModel and bills tool-call repairs on the parent chat event.
+ */
 import { Logger } from "@nestjs/common";
 import type {
 	AiChatDataParts,
 	AiChatMessageMetadata,
 	AiChatTools,
 } from "@wandit/contracts";
-import { env } from "@wandit/env/server";
 import {
 	generateObject,
 	isStepCount,
@@ -344,6 +348,8 @@ export type WanditUIMessage = UIMessage<
 // scrape_leads queue deps, plus the edit tools' mutation service.
 export type ChatAgentDeps = GeneratePageToolDeps &
 	Omit<ScrapeLeadsToolDeps, "chatId" | "projectId"> & {
+		/** Gateway id of the chat brain. AiChatService picks it from AI_CHAT_MODEL and the paid-owner rule. */
+		chatModel: string;
 		pageEditsService: PageEditsService;
 	} & Omit<GenerateMarketingAssetToolDeps, "chatId" | "projectId"> &
 	Omit<GenerateImageToolDeps, "chatId" | "projectId"> &
@@ -373,7 +379,7 @@ export function createChatAgent(
 	// The long-idle fetch travels with the model on either provider; on
 	// OpenRouter the "high" effort maps to unified reasoning instead of the
 	// openai providerOptions key below.
-	const model = createLlmModel(env.AI_CHAT_MODEL, {
+	const model = createLlmModel(deps.chatModel, {
 		context: meteringContext,
 		fetch: chatGatewayFetch,
 		reasoningEffort: "high",
@@ -397,7 +403,7 @@ export function createChatAgent(
 				// Provider pin: an openai/* brain talks to OpenAI only — never the
 				// gateway's Azure/Bedrock fallbacks, whose stalls turned one failed
 				// turn into a 13-minute wait. Attribution is merged in below.
-				gateway: gatewayRoutingForModel(env.AI_CHAT_MODEL),
+				gateway: gatewayRoutingForModel(deps.chatModel),
 				// Gemini thinking level — only Google models read this key; every
 				// other provider ignores it. MEDIUM: the launch-window compromise
 				// between snappy chat replies and brief quality (2026-07-26).
@@ -447,6 +453,7 @@ export function createChatAgent(
 				chatId: deps.chatId,
 				conversationAssets: deps.conversationAssets,
 				conversationUserLinks: deps.conversationUserLinks,
+				isStandardModelsOnly: deps.isStandardModelsOnly,
 				pagesRepository: deps.pagesRepository,
 				parentEventId: deps.parentEventId,
 				projectId: deps.projectId,

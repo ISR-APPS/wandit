@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { AppetizeSessionLog } from "../modules/app-builder/infrastructure/appetize/appetize.client";
-import type { DeviceSessionRow } from "../modules/app-builder/infrastructure/persistence/device-sessions.repository";
-import type { MeteringService } from "../modules/metering/application/services/metering.service";
 import {
 	APPETIZE_LOG_WAIT_MS,
+	deviceSessionHoldKey,
+} from "../modules/app-builder/domain/device-minutes";
+import {
+	AppetizeApiError,
+	type AppetizeSessionLog,
+} from "../modules/app-builder/infrastructure/appetize/appetize.client";
+import type { DeviceSessionRow } from "../modules/app-builder/infrastructure/persistence/device-sessions.repository";
+import type { MeteringService } from "../modules/metering/application/services/metering.service";
+import type { AiUsageEvent } from "../modules/metering/domain/metering";
+import {
 	type DeviceMinutesDeps,
 	runDeviceMinutes,
 } from "./device-minutes.runtime";
@@ -45,6 +52,8 @@ function row(
 function setup(
 	rows: DeviceSessionRow[],
 	appetizeLogs: Record<string, AppetizeSessionLog>,
+	/** Status of the credit hold of each row, by row id. A row that is not here has no hold. */
+	holdStatuses: Record<string, AiUsageEvent["status"]> = {},
 ) {
 	const billed = new Map<string, number>();
 	const usageKeys = new Set<string>();
@@ -55,12 +64,30 @@ function setup(
 			return {} as Awaited<ReturnType<MeteringService["recordFreeUsage"]>>;
 		},
 	);
+	const metering = {
+		captureProviderCallEvidence:
+			vi.fn<MeteringService["captureProviderCallEvidence"]>(),
+		findByIdempotencyKeyAnyPayer: vi.fn<
+			MeteringService["findByIdempotencyKeyAnyPayer"]
+		>(async (key) => {
+			for (const [rowId, status] of Object.entries(holdStatuses)) {
+				if (deviceSessionHoldKey(rowId) === key) {
+					// SAFETY: chargeRow in device-minutes.runtime.ts reads only the id and the status of the hold.
+					return { id: `hold_${rowId}`, status } as AiUsageEvent;
+				}
+			}
+			return null;
+		}),
+		recordFreeUsage,
+		refund: vi.fn<MeteringService["refund"]>(),
+		settle: vi.fn<MeteringService["settle"]>(),
+	};
 	const deps: DeviceMinutesDeps = {
 		appetize: {
 			getSession: async (token) => appetizeLogs[token] ?? null,
 		},
 		logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
-		metering: { recordFreeUsage },
+		metering,
 		now: () => NOW,
 		sessions: {
 			listUnbilled: async () =>
@@ -72,11 +99,11 @@ function setup(
 			},
 		},
 	};
-	return { billed, deps, recordFreeUsage, usageKeys };
+	return { billed, deps, metering, recordFreeUsage, usageKeys };
 }
 
 describe("runDeviceMinutes", () => {
-	it("bills the Appetize times rounded up, as one zero-credit usage row at the contract rate", async () => {
+	it("bills the Appetize times rounded up, as one zero-credit usage row at the contract rate, for a row with no hold", async () => {
 		const { billed, deps, recordFreeUsage } = setup(
 			[
 				row("s1", {
@@ -113,6 +140,80 @@ describe("runDeviceMinutes", () => {
 				idempotencyKey: "mobile-preview:s1",
 			}),
 		);
+	});
+
+	it("settles a reserved hold at the minute price of the Appetize times, with the Appetize cost", async () => {
+		const { billed, deps, metering } = setup(
+			[
+				row("s1", {
+					endedMinutesAgo: 5,
+					startedMinutesAgo: 10,
+					token: "tok_1",
+				}),
+			],
+			{
+				tok_1: {
+					closeTime: "2026-09-26T11:55:10.000Z",
+					sessionToken: "tok_1",
+					startTime: "2026-09-26T11:52:00.000Z",
+				},
+			},
+			{ s1: "reserved" },
+		);
+
+		await runDeviceMinutes(deps);
+
+		// 3 min 10 s rounds up to 4 minutes: 4 x 72 cc and 4 x $0.06.
+		expect(metering.settle).toHaveBeenCalledWith(
+			"hold_s1",
+			expect.objectContaining({ costUsdMicros: 240_000, finalCredits: 288 }),
+		);
+		expect(metering.captureProviderCallEvidence).toHaveBeenCalledWith(
+			"hold_s1",
+			expect.objectContaining({
+				chargedUsdMicros: 240_000,
+				providerRequestId: "tok_1",
+				units: 4,
+			}),
+		);
+		expect(metering.recordFreeUsage).not.toHaveBeenCalled();
+		expect(billed.get("s1")).toBe(4);
+	});
+
+	it("records the cost of a hold that the sweep refunded, charges nothing, and closes the row", async () => {
+		const { billed, deps, metering } = setup(
+			[row("s1", { endedMinutesAgo: 5, startedMinutesAgo: 10 })],
+			{},
+			{ s1: "refunded" },
+		);
+
+		await runDeviceMinutes(deps);
+
+		expect(metering.captureProviderCallEvidence).toHaveBeenCalledWith(
+			"hold_s1",
+			expect.objectContaining({ units: 5 }),
+		);
+		expect(metering.settle).not.toHaveBeenCalled();
+		expect(metering.recordFreeUsage).not.toHaveBeenCalled();
+		expect(billed.get("s1")).toBe(5);
+	});
+
+	it("refunds a reserved hold of a zero-minute row and writes no evidence", async () => {
+		const { billed, deps, metering } = setup(
+			[row("s1", { endedMinutesAgo: 20, startedMinutesAgo: 20 })],
+			{},
+			{ s1: "reserved" },
+		);
+
+		await runDeviceMinutes(deps);
+
+		expect(metering.refund).toHaveBeenCalledWith(
+			"hold_s1",
+			"mobile_preview_no_minutes",
+		);
+		expect(metering.captureProviderCallEvidence).not.toHaveBeenCalled();
+		expect(metering.settle).not.toHaveBeenCalled();
+		expect(billed.get("s1")).toBe(0);
 	});
 
 	it("bills nothing twice on a repeat run", async () => {
@@ -159,6 +260,54 @@ describe("runDeviceMinutes", () => {
 		expect(billed.has("recent")).toBe(false);
 		// Own clock: 4 minutes from start to end.
 		expect(billed.get("old")).toBe(4);
+	});
+
+	it("retries a failed Appetize read during the wait, then settles the own clock after one hour", async () => {
+		const recent = row("recent", {
+			endedMinutesAgo: 5,
+			startedMinutesAgo: 10,
+			token: "tok_recent",
+		});
+		const old = row("old", {
+			endedMinutesAgo: APPETIZE_LOG_WAIT_MS / MINUTE_MS + 5,
+			startedMinutesAgo: APPETIZE_LOG_WAIT_MS / MINUTE_MS + 9,
+			token: "tok_old",
+		});
+		const { billed, deps, metering } = setup(
+			[recent, old],
+			{},
+			{
+				old: "reserved",
+				recent: "reserved",
+			},
+		);
+		const outage: DeviceMinutesDeps = {
+			...deps,
+			appetize: {
+				getSession: async () => {
+					throw new AppetizeApiError(
+						"Appetize GET /v2/sessions answered HTTP 503",
+						503,
+					);
+				},
+			},
+		};
+
+		const result = await runDeviceMinutes(outage);
+
+		expect(result).toMatchObject({ billed: 1, failed: 1 });
+		expect(billed.has("recent")).toBe(false);
+		// Own clock: 4 minutes from start to end, 4 x 72 cc.
+		expect(metering.settle).toHaveBeenCalledTimes(1);
+		expect(metering.settle).toHaveBeenCalledWith(
+			"hold_old",
+			expect.objectContaining({
+				finalCredits: 288,
+				rawUsage: expect.objectContaining({
+					costSource: "wandit_session_clock",
+				}),
+			}),
+		);
 	});
 
 	it("bills the own clock, capped at the time limit, for a row without a token", async () => {

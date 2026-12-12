@@ -327,6 +327,7 @@ describe("AppBackendsRepository.markActive", () => {
 
 		expect(set).toHaveBeenCalledWith({
 			anonKey: "anon-key-1",
+			computeBilledThrough: lastActiveAt,
 			dbHost: "db.ref.supabase.co",
 			error: null,
 			failureCode: null,
@@ -366,7 +367,11 @@ describe("AppBackendsRepository.markRestoring", () => {
 		await expect(repository.markRestoring("project-1")).resolves.toBe(true);
 
 		// The cleared mark lets the sweep check the project of a failed wake.
-		expect(set).toHaveBeenCalledWith({ pausedAt: null, status: "restoring" });
+		expect(set).toHaveBeenCalledWith({
+			computeBilledThrough: null,
+			pausedAt: null,
+			status: "restoring",
+		});
 		const compiled = compile(where.mock.calls[0]?.[0]);
 		expect(compiled.sql).toContain('"project_id" = $1');
 		expect(compiled.sql).toContain('"status" = $2');
@@ -468,6 +473,7 @@ describe("AppBackendsRepository.markRestored", () => {
 		await expect(repository.markRestored("project-1")).resolves.toBe(true);
 
 		expect(set).toHaveBeenCalledWith({
+			computeBilledThrough: expect.any(Date),
 			lastActiveAt: expect.any(Date),
 			pausedAt: null,
 			status: "active",
@@ -481,6 +487,28 @@ describe("AppBackendsRepository.markRestored", () => {
 		const { repository } = setupCasUpdate([]);
 
 		await expect(repository.markRestored("project-1")).resolves.toBe(false);
+	});
+});
+
+describe("AppBackendsRepository.advanceHostingCursor", () => {
+	it("moves the cursor only where it still equals the read cursor, and keeps the auth-user columns on a null mau", async () => {
+		const { repository, set, where } = setupCasUpdate([]);
+		const from = new Date("2026-11-21T00:00:00Z");
+
+		// A restore moved the cursor since the read: the closing write must not
+		// clear it, or the new active interval is never billed.
+		await expect(
+			repository.advanceHostingCursor("project-1", from, null, null),
+		).resolves.toBe(false);
+
+		expect(set).toHaveBeenCalledWith({ computeBilledThrough: null });
+		const predicate = compile(where.mock.calls[0]?.[0]);
+		expect(predicate.sql).toContain('"app_backends"."project_id" = $1');
+		expect(predicate.sql).toContain(
+			'"app_backends"."compute_billed_through" = $2',
+		);
+		// The timestamp column sends the cursor as an ISO string.
+		expect(predicate.params).toEqual(["project-1", from.toISOString()]);
 	});
 });
 
@@ -582,16 +610,21 @@ describe("AppBackendsRepository.markDeleted", () => {
 
 describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	const CANDIDATE = {
+		computeBilledThrough: null,
 		createdAt: new Date("2026-09-01T00:00:00Z"),
 		deletingAt: null,
 		id: "backend-1",
 		lastActiveAt: null,
+		mauBilled: 0,
+		mauMonth: null,
 		organizationId: null,
+		pausedAt: null,
 		projectDeletedAt: null,
 		projectId: "project-1",
 		published: false,
 		status: "active" as const,
 		updatedAt: new Date("2026-09-01T00:00:00Z"),
+		userId: "user-1",
 	};
 
 	function setupList(rows: (typeof CANDIDATE & { ref: string | null })[]) {
@@ -612,25 +645,23 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 		};
 	}
 
-	it("reads idle active, creating, restoring, deleting, unmarked error, and deleted-project rows that hold a ref", async () => {
-		const idleBefore = new Date("2026-09-18T03:00:00Z");
+	it("reads active, creating, restoring, deleting, unmarked error, deleted-project, and unbilled rows that hold a ref", async () => {
 		const { innerJoin, repository, where } = setupList([
 			{ ...CANDIDATE, ref: "abcdefghijklmnopqrst" },
 		]);
 
-		const rows = await repository.listLifecycleCandidates(idleBefore);
+		const rows = await repository.listLifecycleCandidates();
 
 		expect(rows).toEqual([{ ...CANDIDATE, ref: "abcdefghijklmnopqrst" }]);
 		const predicate = compile(where.mock.calls[0]?.[0]);
 		expect(predicate.sql).toContain('"app_backends"."ref" IS NOT NULL');
-		expect(predicate.sql).toContain(
-			'coalesce("app_backends"."last_active_at", "app_backends"."created_at") < $2',
-		);
 		expect(predicate.sql).toContain('"projects"."deleted_at" IS NOT NULL');
 		expect(predicate.sql).toContain('"app_backends"."paused_at" is null');
+		expect(predicate.sql).toContain(
+			'"app_backends"."compute_billed_through" IS NOT NULL',
+		);
 		expect(predicate.params).toEqual([
 			"active",
-			idleBefore,
 			"creating",
 			"restoring",
 			"deleting",
@@ -643,7 +674,7 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	it("keeps the table names of the published subquery in a one-table select", async () => {
 		const { repository, select } = setupList([]);
 
-		await repository.listLifecycleCandidates(new Date());
+		await repository.listLifecycleCandidates();
 
 		// A one-table select writes a bare top-level column without its table
 		// name; the subquery must still compare the two project ids.
@@ -665,7 +696,7 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	it("drops a row without a ref", async () => {
 		const { repository } = setupList([{ ...CANDIDATE, ref: null }]);
 
-		expect(await repository.listLifecycleCandidates(new Date())).toEqual([]);
+		expect(await repository.listLifecycleCandidates()).toEqual([]);
 	});
 });
 

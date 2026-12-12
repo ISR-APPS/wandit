@@ -1,8 +1,8 @@
 /**
  * The prompt → V2 project flow of the dashboard and the landing hero. Creates the app project,
- * refreshes the credits, and opens `/app/$projectId`. Same result shape as
+ * refreshes the credits and the trophies, and opens `/app/$projectId`. Same result shape as
  * the V1 `useCreateProjectWithPrompt`, so the dashboard swaps the two.
- * Calls `useCreateAppProject` and the auth, credits, and projects features.
+ * Calls `useCreateAppProject` and the auth, credits, projects, and trophies features.
  * A pool with no Starter pass opens the insufficient credits dialog before any call.
  * Stores the model pick and the thinking pick for the new project, so its
  * composer shows them.
@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import { promptStash } from "@/features/auth";
 import { creditsKeys, useOutOfCredits } from "@/features/credits";
 import { isInsufficientCreditsApiError } from "@/features/projects";
+import { trophiesKeys } from "@/features/trophies";
 import { getApiErrorMessage } from "@/lib/api-client";
 import type { AppTypeChoice } from "@/lib/app-type-choice";
 import { useTranslation } from "@/lib/i18n";
@@ -117,6 +118,8 @@ function useAppProjectCreateFlow(
 
 			// The first turn reserves credits; the balance shown must follow.
 			void queryClient.invalidateQueries({ queryKey: creditsKeys.scope() });
+			// The action can unlock a trophy. The read stores it, and the toaster shows it.
+			void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 			// The first turn runs on this model, so the project composer opens on it.
 			if (model !== undefined) writeBuilderModel(created.projectId, model);
 			if (thinking !== undefined)

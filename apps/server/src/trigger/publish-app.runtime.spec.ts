@@ -67,6 +67,7 @@ function buildRow(overrides: Partial<AppBuildRow> = {}): AppBuildRow {
 		requestKey: "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
 		sourceBuildId: null,
 		status: "queued",
+		storedBytes: null,
 		triggerRunId: null,
 		updatedAt: new Date("2026-10-01T10:00:00.000Z"),
 		userId: "user-1",
@@ -182,6 +183,8 @@ async function setup(
 	const transitions: AppBuildTransition[] = [];
 	const deployments: AppDeploymentRow[] = [];
 	const stored = new Map<string, Uint8Array>();
+	// The prune steps in call order: `delete:<key>` and `clear:<buildId>`.
+	const pruneSteps: string[] = [];
 	const workers = new FakeWorkersForPlatformsClient();
 	const sandboxes = new FakeSandboxProvider();
 	const files = options.files ?? OUTPUT_FILES;
@@ -241,6 +244,9 @@ async function setup(
 			})),
 		},
 		publish: {
+			clearStoredBytes: vi.fn(async (buildId: string) => {
+				pruneSteps.push(`clear:${buildId}`);
+			}),
 			findById: vi.fn(async () => row),
 			findLiveDeployment: vi.fn(async () => options.live ?? null),
 			findProject: vi.fn(
@@ -263,6 +269,7 @@ async function setup(
 					return pending;
 				},
 			),
+			listPrunableStoredBuilds: vi.fn(async (): Promise<string[]> => []),
 			// Applies the real status machine to the one row.
 			transition: vi.fn(async (_id: string, change: AppBuildTransition) => {
 				if (!appBuildStatusesThatMayMoveTo(change.to).includes(row.status)) {
@@ -302,6 +309,10 @@ async function setup(
 		sitesDomain: "wandit.app",
 		sitesSlugSuffix: undefined,
 		storage: {
+			delete: vi.fn(async (key: string) => {
+				pruneSteps.push(`delete:${key}`);
+				stored.delete(key);
+			}),
 			get: vi.fn(async (key: string) => stored.get(key) ?? null),
 			put: vi.fn(async (key: string, bytes: Uint8Array) => {
 				stored.set(key, bytes);
@@ -310,7 +321,15 @@ async function setup(
 		workers,
 	} satisfies PublishAppDeps;
 
-	return { deployments, deps, sandboxes, stored, transitions, workers };
+	return {
+		deployments,
+		deps,
+		pruneSteps,
+		sandboxes,
+		stored,
+		transitions,
+		workers,
+	};
 }
 
 const INPUT = {
@@ -394,13 +413,16 @@ describe("runPublishApp from source", () => {
 			},
 		]);
 
+		const gzipped =
+			stored.get(publishedAppBuildKey(PROJECT_ID, BUILD_ID)) ??
+			new Uint8Array();
+		// The hosting meter bills the gzip size of the R2 object.
+		expect(transitions[1]).toMatchObject({
+			storedBytes: gzipped.byteLength,
+			to: "uploading",
+		});
 		const saved = storedAppBuildSchema.parse(
-			JSON.parse(
-				gunzipSync(
-					stored.get(publishedAppBuildKey(PROJECT_ID, BUILD_ID)) ??
-						new Uint8Array(),
-				).toString("utf8"),
-			),
+			JSON.parse(gunzipSync(gzipped).toString("utf8")),
 		);
 		expect(saved.assets.map((asset) => asset.path).sort()).toEqual([
 			"assets/app.js",
@@ -849,7 +871,7 @@ describe("runPublishApp suspend rule", () => {
 
 describe("runPublishApp rollback", () => {
 	it("uploads the stored output of the source build without a sandbox", async () => {
-		const { deps, sandboxes, stored, workers } = await setup({
+		const { deps, sandboxes, stored, transitions, workers } = await setup({
 			live: deploymentRow({ slug: "my-shop" }),
 			row: buildRow({ sourceBuildId: SOURCE_BUILD_ID }),
 		});
@@ -864,6 +886,10 @@ describe("runPublishApp rollback", () => {
 		expect(result).toEqual({ errorCode: null, outcome: "published" });
 		expect(sandboxes.calls).toEqual([]);
 		expect(deps.storage.put).not.toHaveBeenCalled();
+		// A rollback stores no object, so the meter bills no bytes for it.
+		expect(transitions).toContainEqual(
+			expect.objectContaining({ storedBytes: null, to: "uploading" }),
+		);
 		expect(
 			workers.scripts.get(`app-${PROJECT_ID}`)?.input?.modules[0]?.path,
 		).toBe("index.js");
@@ -883,5 +909,49 @@ describe("runPublishApp rollback", () => {
 		const result = await runPublishApp(deps, INPUT);
 
 		expect(result).toEqual({ errorCode: "source_missing", outcome: "failed" });
+	});
+});
+
+describe("runPublishApp prune", () => {
+	const OLD_BUILD_IDS = [
+		"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+		"3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f",
+	];
+
+	it("prunes under the live index and deletes each unused output before it clears the row", async () => {
+		const { deps, pruneSteps, transitions } = await setup();
+		let statusAtPrune: AppBuildTransition["to"] | undefined;
+		deps.publish.listPrunableStoredBuilds.mockImplementation(async () => {
+			statusAtPrune = transitions.at(-1)?.to;
+			return OLD_BUILD_IDS;
+		});
+
+		const result = await runPublishApp(deps, INPUT);
+
+		expect(result).toEqual({ errorCode: null, outcome: "published" });
+		// A live row blocks a new rollback, so no rollback can queue to a listed output.
+		expect(statusAtPrune).toBe("uploading");
+		expect(pruneSteps).toEqual(
+			OLD_BUILD_IDS.flatMap((id) => [
+				`delete:${publishedAppBuildKey(PROJECT_ID, id)}`,
+				`clear:${id}`,
+			]),
+		);
+	});
+
+	it("keeps the run published and the row uncleared when the delete fails", async () => {
+		const { deps } = await setup();
+		deps.publish.listPrunableStoredBuilds.mockResolvedValue(OLD_BUILD_IDS);
+		deps.storage.delete.mockRejectedValue(new Error("r2 down"));
+
+		const result = await runPublishApp(deps, INPUT);
+
+		expect(result).toEqual({ errorCode: null, outcome: "published" });
+		expect(deps.publish.clearStoredBytes).not.toHaveBeenCalled();
+		expect(deps.logger.warn).toHaveBeenCalledWith("publish-app.prune-failed", {
+			buildId: BUILD_ID,
+			error: "r2 down",
+			projectId: PROJECT_ID,
+		});
 	});
 });

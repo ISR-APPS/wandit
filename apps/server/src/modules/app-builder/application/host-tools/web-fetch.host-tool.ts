@@ -2,10 +2,12 @@
  * The `web_fetch` host tool of the builder turn: the agent reads one public web page as markdown.
  * `BuilderHostToolRegistry` builds it once per turn, only when `FIRECRAWL_API_KEY` exists.
  * It runs in the task process, so the provider key stays out of the sandbox.
- * A page in the Redis cache costs nothing. Each other call reserves a fixed price child
- * under the turn hold, calls `fetchWebPage`, then settles or refunds the child.
+ * A page in the Redis cache costs nothing. Each other call holds the worst case price as a child
+ * of the turn hold and calls `fetchWebPage`. A read that the provider billed settles the child
+ * at the provider cost plus 20 percent, also an error page. Each other failure refunds it.
  */
 import {
+	vendorCostToCentiCredits,
 	type WebFetchHostToolInput,
 	type WebFetchHostToolOutput,
 	webFetchHostToolInputSchema,
@@ -187,6 +189,46 @@ export function createWebFetchTool(
 				);
 			}
 
+			// Vendor rule (F2): the user pays the real provider cost plus 20 percent. `costUsdMicros` null
+			// means that the provider sent no count, so the documented worst case applies.
+			// A fixed snapshot refuses a unit price of 0, so a cost of 0 also gives the hold.
+			// A settle failure only logs: the stale-hold sweep refunds the still-reserved hold after 40 min.
+			const settleChild = async (
+				costUsdMicros: number | null,
+				// The `raw_usage` JSON of the event: the provider ids of a page, or the reason of a billed failure.
+				rawUsage:
+					| { firecrawlScrapeIds: string[] }
+					| { outcome: "page_not_readable" },
+			): Promise<void> => {
+				try {
+					const finalCredits =
+						costUsdMicros === null || costUsdMicros === 0
+							? WEB_FETCH_CREDITS
+							: vendorCostToCentiCredits(costUsdMicros);
+					await deps.metering.settle(childEventId, {
+						costUsdMicros,
+						finalCredits,
+						pricing: "direct",
+						pricingSnapshot: {
+							creditsPerUnit: finalCredits,
+							mode: "fixed",
+							operation: "web_fetch",
+							source: "operation_registry",
+							unit: "operation",
+							units: 1,
+						},
+						provider: "firecrawl",
+						rawUsage,
+					});
+				} catch (error) {
+					deps.logger.warn("host-tool.web_fetch.settle-failed", {
+						eventId: childEventId,
+						message: getErrorMessage(error),
+						turnId: context.turnId,
+					});
+				}
+			};
+
 			// A refund failure only logs: the stale-hold sweep refunds a reserved hold after 40 min.
 			const refundChild = async (): Promise<void> => {
 				try {
@@ -221,7 +263,19 @@ export function createWebFetchTool(
 
 			// A failed page is not cached, so the next read of the URL tries the provider again.
 			if (outcome.status === "failed") {
-				await refundChild();
+				// Product rule (F6): the provider read the page and billed it, and the agent got a true answer.
+				// So the user pays the provider cost plus 20 percent. A read with no bill costs nothing.
+				if (
+					outcome.billedCostUsdMicros === null ||
+					outcome.billedCostUsdMicros === 0
+				) {
+					await refundChild();
+				} else {
+					// LIMIT: the event keeps the Firecrawl cost but no scrape id. Upgrade: add providerRequestId to the failed variant of WebPageOutcome.
+					await settleChild(outcome.billedCostUsdMicros, {
+						outcome: "page_not_readable",
+					});
+				}
 				return finish({ message: outcome.message, status: "failed" }, "miss");
 			}
 
@@ -237,29 +291,11 @@ export function createWebFetchTool(
 			pagesOfTurn.set(url, page);
 			await deps.pageCache.set(url, page);
 
-			try {
-				await deps.metering.settle(childEventId, {
-					costUsdMicros: outcome.costUsdMicros,
-					finalCredits: WEB_FETCH_CREDITS,
-					pricing: "direct",
-					pricingSnapshot: {
-						creditsPerUnit: WEB_FETCH_CREDITS,
-						mode: "fixed",
-						operation: "web_fetch",
-						source: "operation_registry",
-						unit: "operation",
-						units: 1,
-					},
-					provider: "firecrawl",
-				});
-			} catch (error) {
-				// The agent keeps its page. The stale-hold sweep refunds the still-reserved hold after 40 min.
-				deps.logger.warn("host-tool.web_fetch.settle-failed", {
-					eventId: childEventId,
-					message: getErrorMessage(error),
-					turnId: context.turnId,
-				});
-			}
+			// The admin finds the Firecrawl call by its scrape id.
+			await settleChild(outcome.costUsdMicros, {
+				firecrawlScrapeIds:
+					outcome.providerRequestId === null ? [] : [outcome.providerRequestId],
+			});
 
 			return finish(partOf(page), "miss");
 		},

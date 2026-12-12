@@ -1,10 +1,13 @@
 /**
  * Rules of the Appetize device minutes (WANDIT-196): the session limits,
- * the minutes of a paid owner, the Appetize device of each platform, and the
- * minute math. `DeviceSessionsService` and the `device-minutes` runtime
- * read it. Pure constants and math; no I/O.
+ * the monthly minute cap of a paid owner, the credit hold of one session,
+ * the Appetize device of each platform, and the minute math.
+ * `DeviceSessionsService` and the `device-minutes` runtime read it. Pure constants and math; no I/O.
  */
-import type { DevicePlatform } from "@wandit/contracts";
+import {
+	DEVICE_MINUTE_CENTI_CREDITS,
+	type DevicePlatform,
+} from "@wandit/contracts";
 
 import type { CreditOwner } from "../../credits/domain/credit-owner";
 
@@ -29,29 +32,47 @@ export const DEVICE_SESSION_LOCK_TTL_MS =
 	DEVICE_SESSION_TIME_LIMIT_SECONDS * 1000 + DEVICE_SESSION_GRACE_MS;
 
 /**
- * Device minutes of a paid owner in one UTC calendar month, by pool kind
- * (spec section 6). A free owner gets none.
- * LIMIT: one top-up unlocks a recurring Appetize cost, up to $10.80 a month for
- * a team. Upgrade: price device minutes before V2 opens (WANDIT-153).
+ * An Appetize session log can land late. After one hour, the minutes task
+ * bills a row whose token Appetize does not list as closed from its own clock.
+ */
+export const APPETIZE_LOG_WAIT_MS = 60 * 60_000;
+
+/** Credit hold of one session, in centi-credits: the full 15 minute time limit, 1080 cc. */
+export const DEVICE_SESSION_HOLD_CREDITS =
+	(DEVICE_SESSION_TIME_LIMIT_SECONDS / 60) * DEVICE_MINUTE_CENTI_CREDITS;
+
+/**
+ * Execution lease of the session hold: 92 minutes. The task settles after the
+ * time limit, the grace, and at most one hour of wait for the log.
+ * The last 15 minutes cover the 5 minute task period and one failed run.
+ */
+export const DEVICE_SESSION_HOLD_LEASE_MS =
+	DEVICE_SESSION_LOCK_TTL_MS + APPETIZE_LOG_WAIT_MS + 15 * 60_000;
+
+/**
+ * Idempotency key of the credit hold of one session. The start route reserves the hold with it.
+ * The minutes task settles or refunds the same hold, or records a free event with it when no hold exists.
+ */
+export function deviceSessionHoldKey(deviceSessionId: string): string {
+	return `mobile-preview:${deviceSessionId}`;
+}
+
+/**
+ * Most device minutes of a paid owner in one UTC calendar month, by pool kind
+ * (spec section 6). Each minute costs DEVICE_MINUTE_CENTI_CREDITS. A free owner gets none.
  */
 export const DEVICE_MINUTES_PER_PAID_OWNER = Object.freeze({
 	user: 60,
 	org: 180,
 } satisfies Record<CreditOwner["type"], number>);
 
-/** Monthly device minutes of the pool of `owner`; `isPaidOwner` comes from `PaidOwnerRepository`. */
+/** Monthly cap of device minutes of the pool of `owner`; `isPaidOwner` comes from `PaidOwnerRepository`. */
 export function deviceMinutesPerMonth(
 	isPaidOwner: boolean,
 	owner: CreditOwner,
 ): number {
 	return isPaidOwner ? DEVICE_MINUTES_PER_PAID_OWNER[owner.type] : 0;
 }
-
-/**
- * Appetize price of one minute above the 500 plan minutes: $0.06. ESTIMATE
- * of the cost of one minute; the evidence row records it as the contract rate.
- */
-export const APPETIZE_USD_MICROS_PER_MINUTE = 60_000;
 
 /**
  * Appetize device and OS of each platform. The top bar labels the frames

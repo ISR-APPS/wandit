@@ -193,6 +193,7 @@ function holdEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "hold_1",
 		idempotencyKey: HOLD_KEY,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -287,6 +288,7 @@ function setup() {
 	const runner = {
 		cancel: vi.fn<DesktopBuildRunner["cancel"]>(async () => undefined),
 		dispatch: vi.fn<DesktopBuildRunner["dispatch"]>(),
+		getBilledMinutes: vi.fn<DesktopBuildRunner["getBilledMinutes"]>(),
 		getRun: vi.fn<DesktopBuildRunner["getRun"]>(),
 		hasFailedSelfTest: vi.fn<DesktopBuildRunner["hasFailedSelfTest"]>(),
 	};

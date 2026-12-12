@@ -27,9 +27,9 @@ const RESTORE_TIMEOUT_MS = 600_000;
 const CREATE_TIMEOUT_MS = 1_800_000;
 
 /**
- * Every number of the lifecycle. All values are provisional defaults from
- * D3, not settled product rules. The Supabase for Platforms contract
- * (WANDIT-153) replaces them. Env values override the two idle windows.
+ * Every number of the lifecycle. The windows are provisional defaults from
+ * D3. The hosting meter bills each running minute at the Supabase rate card
+ * (founder rule F2). Env values override the two idle windows.
  */
 export const BACKEND_DEFAULTS = Object.freeze({
 	/** Provisional D3 default: idle days before the sweep pauses an unpublished backend. */
@@ -38,17 +38,23 @@ export const BACKEND_DEFAULTS = Object.freeze({
 	publishedIdleDays: 30,
 	/** Provisional D3 default: days between `deleting` and the real Supabase delete. */
 	deleteGraceDays: 7,
-	/** Provisional default (ESTIMATE): at most this many rows in each of the six steps of one sweep run. */
-	sweepBatchCap: 50,
 	/**
-	 * Backends a paid owner may hold, by pool kind (spec section 6). A free
-	 * owner gets none. A team gets 1000, which means no practical limit.
-	 * LIMIT: one top-up or one old subscription unlocks a recurring cost. A full
-	 * refund keeps the owner paid. Upgrade: price backends before V2 opens (WANDIT-153).
+	 * At most this many rows in each of the seven capped steps of one sweep run.
+	 * The pause, status, and delete calls use the per-ref Supabase bucket, so
+	 * the cap protects only the run time.
+	 * LIMIT: 500 rows per step per day. Upgrade: an hourly run that skips a project which holds the turn lock.
+	 */
+	sweepBatchCap: 500,
+	/**
+	 * Backends a paid owner may hold, by pool kind (spec section 6): a paid
+	 * personal owner gets 1 and a paid team 10. A free owner gets none. Each
+	 * running minute is billed, and the sweep pauses the backends of a payer
+	 * with no credits within about one day. So 10 backends leave at most about
+	 * 8 USD of unpaid hosting, less than the 10 USD top-up that unlocks them.
 	 */
 	backendsPerPaidOwner: Object.freeze({
 		user: 1,
-		org: 1000,
+		org: 10,
 	} satisfies Record<CreditOwner["type"], number>),
 });
 

@@ -316,14 +316,14 @@ function SpendingLimits({ projectId }: { projectId: string }) {
 	// A save writes new caps into the query. The new key resets the drafts to the stored values.
 	return (
 		<SpendingLimitsForm
-			key={`${caps.data.perTurnCapCredits}:${caps.data.monthlyCapCredits}`}
+			key={`${caps.data.perTurnCapCredits}:${caps.data.monthlyCapCredits}:${caps.data.appAiMonthlyCapCredits}`}
 			projectId={projectId}
 			caps={caps.data}
 		/>
 	);
 }
 
-/** The two cap fields in credits (2 decimals at most), and Save. Save is on only for a valid change. */
+/** The three cap fields in credits (2 decimals at most), and Save. Save is on only for a valid change. */
 function SpendingLimitsForm({
 	projectId,
 	caps,
@@ -336,6 +336,7 @@ function SpendingLimitsForm({
 	const update = useUpdateCostCaps(projectId);
 	const perTurnId = useId();
 	const monthlyId = useId();
+	const appAiMonthlyId = useId();
 	const errorId = useId();
 	const [perTurnCredits, setPerTurnCredits] = useState(() =>
 		costCapToDraft(caps.perTurnCapCredits),
@@ -343,16 +344,38 @@ function SpendingLimitsForm({
 	const [monthlyCredits, setMonthlyCredits] = useState(() =>
 		costCapToDraft(caps.monthlyCapCredits),
 	);
-	const body = toCostCapsBody({ perTurnCredits, monthlyCredits });
-	// Each field alone, with "" in the other one, so only the wrong field is marked invalid.
+	const [appAiMonthlyCredits, setAppAiMonthlyCredits] = useState(() =>
+		costCapToDraft(caps.appAiMonthlyCapCredits),
+	);
+	const body = toCostCapsBody({
+		perTurnCredits,
+		monthlyCredits,
+		appAiMonthlyCredits,
+	});
+	// Each field alone, with "" in the other ones, so only the wrong field is marked invalid.
 	const isPerTurnValid =
-		toCostCapsBody({ perTurnCredits, monthlyCredits: "" }) !== null;
+		toCostCapsBody({
+			perTurnCredits,
+			monthlyCredits: "",
+			appAiMonthlyCredits: "",
+		}) !== null;
 	const isMonthlyValid =
-		toCostCapsBody({ perTurnCredits: "", monthlyCredits }) !== null;
+		toCostCapsBody({
+			perTurnCredits: "",
+			monthlyCredits,
+			appAiMonthlyCredits: "",
+		}) !== null;
+	const isAppAiMonthlyValid =
+		toCostCapsBody({
+			perTurnCredits: "",
+			monthlyCredits: "",
+			appAiMonthlyCredits,
+		}) !== null;
 	const isChanged =
 		body !== null &&
 		(body.perTurnCapCredits !== caps.perTurnCapCredits ||
-			body.monthlyCapCredits !== caps.monthlyCapCredits);
+			body.monthlyCapCredits !== caps.monthlyCapCredits ||
+			body.appAiMonthlyCapCredits !== caps.appAiMonthlyCapCredits);
 
 	return (
 		<form
@@ -420,6 +443,37 @@ function SpendingLimitsForm({
 					</InputGroup>
 					<FieldDescription className={PANEL_HINT_CLASS}>
 						{t("appBuilder.settings.monthlyHelp")}
+					</FieldDescription>
+				</Field>
+				<Field className="gap-2">
+					<FieldLabel
+						htmlFor={appAiMonthlyId}
+						className={PANEL_FIELD_LABEL_CLASS}
+					>
+						{t("appBuilder.settings.appAiMonthlyLimit")}
+					</FieldLabel>
+					<InputGroup className={INPUT_GROUP_CLASS}>
+						<InputGroupInput
+							id={appAiMonthlyId}
+							type="number"
+							inputMode="decimal"
+							min={0.01}
+							step={0.01}
+							value={appAiMonthlyCredits}
+							placeholder={t("appBuilder.settings.appAiMonthlyDefault")}
+							aria-invalid={!isAppAiMonthlyValid}
+							aria-describedby={isAppAiMonthlyValid ? undefined : errorId}
+							className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
+							onChange={(event) => setAppAiMonthlyCredits(event.target.value)}
+						/>
+						<InputGroupAddon align="inline-end" className="pe-4">
+							<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
+								{t("appBuilder.settings.creditsUnit")}
+							</InputGroupText>
+						</InputGroupAddon>
+					</InputGroup>
+					<FieldDescription className={PANEL_HINT_CLASS}>
+						{t("appBuilder.settings.appAiMonthlyHelp")}
 					</FieldDescription>
 				</Field>
 			</div>

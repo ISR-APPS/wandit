@@ -1,3 +1,8 @@
+/**
+ * Paged list of admin chat summaries: a table on large screens and a list on small screens.
+ * UserConversationsList and the project conversations page render it. A row opens /chats/$chatId.
+ * It shows the tokens, the credits, and the provider cost of each chat.
+ */
 import { Link } from "@tanstack/react-router";
 import { MessageSquareTextIcon } from "lucide-react";
 import type { MouseEvent } from "react";
@@ -25,6 +30,7 @@ import {
 	formatConversationDateTime,
 	formatConversationRelativeTime,
 	formatConversationTokenCount,
+	formatUsdMicros,
 } from "@/features/conversations/lib/conversation-formatters";
 import { ProjectDetailPagination } from "@/features/projects/components/project-detail-pagination";
 
@@ -39,6 +45,7 @@ type ChatListProps = {
 	emptyDescription?: string;
 };
 
+/** One page of chats. Credits are in centi-credits and the cost is the provider cost in USD micros. */
 export function ChatList({
 	items,
 	page,
@@ -76,6 +83,7 @@ export function ChatList({
 							<TableHead>Last activity</TableHead>
 							<TableHead className="text-right">Tokens</TableHead>
 							<TableHead className="text-right">Credits</TableHead>
+							<TableHead className="text-right">Cost</TableHead>
 							<TableHead className="text-right">Messages</TableHead>
 							<TableHead className="text-right">Failures</TableHead>
 						</TableRow>
@@ -130,6 +138,9 @@ export function ChatList({
 									</TableCell>
 									<TableCell className="text-right font-mono tabular-nums">
 										{formatCentiCredits(chat.totalCreditsCenti)}
+									</TableCell>
+									<TableCell className="text-right font-mono tabular-nums">
+										{formatUsdMicros(chat.totalCostUsdMicros)}
 									</TableCell>
 									<TableCell>
 										<span className="flex items-center justify-end gap-1.5 text-muted-foreground tabular-nums">
@@ -214,6 +225,7 @@ function MobileChatList({ items }: { items: ChatSummary[] }) {
 								<span>
 									{formatCentiCredits(chat.totalCreditsCenti)} credits
 								</span>
+								<span>{formatUsdMicros(chat.totalCostUsdMicros)} cost</span>
 								<span>
 									{formatConversationCount(chat.messageCount)} messages
 								</span>

@@ -22,6 +22,9 @@ export const USER_REFERRAL_ACTIVATION_CAP = 10;
 /** Days between the first real payment of the friend and the paid reward of the referrer. */
 export const USER_REFERRAL_PAID_HOLD_DAYS = 7;
 
+/** Paying paid rewards per referrer in a rolling 30 days. Later paid rewards pay 0. */
+export const USER_REFERRAL_PAID_CAP = 10;
+
 /**
  * Invite code of a user: 8 characters of lowercase Crockford base32.
  * The alphabet has no `i`, `l`, `o`, or `u`, so a person can read a code aloud.
@@ -85,7 +88,7 @@ export type ClaimUserReferralBody = z.infer<typeof claimUserReferralBodySchema>;
 
 /** Why a claim gets no bonus. The web clears the stored code on each of them. */
 export const userReferralClaimRejectionReasonSchema = z.enum([
-	// The admin switch `userReferralsEnabled` is off.
+	// The admin switch `userReferralsEnabled` is off, or the Starter pass gate `starterPassRequired` is off.
 	"disabled",
 	"code_not_found",
 	"own_code",

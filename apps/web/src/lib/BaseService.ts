@@ -9,8 +9,8 @@
  * This file does not know about chat-specific shapes. Its job is transport:
  * normalize request paths, preserve better-auth cookies, turn all failures into
  * ApiClientError, and redirect to the auth modal/landing page after most 401s.
- * The SSE chat stream is a gotcha: EventSource is opened directly elsewhere and
- * does not pass through this axios client or the JSON envelope handling here.
+ * The chat stream is a gotcha: use-ai-chat.ts reads it with its own transport.
+ * It does not pass through this axios client or the JSON envelope handling here.
  */
 // @wandit/contracts contains the shared API error envelope emitted by the
 // NestJS exception filter. This client normalizes that envelope for UI code.

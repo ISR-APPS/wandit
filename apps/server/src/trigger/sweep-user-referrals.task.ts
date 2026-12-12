@@ -10,8 +10,8 @@ import { createUserReferralRuntime } from "./billing-maintenance.runtime";
 import { billingFinancialQueue } from "./billing-task-queues";
 
 /**
- * Marks first payments and activations, then delivers each due referral reward.
- * A failed step makes the run red. The next run tries the same rows again, and each grant is idempotent.
+ * Revokes the paid rewards of refunded payments. While the program is on, it then marks and delivers the due rewards.
+ * A failed step makes the run red. The next run tries the same rows again, and each grant and revoke is idempotent.
  */
 export const userReferralSweepTask = schedules.task({
 	id: "user-referral-sweep",
@@ -20,7 +20,7 @@ export const userReferralSweepTask = schedules.task({
 	maxDuration: 240,
 	// The queue runs one financial task at a time, so two sweeps never run together.
 	queue: billingFinancialQueue,
-	// A retry is safe: each grant has an idempotency key, and a set mark or stamp stays unchanged.
+	// A retry is safe: each grant and revoke has an idempotency key, and a set mark or stamp stays unchanged.
 	retry: {
 		factor: 2,
 		maxAttempts: 3,
@@ -41,6 +41,7 @@ export const userReferralSweepTask = schedules.task({
 			logger.info("User referral sweep completed", {
 				activated: result.activated,
 				delivered: result.delivered,
+				revoked: result.revoked,
 				triggerRunId: ctx.run.id,
 			});
 

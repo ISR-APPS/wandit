@@ -4,7 +4,7 @@
  * It reads `organization`, `organization_billing_settings`, `organization_member_credit_limits`, and `ai_usage_events`.
  */
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, gte, isNull, type SQL, sql } from "@wandit/db";
+import { and, eq, gte, isNull, notInArray, type SQL, sql } from "@wandit/db";
 import { aiUsageEvents } from "@wandit/db/schema/credits";
 import {
 	organization,
@@ -254,7 +254,7 @@ export class OrganizationLimitsRepository {
 	 * Reserved-or-final credits of `userId` in one pool since the month start
 	 * (UTC). COALESCE(final, reserved) makes refunded work count 0 (refunds
 	 * settle finalCredits to 0) while open reservations count their full hold.
-	 * `poolFilters` are the conditions that select the pool's events.
+	 * Hosting events do not count. `poolFilters` are the conditions that select the pool's events.
 	 */
 	private async sumSpendThisMonth(
 		poolFilters: SQL[],
@@ -275,6 +275,11 @@ export class OrganizationLimitsRepository {
 					...poolFilters,
 					eq(aiUsageEvents.userId, userId),
 					gte(aiUsageEvents.createdAt, monthStart),
+					// Product rule: hosting is a cost of the pool. It does not count against a member limit.
+					notInArray(aiUsageEvents.operation, [
+						"backend_hosting",
+						"app_hosting",
+					]),
 				),
 			);
 

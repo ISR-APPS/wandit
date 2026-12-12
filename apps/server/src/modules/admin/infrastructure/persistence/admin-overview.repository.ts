@@ -3,7 +3,8 @@
  * AdminStatsService calls it. It reuses AdminAnalyticsRepository for the shared metrics.
  */
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "@wandit/db";
+import { inArray, sql } from "@wandit/db";
+import { aiUsageEvents } from "@wandit/db/schema/credits";
 
 import {
 	DATABASE,
@@ -15,6 +16,10 @@ import {
 	AdminAnalyticsRepository,
 } from "./admin-analytics.repository";
 import { withAdminReadSnapshot } from "./admin-read-snapshot";
+import {
+	AI_SPEND_STATUSES,
+	aiUsageEventCostUsdMicros,
+} from "./ai-usage-cost.sql";
 
 type NumericValue = bigint | number | string | null;
 
@@ -449,38 +454,29 @@ export class AdminOverviewRepository {
 			with bounds as (${overviewBounds(input)}),
 			grouped as (
 				select
-					coalesce(nullif(lower(trim(e.provider)), ''), 'unknown') as provider,
-					coalesce(nullif(trim(e.model), ''), 'unknown') as raw_model,
+					coalesce(nullif(lower(trim(ai_usage_events.provider)), ''), 'unknown') as provider,
+					coalesce(nullif(trim(ai_usage_events.model), ''), 'unknown') as raw_model,
 					coalesce(sum(
-						coalesce(e.input_tokens, 0) + coalesce(e.output_tokens, 0)
+						coalesce(ai_usage_events.input_tokens, 0)
+							+ coalesce(ai_usage_events.output_tokens, 0)
 					) filter (
-						where e.created_at >= b.current_start
+						where ai_usage_events.created_at >= b.current_start
 					), 0)::bigint as current_tokens,
 					coalesce(sum(
-						coalesce(e.input_tokens, 0) + coalesce(e.output_tokens, 0)
+						coalesce(ai_usage_events.input_tokens, 0)
+							+ coalesce(ai_usage_events.output_tokens, 0)
 					) filter (
-						where e.created_at < b.current_start
+						where ai_usage_events.created_at < b.current_start
 					), 0)::bigint as previous_tokens,
-					coalesce(sum(coalesce(
-						e.reconciled_cost_usd_micros,
-						case
-							when jsonb_typeof(
-								e.pricing_snapshot -> 'costUsdMicros'
-							) = 'number'
-								then (
-									e.pricing_snapshot ->> 'costUsdMicros'
-								)::bigint
-						end,
-						e.estimated_cost_usd_micros,
-						0
-					)) filter (
-						where e.created_at >= b.current_start
+					coalesce(sum(coalesce(${aiUsageEventCostUsdMicros}, 0)) filter (
+						where ai_usage_events.created_at >= b.current_start
 					), 0)::bigint as current_cost_micros
-				from ai_usage_events e
+				from ai_usage_events
 				cross join bounds b
-				where e.created_at >= b.previous_start
-					and e.created_at < b.current_end
-					and e.status in ('settled', 'reconciled', 'reconcile_failed')
+				-- Refunded work counts, because its provider cost is real spend. A refund writes no token counts.
+				where ai_usage_events.created_at >= b.previous_start
+					and ai_usage_events.created_at < b.current_end
+					and ${inArray(aiUsageEvents.status, [...AI_SPEND_STATUSES])}
 				group by 1, 2
 			),
 			with_totals as (

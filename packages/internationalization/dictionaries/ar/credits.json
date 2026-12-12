@@ -62,6 +62,8 @@
 		"web_search": "بحث في الويب",
 		"web_fetch": "قراءة صفحة ويب",
 		"site_capture": "التقاط موقع ويب",
+		"backend_hosting": "استضافة الخادم",
+		"app_hosting": "استضافة التطبيق",
 		"topup_adjust": "تعديل الرصيد"
 	},
 	"activityStatus": {

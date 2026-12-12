@@ -1,5 +1,5 @@
 /**
- * The /trophies account page. It shows the level header with its 7-step path and the build-week strip.
+ * The /trophies account page. It shows the level header with its level path and the build-week strip.
  * It also shows the 3 nearest trophies, and one grid of keys for each track.
  * routes/_auth/trophies.tsx renders it inside DashboardShell. It reads useTrophiesQuery.
  */
@@ -62,6 +62,7 @@ export default function TrophiesPage() {
 	return (
 		<DashboardShell titleKey="trophies.page.title">
 			<div className="mx-auto w-full max-w-5xl px-4 pb-16 md:px-6">
+				{/* A failed refetch, for example a 429, keeps the last answer on screen. The error shows only when no answer exists. */}
 				{trophiesQuery.isPending ? (
 					<div aria-hidden className="mt-4 md:mt-6">
 						<Skeleton className="h-72 w-full rounded-[2rem]" />
@@ -72,7 +73,7 @@ export default function TrophiesPage() {
 							))}
 						</div>
 					</div>
-				) : trophiesQuery.isError ? (
+				) : trophiesQuery.data === undefined ? (
 					<div
 						className={cn(
 							CARD_CLASS,

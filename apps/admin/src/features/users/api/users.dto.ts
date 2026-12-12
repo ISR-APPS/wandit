@@ -12,6 +12,7 @@ import type {
 	AdminSetRoleInput,
 	AdminStarterPass,
 	AdminStarterPassBody,
+	AdminUserCreditLedgerResponse,
 	AdminUserDetail,
 	AdminUserPage,
 	AdminUserPagesResponse,
@@ -40,6 +41,7 @@ export type {
 	AdminSetBannedInput,
 	AdminSetRoleInput,
 	AdminStarterPass,
+	AdminUserCreditLedgerResponse,
 	AdminUserDetail,
 	AdminUserPage,
 	AdminUserPagesResponse,
@@ -116,6 +118,13 @@ export type ListUserPagesParams = {
 	page: number;
 	pageSize: number;
 	sort: AdminUserPagesSort;
+};
+
+/** Query params for one page of the personal pool ledger of `userId`. */
+export type ListUserCreditLedgerParams = {
+	userId: string;
+	page: number;
+	pageSize: number;
 };
 
 /** Query params for one user's server-paginated projects. */

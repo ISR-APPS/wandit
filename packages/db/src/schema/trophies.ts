@@ -1,12 +1,18 @@
 /**
  * Table of the trophies that a user unlocked. One row per user and trophy, written on the first unlock.
  * The server module `trophies` reads and writes it through its repository.
- * The catalog lives in `@wandit/contracts` (`v1/trophies.ts`). This table stores ids only.
+ * The catalog lives in `@wandit/contracts` (`v1/trophies.ts`). This table stores the id and the points of each unlock.
  */
-import { pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import {
+	integer,
+	pgTable,
+	primaryKey,
+	text,
+	timestamp,
+} from "drizzle-orm/pg-core";
 import { user } from "./auth";
 
-/** One stored unlock. A row stays when its fact goes down later, so points never go down. */
+/** One stored unlock with its points. A row stays when its fact goes down or the catalog drops its id. */
 export const userTrophies = pgTable(
 	"user_trophies",
 	{
@@ -16,6 +22,8 @@ export const userTrophies = pgTable(
 			.references(() => user.id, { onDelete: "cascade" }),
 		// An id of TROPHIES in `@wandit/contracts`. Text, not a PG enum, so a catalog change needs no migration.
 		trophyId: text("trophy_id").notNull(),
+		// TROPHY_POINTS of the rarity at the unlock. Stored, so a catalog edit never changes earned points.
+		points: integer("points").notNull(),
 		unlockedAt: timestamp("unlocked_at", { withTimezone: true })
 			.defaultNow()
 			.notNull(),

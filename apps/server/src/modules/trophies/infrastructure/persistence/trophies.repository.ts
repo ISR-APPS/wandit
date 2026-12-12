@@ -38,10 +38,10 @@ export type TrophyCountFacts = Omit<
 	"bestBuildWeekStreak" | "spentCredits"
 >;
 
-/** One stored unlock. `trophyId` is text, so it can hold an id that the catalog dropped. */
+/** One stored unlock with its points. `trophyId` is text, so it can hold an id that the catalog dropped. */
 export type TrophyUnlockRow = Pick<
 	typeof userTrophies.$inferSelect,
-	"trophyId" | "unlockedAt" | "seenAt"
+	"trophyId" | "points" | "unlockedAt" | "seenAt"
 >;
 
 // A build is one V2 builder turn or one V1 page build. The facts query and the build weeks share this list.
@@ -72,8 +72,9 @@ export class TrophiesRepository {
 					count(*) filter (where operation = 'web_search') as web_searches
 				from ${aiUsageEvents}
 				where user_id = ${userId}
-					-- Only settled usage counts, so a failed build is not a build.
+					-- A failed call can settle at 0 credits. Only settled usage that billed credits counts.
 					and status in ('settled', 'reconciled')
+					and final_credits > 0
 			)
 			select
 				(select count(*) from (
@@ -188,7 +189,7 @@ export class TrophiesRepository {
 	}
 
 	/**
-	 * The Mondays (`YYYY-MM-DD`, UTC) of the weeks since `since` with one settled build or more.
+	 * The Mondays (`YYYY-MM-DD`, UTC) of the weeks since `since` with one billed build or more.
 	 * Text, not a SQL date: node-postgres turns a date into a local-time JS Date.
 	 */
 	async readBuildWeekStarts(userId: string, since: Date): Promise<string[]> {
@@ -201,6 +202,7 @@ export class TrophiesRepository {
 			from ${aiUsageEvents}
 			where ${aiUsageEvents.userId} = ${userId}
 				and status in ('settled', 'reconciled')
+				and ${aiUsageEvents.finalCredits} > 0
 				and operation in ${buildOperations}
 				and ${aiUsageEvents.createdAt} >= ${since}
 		`);
@@ -211,6 +213,7 @@ export class TrophiesRepository {
 	listUnlocks(userId: string): Promise<TrophyUnlockRow[]> {
 		return this.db
 			.select({
+				points: userTrophies.points,
 				seenAt: userTrophies.seenAt,
 				trophyId: userTrophies.trophyId,
 				unlockedAt: userTrophies.unlockedAt,
@@ -220,20 +223,25 @@ export class TrophiesRepository {
 	}
 
 	/**
-	 * Stores the first unlock of each id. Returns only the rows that this call wrote.
+	 * Stores the first unlock of each id with its points. Returns only the rows that this call wrote.
 	 * The primary key makes a repeated insert a no-op, so a parallel read cannot store a trophy twice.
 	 */
 	insertUnlocks(
 		userId: string,
-		trophyIds: readonly TrophyId[],
+		unlocks: readonly {
+			trophyId: TrophyId;
+			/** TROPHY_POINTS of the rarity now. The row keeps this value. */
+			points: number;
+		}[],
 	): Promise<TrophyUnlockRow[]> {
 		return this.db
 			.insert(userTrophies)
-			.values(trophyIds.map((trophyId) => ({ trophyId, userId })))
+			.values(unlocks.map((unlock) => ({ ...unlock, userId })))
 			.onConflictDoNothing({
 				target: [userTrophies.userId, userTrophies.trophyId],
 			})
 			.returning({
+				points: userTrophies.points,
 				seenAt: userTrophies.seenAt,
 				trophyId: userTrophies.trophyId,
 				unlockedAt: userTrophies.unlockedAt,

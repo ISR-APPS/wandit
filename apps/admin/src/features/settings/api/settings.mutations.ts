@@ -1,3 +1,7 @@
+/**
+ * Write mutations of the admin settings page: product settings, signup grant backfill, and webhook replay.
+ * The settings cards call them. They call settings.services.ts and update the settings query cache.
+ */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { BackfillSignupGrantsBody } from "@wandit/contracts";
@@ -40,9 +44,16 @@ export function useBackfillSignupGrantsMutation() {
 	});
 }
 
+/** Queues one stored Stripe webhook event for replay. The unsettled list reloads after the API accepts it. */
 export function useReplayBillingWebhookMutation() {
+	const queryClient = useQueryClient();
+
 	return useMutation({
 		mutationKey: [...settingsKeys.all, "webhook-replay"],
 		mutationFn: (eventId: string) => replayBillingWebhook(eventId),
+		onSuccess: () =>
+			queryClient.invalidateQueries({
+				queryKey: settingsKeys.unsettledWebhooks(),
+			}),
 	});
 }

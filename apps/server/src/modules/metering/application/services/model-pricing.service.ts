@@ -4,13 +4,12 @@
  * quotes. The hourly Trigger task calls `refreshFromGateway`.
  */
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { env } from "@wandit/env/server";
 
 import modelPriceSeed from "../../data/model-prices.seed.json";
 import {
 	AI_GATEWAY_MODELS_URL,
 	DEFAULT_MODEL_PRICE_CACHE_TTL_MS,
-	dollarsStringToUsdMicros,
+	DEFAULT_USD_MICROS_PER_CREDIT,
 	gatewayModelToPersistedPrice,
 	type ImageUsageQuote,
 	type ImageVariantPrice,
@@ -86,6 +85,7 @@ export class ModelPricingService {
 	private readonly fetchModels: NonNullable<ModelPricingOptions["fetch"]>;
 	private readonly now: () => Date;
 	private readonly seedByModelId: ReadonlyMap<string, ModelPrice>;
+	/** Micros per whole credit for new holds: the anchor constant, or the spec option. MeteringService reads it. */
 	readonly usdMicrosPerCredit: number;
 
 	constructor(
@@ -107,11 +107,8 @@ export class ModelPricingService {
 
 		this.fetchModels = options.fetch ?? defaultFetchModels;
 		this.now = options.now ?? (() => new Date());
-		// The ?? repeats the env schema default because SKIP_ENV_VALIDATION
-		// (tests) bypasses zod defaults and leaves the value undefined.
 		this.usdMicrosPerCredit =
-			options.usdMicrosPerCredit ??
-			dollarsStringToUsdMicros(String(env.AI_USD_PER_CREDIT ?? 0.032));
+			options.usdMicrosPerCredit ?? DEFAULT_USD_MICROS_PER_CREDIT;
 		this.seedByModelId = buildSeedMap(options.seedResponse ?? modelPriceSeed);
 	}
 

@@ -1,7 +1,7 @@
 /**
- * The organization detail page: balance, Starter pass, members, ledger, and staff grant actions.
+ * The organization detail page: balance, Starter pass, members, ledger, costs, and staff grant actions.
  * The route /organizations/$organizationId renders it. It reads useOrganizationQuery.
- * A personal workspace hides the org grants, because the owner's personal pool pays for it.
+ * A personal workspace hides the org grants and the Costs card, because the owner's personal pool pays for it.
  */
 import { Link } from "@tanstack/react-router";
 import {
@@ -37,6 +37,7 @@ import {
 	useAdminPermission,
 } from "@/features/auth/lib/permissions";
 import { useSession } from "@/features/auth/lib/session";
+import { UsageCostsCard } from "@/features/conversations";
 import { RecordTopupDialog } from "@/features/offline-billing";
 import type { OrganizationDetail } from "@/features/organizations/api/organizations.dto";
 import { useChangeOrganizationStarterPassMutation } from "@/features/organizations/api/organizations.mutations";
@@ -70,6 +71,7 @@ export function OrganizationDetailPage({
 	const { data: session } = useSession();
 	const hasGrantPermission = useAdminPermission({ credits: ["grant"] });
 	const canManageBilling = useAdminPermission({ billing: ["manage"] });
+	const canReadCosts = useAdminPermission({ costs: ["read"] });
 	const starterPassMutation = useChangeOrganizationStarterPassMutation();
 
 	if (organizationQuery.isLoading) {
@@ -209,6 +211,14 @@ export function OrganizationDetailPage({
 			/>
 
 			<UserCreditLedger entries={detail.creditLedger} />
+
+			{/* The routes need costs:read. A personal workspace bills the owner's personal pool: its costs are on the owner's user page. */}
+			{canReadCosts && !isPersonal ? (
+				<UsageCostsCard
+					key={detail.id}
+					scope={{ kind: "organization", id: detail.id }}
+				/>
+			) : null}
 
 			{canGrantCredits ? (
 				<GrantOrgCreditsDialog

@@ -1,3 +1,8 @@
+/**
+ * Admin actions on stored Stripe webhook events: the list of unsettled events and the replay.
+ * AdminWebhooksController calls it.
+ * It calls BillingWebhookEventsRepository and the Trigger.dev billing webhook dispatcher.
+ */
 import {
 	ConflictException,
 	Inject,
@@ -7,7 +12,10 @@ import {
 	Optional,
 	ServiceUnavailableException,
 } from "@nestjs/common";
-import type { AdminWebhookReplayResponse } from "@wandit/contracts";
+import type {
+	AdminUnsettledWebhookEventsResponse,
+	AdminWebhookReplayResponse,
+} from "@wandit/contracts";
 
 import { BillingWebhookEventsRepository } from "../../../billing/infrastructure/persistence/billing-webhook-events.repository";
 import { TriggerBillingWebhookDispatcherService } from "../../../billing/infrastructure/trigger/trigger-billing-webhook-dispatcher.service";
@@ -23,6 +31,20 @@ export class AdminWebhookReplayService {
 		@Inject(TriggerBillingWebhookDispatcherService)
 		private readonly dispatcher?: TriggerBillingWebhookDispatcherService,
 	) {}
+
+	/** Lists the newest unsettled events, newest first. The admin replays each one with enqueue. */
+	async listUnsettled(): Promise<AdminUnsettledWebhookEventsResponse> {
+		// LIMIT: the newest 50 rows, no paging. Upgrade: a cursor when more than 50 events stay unsettled.
+		const rows = await this.repository.listUnsettled(50);
+
+		return {
+			events: rows.map((row) => ({
+				...row,
+				createdAt: row.createdAt.toISOString(),
+				deadLetteredAt: row.deadLetteredAt?.toISOString() ?? null,
+			})),
+		};
+	}
 
 	async enqueue(
 		actingAdminId: string,

@@ -313,7 +313,6 @@ describe("StripeProvider", () => {
 			bonusCredits: 0,
 			customerId: "cus_1",
 			organizationId: null,
-			requestThreeDSecure: false,
 			userId: "user_1",
 		};
 		sessionsCreate.mockRejectedValueOnce(
@@ -396,7 +395,6 @@ describe("StripeProvider", () => {
 				bonusCredits: 100,
 				customerId: "cus_1",
 				organizationId: null,
-				requestThreeDSecure: false,
 				userId: "user_1",
 			}),
 		).resolves.toEqual({
@@ -430,6 +428,7 @@ describe("StripeProvider", () => {
 			metadata,
 			mode: "payment",
 			payment_intent_data: { metadata },
+			payment_method_options: { card: { request_three_d_secure: "any" } },
 			payment_method_types: ["card"],
 			success_url:
 				"http://web.test/billing/success?purpose=topup&session_id={CHECKOUT_SESSION_ID}",
@@ -440,23 +439,25 @@ describe("StripeProvider", () => {
 		});
 	});
 
-	it("asks for 3-D Secure on every card of a Starter pass checkout", async () => {
+	it("asks for 3-D Secure on every card of a domain order checkout", async () => {
 		const { provider, sessionsCreate } = setup();
 
-		await provider.createTopupCheckout({
-			amountUsdCents: 100,
-			attemptId: "33333333-3333-4333-8333-333333333333",
-			baseCredits: 10,
-			bonusCredits: 0,
+		await provider.createOrderCheckout({
+			amountCents: 1_500,
+			cancelUrl: "http://web.test/billing/cancel",
+			currency: "usd",
 			customerId: "cus_1",
-			organizationId: null,
-			requestThreeDSecure: true,
+			kind: "domain_registration",
+			orderId: "44444444-4444-4444-8444-444444444444",
+			productName: "Domain registration: example.com",
+			successUrl:
+				"http://web.test/billing/success?purpose=order&session_id={CHECKOUT_SESSION_ID}",
 			userId: "user_1",
 		});
 
 		expect(sessionsCreate.mock.calls[0]?.[0]).toMatchObject({
+			mode: "payment",
 			payment_method_options: { card: { request_three_d_secure: "any" } },
-			payment_method_types: ["card"],
 		});
 	});
 

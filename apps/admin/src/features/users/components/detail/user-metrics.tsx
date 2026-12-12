@@ -1,5 +1,5 @@
 /**
- * Metric strip of the user detail page: wallet balance, spend and spend badge, projects, paid state, AI cost.
+ * Metric strip of the user detail page: wallet balance, spend and spend badge, projects, paid state, provider cost.
  * UserDetailPage renders it from the admin user detail. Calls highestSpendBadgeId of user-detail-helpers for the spend badge.
  */
 import {
@@ -25,6 +25,7 @@ type UserMetricsProps = {
 	user: AdminUserDetail;
 };
 
+/** Five metric tiles. The provider cost sums the events that the personal pool pays, also for other actors. */
 export function UserMetrics({ user }: UserMetricsProps) {
 	const spendBadgeId = highestSpendBadgeId(user.creditsConsumed);
 	const metrics = [
@@ -57,7 +58,7 @@ export function UserMetrics({ user }: UserMetricsProps) {
 			icon: GemIcon,
 		},
 		{
-			label: "AI spend",
+			label: "Provider cost",
 			value: formatUsdMicros(user.aiSpend.totalCostUsdMicros),
 			detail: `${formatWholeNumber(user.aiSpend.meteredOperations)} metered operations`,
 			icon: CircleDollarSignIcon,

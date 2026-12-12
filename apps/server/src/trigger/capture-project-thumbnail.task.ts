@@ -27,6 +27,7 @@ const captureProjectThumbnailPayloadSchema = z.object({
 	projectId: uuidSchema,
 });
 
+// LIMIT: the platform pays the machine time of this run, about $0.002 for each committed turn. Upgrade: a flat price in the turn.
 /** One screenshot per committed turn, on the default machine: the worker only waits on the sandbox exec. */
 export const captureProjectThumbnailTask = schemaTask({
 	id: CAPTURE_PROJECT_THUMBNAIL_TASK_ID,

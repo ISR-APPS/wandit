@@ -3,7 +3,7 @@
  * (WANDIT-187). The global AuthGuard requires a session, the global
  * ProjectAccessGuard checks the editor role,
  * `V2BuilderEnabledGuard` gates the module, and `RedisRateLimitGuard`
- * reads the `@RateLimit` on the SQL route. This file parses and
+ * reads the `@RateLimit` on the SQL and logs routes. This file parses and
  * delegates to `CloudService`; `RetryAfterInterceptor` adds the
  * `Retry-After` header to a 429 from the upstream bucket.
  */
@@ -305,6 +305,10 @@ export class CloudController {
 		);
 	}
 
+	// Each logs call scans billed data (0.005 USD per GB scanned) and stamps the backend active.
+	// 60 per user per hour (ESTIMATE) fits a person who reads logs.
+	// LIMIT: the scan cost of these queries is a platform cost. Upgrade: a per-project usage export from Supabase.
+	@RateLimit({ key: "cloud-logs", limit: 60, windowMs: 60 * 60_000 })
 	@Get("logs")
 	queryLogs(
 		@projectIdParam projectId: string,

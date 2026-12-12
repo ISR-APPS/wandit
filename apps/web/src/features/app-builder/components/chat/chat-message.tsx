@@ -30,6 +30,7 @@ import {
 	type BuilderTurnAction,
 	builderTurnStatusSchema,
 	DAILY_CAP_TURN_ERROR_CODE,
+	MEMBER_LIMIT_TURN_ERROR_CODE,
 	type TurnErrorData,
 } from "@wandit/contracts";
 import { findStarterTemplate } from "@wandit/contracts/v2/starter-template-catalog";
@@ -589,6 +590,10 @@ function turnErrorText(error: TurnErrorData, t: Translate): string {
 	// A limit stop has its own sentence. The daily cap names its reset time.
 	if (error.code === DAILY_CAP_TURN_ERROR_CODE) {
 		return t("appBuilder.chat.errors.dailyCap");
+	}
+	// Only an admin can raise the monthly member limit, so the sentence names an admin.
+	if (error.code === MEMBER_LIMIT_TURN_ERROR_CODE) {
+		return t("appBuilder.chat.errors.memberLimit");
 	}
 	if (error.code === builderTurnStatusSchema.enum.stopped_no_credits) {
 		return t("appBuilder.chat.errors.noCredits");

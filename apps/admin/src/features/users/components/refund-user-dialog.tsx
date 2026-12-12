@@ -28,6 +28,7 @@ import {
 	formatMinorAmount,
 } from "@/features/users/lib/formatters";
 import { isApiClientError } from "@/lib/api-client";
+import { formatCreditAmount } from "@/lib/credit-format";
 
 type RefundUserDialogProps = {
 	user: AdminUserSummary;
@@ -48,6 +49,8 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 	const preview = useUserRefundPreviewQuery(user.id);
 	const mutation = useRefundUserMutation();
 	const payment = preview.data?.payment ?? null;
+	// Decimal credits. Null when the preview has no payment.
+	const creditsSpent = preview.data?.creditsSpentSincePayment ?? null;
 	const remainingMinor = payment
 		? payment.amountPaidMinor - payment.amountRefundedMinor
 		: 0;
@@ -142,7 +145,20 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 							)}
 						/>
 					) : null}
+					{creditsSpent !== null ? (
+						<RefundDetail
+							label="Credits spent since this payment"
+							value={formatCreditAmount(creditsSpent)}
+						/>
+					) : null}
 				</dl>
+				{/* Only a new refund revokes credits. A payment that is refunded in full revokes nothing more. */}
+				{remainingMinor > 0 && creditsSpent !== null && creditsSpent > 0 ? (
+					<p className="text-destructive text-sm">
+						The refund revokes the credits of this payment. The wallet can go
+						below zero.
+					</p>
+				) : null}
 				{nothingLeftToDo ? (
 					<p className="text-sm">
 						This payment is refunded in full and the Stripe subscription is

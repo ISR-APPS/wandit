@@ -4,8 +4,8 @@
  * the `builder-turn` task (WANDIT-166) calls the CAS methods inside a run.
  * The `reconcile-builder-turns` task and the host recovery read stuck rows.
  * The partial unique index `builder_turns_active_project_uq` is the last
- * guard of the one-active-turn-per-project rule; every mutator is a CAS so
- * a stale writer can never overwrite a newer state. `findCardParts` reads the
+ * guard of the one-active-turn-per-project rule; every status mutator is a
+ * CAS so a stale writer can never overwrite a newer state. `findCardParts` reads the
  * cards of a paused turn from `messages` for the MCP `get_turn` tool.
  */
 import { Inject, Injectable } from "@nestjs/common";
@@ -630,6 +630,20 @@ export class BuilderTurnsRepository {
 				model: usage.model,
 				outputTokens: usage.outputTokens,
 			})
+			.where(eq(builderTurns.id, turnId));
+	}
+
+	/**
+	 * Stores the Trigger.dev cost of the run in USD micros. The cleanup tail
+	 * of the turn runtime calls it; no credit debit reads the column.
+	 */
+	async recordComputeCost(
+		turnId: string,
+		computeUsdMicros: number,
+	): Promise<void> {
+		await this.db
+			.update(builderTurns)
+			.set({ computeUsdMicros })
 			.where(eq(builderTurns.id, turnId));
 	}
 

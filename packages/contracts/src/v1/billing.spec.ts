@@ -4,11 +4,13 @@ import {
 	createManualSubscriptionRequestBodySchema,
 	dzdPriceFor,
 	isSlickpayInvoicePaid,
+	modelForPool,
 	slickpayCreateInvoiceResponseSchema,
 	slickpayInvoiceDetailsResponseSchema,
 	smallestTopupCovering,
 	startSlickpayCheckoutBodySchema,
 	topupQuoteForUsd,
+	vendorCostToCentiCredits,
 } from "./billing";
 
 describe("createBillingTopupBodySchema", () => {
@@ -101,6 +103,44 @@ describe("topupQuoteForUsd", () => {
 		[Number.NaN],
 	])("throws a RangeError for %d USD", (amountUsd) => {
 		expect(() => topupQuoteForUsd(amountUsd)).toThrow(RangeError);
+	});
+});
+
+describe("vendorCostToCentiCredits", () => {
+	// F2: cost plus 20 percent at 0.10 USD per credit, rounded up. The AI anchor or a 1 cc floor makes a row fail.
+	it.each([
+		[0, 0],
+		[1, 1],
+		[833, 1],
+		[834, 2],
+		[8_334, 11],
+		[10_000, 12],
+		[17_000, 21],
+		[60_000, 72],
+		[1_000_000, 1200],
+	])("%d USD micros cost %d centi-credits", (costUsdMicros, expected) => {
+		expect(vendorCostToCentiCredits(costUsdMicros)).toBe(expected);
+	});
+
+	// A bug must not charge a negative or a fractional amount.
+	it("throws a RangeError for a negative or a fractional cost", () => {
+		expect(() => vendorCostToCentiCredits(-1)).toThrow(RangeError);
+		expect(() => vendorCostToCentiCredits(1.5)).toThrow(RangeError);
+	});
+});
+
+describe("modelForPool", () => {
+	// F3: a pool that is not a paid owner runs only standard models.
+	it.each([
+		["anthropic/claude-opus-5.5", true, "anthropic/claude-opus-5.5"],
+		["anthropic/claude-opus-5.5", false, "deepseek/deepseek-v4.1-flash-1017"],
+		[
+			"deepseek/deepseek-v4.1-flash-1017-fast",
+			false,
+			"deepseek/deepseek-v4.1-flash-1017-fast",
+		],
+	])("%s with paid owner %s runs %s", (configuredModel, isPaidOwner, expected) => {
+		expect(modelForPool(configuredModel, isPaidOwner)).toBe(expected);
 	});
 });
 

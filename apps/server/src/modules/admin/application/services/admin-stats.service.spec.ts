@@ -465,31 +465,6 @@ describe("AdminOverviewRepository overview SQL", () => {
 		}
 	});
 
-	it("prefers the settled pricing snapshot cost over the reservation estimate", async () => {
-		const { queries } = await compileOverviewQueries();
-		const usageQueries = queries.filter(
-			(query) =>
-				query.includes("from ai_usage_events e") &&
-				query.includes("grouped as"),
-		);
-
-		expect(usageQueries).toHaveLength(1);
-		for (const query of usageQueries) {
-			const reconciledCost = query.indexOf("e.reconciled_cost_usd_micros");
-			const settledCost = query.indexOf(
-				"e.pricing_snapshot ->> 'costUsdMicros'",
-			);
-			const estimatedCost = query.indexOf("e.estimated_cost_usd_micros");
-
-			expect(reconciledCost).toBeGreaterThanOrEqual(0);
-			expect(settledCost).toBeGreaterThan(reconciledCost);
-			expect(estimatedCost).toBeGreaterThan(settledCost);
-			expect(query).toMatch(
-				/jsonb_typeof\(\s*e\.pricing_snapshot -> 'costUsdMicros'\s*\) = 'number'/,
-			);
-		}
-	});
-
 	it("bounds every generation source before one daily and summary aggregation", async () => {
 		const { queries } = await compileOverviewQueries();
 		const generationQuery =

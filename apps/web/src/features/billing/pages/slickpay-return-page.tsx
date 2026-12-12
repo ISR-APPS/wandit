@@ -29,6 +29,7 @@ import {
 import { formatDzd } from "@/features/billing/lib/price-format";
 import { usePurchaseSummary } from "@/features/billing/lib/purchase-summary";
 import { creditsKeys, formatCreditAmount } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
 import { useTranslation } from "@/lib/i18n";
 
 // The same cadence and limit as the Stripe order return page (billing-success-page.tsx).
@@ -90,6 +91,8 @@ function SlickpayPaymentFlow({ paymentId }: { paymentId: string }) {
 		// The buyer paid in the active workspace, so its wallet, payments, and credits reload.
 		void queryClient.invalidateQueries({ queryKey: billingKeys.scope() });
 		void queryClient.invalidateQueries({ queryKey: creditsKeys.all });
+		// The action can unlock a trophy. The read stores it, and the toaster shows it.
+		void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 	}, [isFulfilled, queryClient]);
 
 	if (!view) {

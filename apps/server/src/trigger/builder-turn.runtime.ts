@@ -35,6 +35,7 @@ import {
 	builderTurnSpecSchema,
 	DAILY_CAP_TURN_ERROR_CODE,
 	harnessResumeEnvelopeSchema,
+	MEMBER_LIMIT_TURN_ERROR_CODE,
 } from "@wandit/contracts";
 import {
 	type AppThemeFile,
@@ -283,7 +284,9 @@ const CONTEXT_TOO_LONG_PATTERN = /Prompt is too long/u;
 const LEGACY_LLM_TOKEN_PLAN: BillingPlanId = "business";
 // 15 MB, the image upload limit. A bigger answer file is a video or an
 // audio file, and a copy in public/ grows every commit of the app repo.
-// The composer attachment copy uses the same cap.
+// The composer attachment copy uses the same cap. It goes under /tmp, not into git.
+// LIMIT: each answer file adds at most 15 MB to git with no charge, for the
+// life of the project. Upgrade: keep answer files in R2 and restore them at sandbox boot.
 const ANSWER_FILE_MAX_BYTES = 15 * 1024 * 1024;
 // 5 s between two status reads of a waking backend, like the provision poll.
 const BACKEND_WAKE_POLL_MS = 5_000;
@@ -393,6 +396,8 @@ type AbortCode =
 	| "disabled"
 	| "hold_lost"
 	| "lock_lost"
+	// The monthly member credit limit of the workspace ran out.
+	| "member_limit"
 	| "no_credits"
 	| "project_cap"
 	| "stale"
@@ -402,15 +407,16 @@ type AbortCode =
 
 /**
  * Terminal row status each stop code lands on; the other codes fail. The
- * daily cap has no status of its own, so no migration is needed: its
- * failure code names it (see `stopFailureCodeOf`).
+ * daily cap and the member limit have no status of their own, so no
+ * migration is needed: their failure code names them (see `stopFailureCodeOf`).
  */
 const STOP_STATUS: Record<
-	"daily_cap" | "disabled" | "no_credits" | "project_cap",
+	"daily_cap" | "disabled" | "member_limit" | "no_credits" | "project_cap",
 	BuilderTurnStatus
 > = {
 	daily_cap: "stopped_project_cap",
 	disabled: "stopped_disabled",
+	member_limit: "stopped_project_cap",
 	no_credits: "stopped_no_credits",
 	project_cap: "stopped_project_cap",
 };
@@ -419,6 +425,7 @@ const STOP_STATUS: Record<
 const STOP_REASON: Record<keyof typeof STOP_STATUS, string> = {
 	daily_cap: "daily AI limit reached, it resets at 00:00 UTC",
 	disabled: "V2 builder disabled",
+	member_limit: "member credit limit reached",
 	no_credits: "no credits left",
 	project_cap: "project credit cap reached",
 };
@@ -427,6 +434,7 @@ const STOP_REASON: Record<keyof typeof STOP_STATUS, string> = {
 const stopCodeOf = (code: AbortCode | null): keyof typeof STOP_STATUS | null =>
 	code === "daily_cap" ||
 	code === "disabled" ||
+	code === "member_limit" ||
 	code === "no_credits" ||
 	code === "project_cap"
 		? code
@@ -434,11 +442,15 @@ const stopCodeOf = (code: AbortCode | null): keyof typeof STOP_STATUS | null =>
 
 /**
  * The failure code a stop writes to the row and to the `error` event: the
- * terminal status. The daily cap shares its status with the project cap,
- * so it writes its own code; the web reads it to hide Retry.
+ * terminal status. The daily cap and the member limit share their status
+ * with the project cap, so they write their own code; the web reads it to hide Retry.
  */
 const stopFailureCodeOf = (code: keyof typeof STOP_STATUS): string =>
-	code === "daily_cap" ? DAILY_CAP_TURN_ERROR_CODE : STOP_STATUS[code];
+	code === "daily_cap"
+		? DAILY_CAP_TURN_ERROR_CODE
+		: code === "member_limit"
+			? MEMBER_LIMIT_TURN_ERROR_CODE
+			: STOP_STATUS[code];
 
 /**
  * The error a pre-start stop throws. The stream loop cannot carry it (the
@@ -547,6 +559,7 @@ export type BuilderTurnDeps = {
 		| "findById"
 		| "findPreviousRunChatId"
 		| "findWaitingForUser"
+		| "recordComputeCost"
 		| "recordUsage"
 		| "transition"
 	>;
@@ -598,10 +611,13 @@ export type BuilderTurnDeps = {
 		MeteringService,
 		| "acquireExecutionLease"
 		| "checkpoint"
+		| "childSpendCredits"
 		| "findByIdempotencyKeyAnyPayer"
 		| "heartbeatExecutionLease"
 		| "monthlySpendCredits"
+		| "reconciliationUsdMicrosPerCredit"
 		| "refund"
+		| "reportLiveSpend"
 		| "settle"
 	>;
 	/**
@@ -619,7 +635,7 @@ export type BuilderTurnDeps = {
 	/**
 	 * The payer's settled balance in cc; the task binds
 	 * `CreditsService.getSettledBalance(subjectPayer(subject)).settledBalance`.
-	 * Reserve holds are added back, checkpoint debits are not (D5).
+	 * Only the receipt reads it. The stop rules read `metering.reportLiveSpend`.
 	 */
 	readBalance: (subject: MeteringSubject) => Promise<number>;
 	/**
@@ -671,8 +687,16 @@ export type BuilderTurnDeps = {
 	audit: Pick<AuditEventsService, "record">;
 	/** `<API origin>/api/v2/llm`; becomes `ANTHROPIC_BASE_URL` in the VM. */
 	proxyBaseUrl: string;
-	/** Micros per whole credit (32,000 = $0.032) from `AI_USD_PER_CREDIT`. */
+	/**
+	 * Micros per whole credit of the worker (35,000 = $0.035), from MeteringService.
+	 * The anchor in the hold snapshot replaces it when the hold loads.
+	 */
 	usdMicrosPerCredit: number;
+	/**
+	 * Trigger.dev cost of this run so far, in USD micros. The task binds
+	 * `usage.getCurrent()`. Null on the harness host: it has no price per run.
+	 */
+	readComputeUsdMicros: (() => number) | null;
 	/** `env.V2_DEFAULT_MODEL`; null fails the turn `model_missing`. */
 	model: string | null;
 	/** ms clock; the task passes `Date.now`, fake timers replace it. */
@@ -817,13 +841,21 @@ export async function runBuilderTurn(
 	const creditsFromRows = (rows: LlmProxyTurnSum): number =>
 		rows.usdMicros === 0
 			? 0
-			: usdMicrosToCentiCredits(rows.usdMicros, deps.usdMicrosPerCredit);
+			: usdMicrosToCentiCredits(rows.usdMicros, turnUsdMicrosPerCredit);
+
+	/** True when the turn spent nothing: no row cost, no checkpoint debit, and no row that waits for its gateway cost. */
+	const isZeroSpend = (rows: LlmProxyTurnSum): boolean =>
+		rows.usdMicros === 0 &&
+		checkpointCount === 0 &&
+		rows.unpricedGatewayRows === 0;
 
 	/**
 	 * Settles the hold at the `llm_proxy_requests` sum (D3 direct pricing:
 	 * the proxy rows are the spend truth, not the harness usage report).
-	 * A zero-spend turn with no checkpoints refunds the hold instead of
-	 * paying the 1 cc floor. Answers the row sums and the settled credits
+	 * A turn with no spend (`isZeroSpend`) refunds the hold instead of paying
+	 * the 1 cc floor. A turn whose rows only wait for their gateway cost
+	 * settles at 0 cc. The reconcile sweep reprices the settled event from
+	 * the rows. Answers the row sums and the settled credits
 	 * for the receipt and `recordUsage`; null when the hold is missing or
 	 * already terminal. With billing off it skips the settle and still
 	 * answers the sums.
@@ -851,7 +883,7 @@ export async function runBuilderTurn(
 			);
 			return null;
 		}
-		if (rows.usdMicros === 0 && checkpointCount === 0) {
+		if (isZeroSpend(rows)) {
 			// Nothing ran and nothing was debited: the hold goes back in
 			// full, not a 1 cc settle on an empty turn.
 			await refundHold("builder_turn_failed");
@@ -867,7 +899,7 @@ export async function runBuilderTurn(
 				modelId,
 				source: "llm_proxy_rows",
 				table: HARNESS_PRICE_TABLE_VERSION,
-				usdMicrosPerCredit: deps.usdMicrosPerCredit,
+				usdMicrosPerCredit: turnUsdMicrosPerCredit,
 			},
 			provider: llmModelPrice(modelId)?.provider ?? null,
 			rawUsage: rows.byModel,
@@ -1031,6 +1063,11 @@ export async function runBuilderTurn(
 	let turnMode: BuilderTurnMode = "build";
 	/** The `builder-turn:<turnId>` hold id; loaded once before the session. */
 	let holdId: string | null = null;
+	/**
+	 * USD micros per whole credit of this turn. The hold snapshot replaces the
+	 * worker value when the hold loads. The API and the worker can deploy at different times.
+	 */
+	let turnUsdMicrosPerCredit = deps.usdMicrosPerCredit;
 	/** Checkpoints landed on the hold; the next debit is `checkpointCount + 1`. */
 	let checkpointCount = 0;
 	/** Run spend in USD micros at the last landed checkpoint. */
@@ -1038,13 +1075,17 @@ export async function runBuilderTurn(
 	/** Per-turn spend cap in cc; the caps row or the plan default. */
 	let perTurnCapCredits = DEFAULT_PER_TURN_CAP_CREDITS;
 	/**
-	 * True when the payer's balance at start, not the per-turn cap, set the
-	 * run cap of the token. A proxy `run_cap` refusal then stops as `no_credits`.
+	 * The rule that set the run cap of the token at start: the per-turn cap,
+	 * the pool budget, or the member budget. A proxy `run_cap` refusal stops with this code.
 	 */
-	let isRunCapFromBalance = false;
+	let runCapStopCode: "member_limit" | "no_credits" | "project_cap" =
+		"project_cap";
 	/** Monthly project spend cap in cc, or null for no monthly check. */
 	let monthlyCapCredits: number | null = null;
-	/** The project's month spend in cc, read once before the sandbox starts. */
+	/**
+	 * The project's month spend in cc, read once before the sandbox starts. It leaves
+	 * out the reserve of this turn's hold and the tool charges under it. Each tick adds their real spend.
+	 */
 	let monthlySpendAtStart = 0;
 	/** Set when `billing.off` was logged; keeps it to once per turn. */
 	let billingOffLogged = false;
@@ -1142,28 +1183,64 @@ export async function runBuilderTurn(
 	};
 
 	/**
-	 * Settles the hold at the proxy-row sum and stores the turn usage. A
-	 * stop, a timeout, and a user Stop call it after `waitForProxyRows`.
+	 * Closes the hold of a turn that ends without the normal settle tail: a
+	 * failure, a stop, the deadline, or a user Stop. It settles at the
+	 * proxy-row sum and stores the turn usage. It never throws: the row is
+	 * terminal, or the cancel must continue.
 	 */
-	const settleSpendFromRows = async (rows: LlmProxyTurnSum) => {
-		// A stop lands only after the `model === null` check, so `resolvedModel`
-		// is set; `recordUsage` still writes when it is not.
-		if (resolvedModel !== null) {
-			await settleHoldFromRows(resolvedModel, rows);
+	const closeHoldFromRows = async (
+		reason: "builder_turn_failed" | "builder_turn_canceled",
+	): Promise<void> => {
+		try {
+			await waitForProxyRows();
+			const rows = await deps.proxyRows.sumByTurn(turnId);
+			// Product rule (D42): the provider billed these tokens and the file
+			// work stays in the sandbox, so the payer pays them. A turn with no spend is free.
+			if (resolvedModel === null || isZeroSpend(rows)) {
+				await refundHold(reason);
+				return;
+			}
+			const settled = await settleHoldFromRows(resolvedModel, rows);
+			// A missing or closed hold (for example refunded by the stranded-hold
+			// sweep) took no payment, so the row stores no usage. The success tail
+			// keeps the usage it wrote before its CAS.
+			if (settled === null) {
+				return;
+			}
+			await deps.turns.recordUsage(turnId, {
+				cacheReadTokens: rows.cacheReadTokens,
+				cacheWriteTokens: rows.cacheWriteTokens,
+				credits: settled.credits,
+				harness: deps.harness.kind,
+				inputTokens: rows.inputTokens,
+				model: resolvedModel,
+				outputTokens: rows.outputTokens,
+			});
+		} catch (error) {
+			// LIMIT: a hold that this step cannot close stays reserved, and the
+			// stranded-hold sweep refunds it after 180 min. Upgrade: a sweep pass
+			// that settles the reserved holds of ended turns from the proxy rows.
+			logger.error("builder-turn.hold-close-failed", {
+				message: messageOf(error),
+				reason,
+				turnId,
+			});
+			Sentry.captureException(error, { tags: { projectId, turnId } });
 		}
-		await deps.turns.recordUsage(turnId, {
-			cacheReadTokens: rows.cacheReadTokens,
-			cacheWriteTokens: rows.cacheWriteTokens,
-			credits: creditsFromRows(rows),
-			harness: deps.harness.kind,
-			inputTokens: rows.inputTokens,
-			model: resolvedModel,
-			outputTokens: rows.outputTokens,
-		});
 	};
 
 	/** The cleanup tail every terminal path shares. */
 	const finishTurn = async () => {
+		// The platform pays the machine time (LIMIT mark in builder-turn.task.ts).
+		// The row keeps the cost for the admin cost view.
+		// LIMIT: this read does not count the run time after it (stream close,
+		// pool close), well under 1 s. Upgrade: read the run cost with `runs.retrieve` in a sweep.
+		const { readComputeUsdMicros } = deps;
+		if (readComputeUsdMicros !== null) {
+			await cleanupStep(async () => {
+				await deps.turns.recordComputeCost(turnId, readComputeUsdMicros());
+			});
+		}
 		// The run token and the chat binding must die with the turn.
 		await cleanupStep(async () => {
 			await deps.counters.unbindChat(chatId, turnId);
@@ -1237,6 +1314,12 @@ export async function runBuilderTurn(
 	let finalizePromise: Promise<void> | null = null;
 	const finalizeCanceled = (): Promise<void> => {
 		finalizePromise ??= (async () => {
+			// Product rule (D39): a Stop keeps the file work, so it bills the tokens used.
+			// The hold closes first. The wip commit can take longer than the 30 s wait
+			// of the API cancel. The API then refunds a hold that is still reserved.
+			// LIMIT: a run that Trigger kills before this step ends keeps the dead-run
+			// refund (D42). The row wait takes up to 15 s. Upgrade: settle dead runs from the proxy rows.
+			await closeHoldFromRows("builder_turn_canceled");
 			// The wip commit keeps the agent's file work. No Trigger wait may
 			// sit between an attach and a detach on a cancel.
 			if (sandbox !== null) {
@@ -1309,25 +1392,6 @@ export async function runBuilderTurn(
 			}
 			if (moved) {
 				await recordTurnEnd("canceled");
-				// Product rule: a Stop keeps the file work, so it bills the tokens
-				// used, like the D3 stop branch of failTurn. A Stop with no spend
-				// stays free. The API cancel (turns.service.ts) refunds only when the
-				// run is already dead and its own `cancelling -> canceled` CAS wins.
-				// LIMIT: the wip commit and the row wait (up to PROXY_ROWS_WAIT_MS)
-				// can pass the ~30 s cancel kill window; the stranded-hold sweep
-				// then refunds the hold. Upgrade: settle from the API cancel path.
-				await cleanupStep(async () => {
-					await waitForProxyRows();
-					const rows = await deps.proxyRows.sumByTurn(turnId);
-					if (
-						resolvedModel === null ||
-						(rows.usdMicros === 0 && checkpointCount === 0)
-					) {
-						await refundHold("builder_turn_canceled");
-						return;
-					}
-					await settleSpendFromRows(rows);
-				});
 			}
 			await finishTurn();
 		})();
@@ -1361,7 +1425,7 @@ export async function runBuilderTurn(
 
 	/**
 	 * One terminal failure: row, the wip commit of a stop or of theme.json alone,
-	 * the stored reply, error+done events, refund or settle, cleanup.
+	 * the stored reply, error+done events, the hold close, cleanup.
 	 */
 	const failTurn = async (
 		error: unknown,
@@ -1619,31 +1683,23 @@ export async function runBuilderTurn(
 		if (done !== null) {
 			await deps.writer.write(turnId, { data: done, type: "done" });
 		}
-		if (ruleEndText === null) {
-			await cleanupStep(() => refundHold("builder_turn_failed"));
-			await detachSession();
-			// Each resume of this conversation fails the same way, so the next turn
-			// starts a new Claude Code session. It gets no chat recap, because a
-			// recap can carry the flagged words again. The next turn finds no stored
-			// state, so createSession drops the kept session and kills the old bridge.
-			// A 400 on a resumed conversation can come from a block in its history
-			// that the model refuses, for example after a model switch. It repeats too.
-			if (
-				SESSION_BOUND_FAILURE_PATTERN.test(errorText) ||
-				(sessionStart === "resumed" && normalized.kind === "invalid_request")
-			) {
-				await cleanupStep(async () => {
-					await deps.sessions.clearResumeState(chatId);
-				});
-			}
-		} else {
-			// D3: a stopped or timed-out turn settles the real spend; the hold is
-			// not refunded. The wip commit ran above, before the `done` event.
-			await detachSession();
+		await detachSession();
+		// D3 and D42: a stop, the deadline, and every failure of the live run
+		// bill the spend. The CAS result does not matter: the close skips a hold that is not reserved.
+		await closeHoldFromRows("builder_turn_failed");
+		// Each resume of this conversation fails the same way, so the next turn
+		// starts a new Claude Code session. It gets no chat recap, because a
+		// recap can carry the flagged words again. The next turn finds no stored
+		// state, so createSession drops the kept session and kills the old bridge.
+		// A 400 on a resumed conversation can come from a block in its history
+		// that the model refuses, for example after a model switch. It repeats too.
+		if (
+			ruleEndText === null &&
+			(SESSION_BOUND_FAILURE_PATTERN.test(errorText) ||
+				(sessionStart === "resumed" && normalized.kind === "invalid_request"))
+		) {
 			await cleanupStep(async () => {
-				await waitForProxyRows();
-				const rows = await deps.proxyRows.sumByTurn(turnId);
-				await settleSpendFromRows(rows);
+				await deps.sessions.clearResumeState(chatId);
 			});
 		}
 		await finishTurn();
@@ -1653,9 +1709,9 @@ export async function runBuilderTurn(
 	 * Stops the turn on the cap when the LLM proxy refused one of its
 	 * requests with 402 V2_RUN_CAP_REACHED or V2_DAILY_CAP_REACHED. The
 	 * harness can end on that refusal before the next pulse tick; the turn
-	 * then settles its spend instead of `succeeded`, or `failed` with a full
-	 * refund. A turn whose last request only crossed the cap had no refusal
-	 * and keeps its status.
+	 * then ends as the cap stop instead of `succeeded` or `failed`. Each of
+	 * these ends settles the spend (D42). A turn whose last request only
+	 * crossed the cap had no refusal and keeps its status.
 	 */
 	const stopIfRefusedForCap = async (): Promise<void> => {
 		if (abortCode !== null) {
@@ -1666,9 +1722,9 @@ export async function runBuilderTurn(
 			await waitForInFlightRows();
 			const capReason = await deps.proxyRows.capRejectionReason(turnId);
 			if (capReason === "run_cap") {
-				// A cap that the balance set means the credits ran out, and the
-				// web then asks for an upgrade.
-				abortTurn(isRunCapFromBalance ? "no_credits" : "project_cap");
+				// A cap that the pool set means the credits ran out, and the web then
+				// asks for an upgrade. A cap that the member budget set asks for an admin.
+				abortTurn(runCapStopCode);
 			} else if (capReason === "daily_cap") {
 				abortTurn("daily_cap");
 			}
@@ -1805,13 +1861,14 @@ export async function runBuilderTurn(
 					const spent = Number.isFinite(rawSpend)
 						? Math.max(0, Math.trunc(rawSpend))
 						: 0;
-					// The fresh spend in cc; both cap rules read the same number.
+					// The fresh LLM spend in cc. The live spend report, the cap rules,
+					// and the `usage` event read it.
 					const spentNowCredits = usdMicrosToCentiCredits(
 						spent,
-						deps.usdMicrosPerCredit,
+						turnUsdMicrosPerCredit,
 					);
-					// Only the debit needs the hold; a null `holdId` must not
-					// disable the stop rules below.
+					// The debit and the budget report need the hold; a null `holdId`
+					// must not disable the cap rules below.
 					if (
 						holdId !== null &&
 						spent - lastCheckpointUsdMicros >= CHECKPOINT_STEP_USD_MICROS
@@ -1860,20 +1917,37 @@ export async function runBuilderTurn(
 							});
 						}
 					}
-					const balance = await deps.readBalance(subject);
-					// Checkpoint debits are not added back, so the balance
-					// falls as they land; at zero the payer is out (D5).
-					if (balance <= 0) {
-						abortTurn("no_credits");
-						return;
+					if (holdId !== null) {
+						// The pool budget is the spendable balance: the live spend of every
+						// running turn of the payer is already out. A failed read ends only this tick.
+						const budget = await deps.metering.reportLiveSpend(
+							holdId,
+							spentNowCredits,
+						);
+						if (budget.poolCredits <= 0) {
+							abortTurn("no_credits");
+							return;
+						}
+						if (budget.memberCredits !== null && budget.memberCredits <= 0) {
+							abortTurn("member_limit");
+							return;
+						}
 					}
-					if (spentNowCredits >= perTurnCapCredits) {
+					// The tool charges are separate events with their own debit, so the
+					// live spend and the checkpoint stay LLM-only. The two cap rules count both.
+					// This read comes after the report, so a failed read does not keep the live spend old.
+					const childCredits =
+						holdId === null
+							? 0
+							: await deps.metering.childSpendCredits(projectId, holdId);
+					const turnSpendCredits = spentNowCredits + childCredits;
+					if (turnSpendCredits >= perTurnCapCredits) {
 						abortTurn("project_cap");
 						return;
 					}
 					if (
 						monthlyCapCredits !== null &&
-						monthlySpendAtStart + spentNowCredits >= monthlyCapCredits
+						monthlySpendAtStart + turnSpendCredits >= monthlyCapCredits
 					) {
 						abortTurn("project_cap");
 						return;
@@ -1957,7 +2031,7 @@ export async function runBuilderTurn(
 		}
 		resolvedModel = model;
 		// Ops can turn a model off after this turn parked as `waiting`. The turn
-		// fails before the sandbox starts, so the failure path refunds the hold.
+		// fails before the sandbox starts with zero spend, so the failure path refunds the hold.
 		if ((await deps.readDisabledModels()).includes(model)) {
 			throw Object.assign(new Error(`Model ${model} is turned off`), {
 				code: "model_disabled",
@@ -2002,6 +2076,11 @@ export async function runBuilderTurn(
 		// The hold is loaded once: the pulse tick checkpoints against it.
 		const hold = await findHold();
 		holdId = hold?.id ?? null;
+		// A bad snapshot throws here and fails the turn before any spend.
+		if (hold !== null) {
+			turnUsdMicrosPerCredit =
+				deps.metering.reconciliationUsdMicrosPerCredit(hold);
+		}
 		if (!deps.billingDisabled) {
 			// Money check: the payer comes from the hold that the API reserved,
 			// never from the payload. A missing hold, or a hold of another actor
@@ -2061,11 +2140,18 @@ export async function runBuilderTurn(
 			// The sum holds this turn's own reserve; the real spend replaces
 			// it on every tick, so the reserve must not count twice. A
 			// terminal hold already counts at its final credits in the sum.
-			monthlySpendAtStart =
+			const monthSpendCredits =
 				(await deps.metering.monthlySpendCredits(
 					projectId,
 					monthStartUtc(new Date(deps.now())),
 				)) - (hold?.status === "reserved" ? hold.reservedCredits : 0);
+			// A resumed turn already has tool charges under its hold. The sum
+			// counts them and each tick adds them again, so they come out here.
+			const ownChildCredits =
+				hold === null
+					? 0
+					: await deps.metering.childSpendCredits(projectId, hold.id);
+			monthlySpendAtStart = Math.max(0, monthSpendCredits - ownChildCredits);
 		}
 		// A stop before the sandbox starts cannot ride the stream loop:
 		// the throw reaches `failTurn` through the catch.
@@ -2076,12 +2162,18 @@ export async function runBuilderTurn(
 		// The run cap of the token, in cc. With billing off the proxy skips
 		// the caps, so the per-turn cap stays.
 		let runCapCredits = perTurnCapCredits;
-		if (!deps.billingDisabled) {
-			// One read: the empty check and the run cap use the same balance.
-			const balanceAtStart = await deps.readBalance(subject);
-			if (balanceAtStart <= 0) {
+		// The `hold !== null` test only narrows the type: with billing on, a missing hold threw above.
+		if (!deps.billingDisabled && hold !== null) {
+			// One read: the empty checks and the run cap use the same budget.
+			// This run has spent nothing yet. A higher stored live spend stays.
+			const budget = await deps.metering.reportLiveSpend(hold.id, 0);
+			if (budget.poolCredits <= 0) {
 				abortTurn("no_credits");
 				throw stoppedTurnError("no_credits");
+			}
+			if (budget.memberCredits !== null && budget.memberCredits <= 0) {
+				abortTurn("member_limit");
+				throw stoppedTurnError("member_limit");
 			}
 			if (
 				monthlyCapCredits !== null &&
@@ -2091,20 +2183,29 @@ export async function runBuilderTurn(
 				throw stoppedTurnError("project_cap");
 			}
 			// Product rule (Zack, 2026-10-17): the proxy refuses the first model
-			// call after the payer's credits run out. The balance adds back this turn's own
-			// hold, so the cap is the full credit. On a tie the balance wins.
-			// LIMIT: the proxy checks before each request, so the last request
-			// can cross the balance by its own cost. Each parallel turn of one
-			// payer gets the full balance: 3 per actor, more in an org. A top-up
-			// during the turn does not raise its cap; the next message reads it.
-			// Upgrade: one Redis balance counter per payer that the proxy debits.
-			if (balanceAtStart <= perTurnCapCredits) {
-				runCapCredits = balanceAtStart;
-				isRunCapFromBalance = true;
+			// call after the payer's credits run out. The pool budget is the
+			// spendable balance, so the live spend of every running turn of the
+			// payer is already out. The unspent part of this turn's own hold is
+			// added back. On a tie the pool wins.
+			// LIMIT: the proxy checks the run cap before each request and the pool
+			// is read every 30 s, so each parallel turn can cross the pool by one
+			// request plus one tick. A top-up during the turn does not raise the cap.
+			// Upgrade: the proxy reads the spendable balance of the payer.
+			if (budget.poolCredits <= perTurnCapCredits) {
+				runCapCredits = budget.poolCredits;
+				runCapStopCode = "no_credits";
+			}
+			// The rest of the monthly member limit sets the cap when it is the smallest budget.
+			if (
+				budget.memberCredits !== null &&
+				budget.memberCredits < runCapCredits
+			) {
+				runCapCredits = budget.memberCredits;
+				runCapStopCode = "member_limit";
 			}
 		}
 		// Centi-credits → dollars: /100 to credits, ×usdPerCredit to dollars.
-		const usdPerCredit = deps.usdMicrosPerCredit / 1_000_000;
+		const usdPerCredit = turnUsdMicrosPerCredit / 1_000_000;
 		const capUsd = (runCapCredits / 100) * usdPerCredit;
 
 		const billing = {
@@ -2775,14 +2876,14 @@ export async function runBuilderTurn(
 		stamps.streamEnd = deps.now();
 
 		// An abort code that a tick set after the last chunk, or a cap refusal
-		// before the next tick, ends the turn here. `failTurn` settles a stop
-		// code and refunds every other code.
+		// before the next tick, ends the turn here. `failTurn` settles the spend
+		// of every code (D42); a turn with no spend gets a refund.
 		await stopIfRefusedForCap();
 		if (abortCode !== null) {
 			throw new Error(`Turn ${turnId} stopped at the stream end: ${abortCode}`);
 		}
-		// A model can stop with no output. That is a failure: refund it and offer
-		// Retry. A paused turn always holds a tool part (ask_user, a plan, an approval).
+		// A model can stop with no output. That is a failure: it bills the tokens
+		// used (D42) and offers Retry. A paused turn always holds a tool part (ask_user, a plan, an approval).
 		const hasVisibleReply = (await replyPartsSoFar()).some(
 			(part) =>
 				(part.type === "text" && part.text.trim() !== "") ||

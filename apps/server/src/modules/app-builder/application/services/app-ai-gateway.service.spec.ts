@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import { ModelPricingService } from "../../../metering/application/services/model-pricing.service";
-import type { AiUsageEvent } from "../../../metering/domain/metering";
+import {
+	type AiUsageEvent,
+	ProjectSpendCapError,
+} from "../../../metering/domain/metering";
 import type { TokenUsageQuote } from "../../../metering/domain/model-pricing";
 import { mintAppAiKey } from "../../domain/app-ai-key";
 import type { PublishProjectRow } from "../../infrastructure/persistence/app-publish.repository";
@@ -91,6 +95,7 @@ function holdEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "hold_1",
 		idempotencyKey: "app-ai:request_1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: MODEL,
 		nextReconcileAttemptAt: null,
@@ -166,13 +171,18 @@ function sseResponse(chunks: readonly string[]): Response {
 }
 
 function gatewayRequest(
-	options: { authorization?: string; abortSignal?: AbortSignal } = {},
+	options: {
+		authorization?: string;
+		abortSignal?: AbortSignal;
+		/** The `model` field of the body. Default: MODEL. */
+		model?: string;
+	} = {},
 ): AppAiGatewayRequest {
 	return {
 		authorization: options.authorization ?? `Bearer ${APP_KEY}`,
 		body: Buffer.from(
 			JSON.stringify({
-				model: MODEL,
+				model: options.model ?? MODEL,
 				messages: [{ role: "user", content: "Hi" }],
 				stream: true,
 			}),
@@ -203,6 +213,9 @@ function setup(
 		),
 	};
 	const upstreamFetch = vi.fn<typeof fetch>(async () => upstream());
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
 	const admission = new RecordingAdmission(
 		secrets,
 		{ findProject: async () => project },
@@ -210,6 +223,9 @@ function setup(
 		{ ...rateLimit, release: async () => {} },
 		metering,
 		{ AI_GATEWAY_API_KEY: "upstream-key" },
+		paidOwners,
+		// No caps row: the hold uses the default monthly budget.
+		{ findByProjectId: async () => null },
 	);
 	const service = new AppAiGatewayService(
 		admission,
@@ -217,7 +233,7 @@ function setup(
 		metering,
 		upstreamFetch,
 	);
-	return { admission, metering, secrets, service, upstreamFetch };
+	return { admission, metering, paidOwners, secrets, service, upstreamFetch };
 }
 
 describe("AppAiGatewayService", () => {
@@ -278,9 +294,40 @@ describe("AppAiGatewayService", () => {
 		expect(upstreamFetch).not.toHaveBeenCalled();
 	});
 
-	it("answers 402 without an upstream call when the payer has no credits", async () => {
+	// Product rule (founder, 2026-11-22): an owner that is not a paid owner calls only the standard models.
+	it.each([
+		{ model: "anthropic/claude-opus-5.5", status: 403, reserves: 0 },
+		{ model: "deepseek/deepseek-v4.1-flash-1017", status: 200, reserves: 1 },
+	])("answers $status to $model of an owner that is not a paid owner", async ({
+		model,
+		status,
+		reserves,
+	}) => {
+		const { metering, paidOwners, service } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+		const reply = new FakeReply();
+
+		await service.chatCompletions(gatewayRequest({ model }), reply);
+
+		expect(reply.statusCode).toBe(status);
+		expect(metering.reserve).toHaveBeenCalledTimes(reserves);
+		if (status === 403) {
+			expect(JSON.parse(reply.bodyText)).toMatchObject({
+				error: { code: "model_not_allowed" },
+			});
+		}
+	});
+
+	// Money: an empty wallet and a spent monthly AI budget both stop the call before the upstream.
+	it.each([
+		["the payer has no credits", new InsufficientCreditsError(10, 0, 0)],
+		[
+			"the project reached its monthly AI budget",
+			new ProjectSpendCapError(PROJECT_ID, 10_000, 9_995),
+		],
+	])("answers 402 without an upstream call when %s", async (_label, refusal) => {
 		const { metering, service, upstreamFetch } = setup();
-		metering.reserve.mockRejectedValue(new InsufficientCreditsError(10, 0, 0));
+		metering.reserve.mockRejectedValue(refusal);
 		const reply = new FakeReply();
 
 		await service.chatCompletions(gatewayRequest(), reply);

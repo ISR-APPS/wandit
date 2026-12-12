@@ -34,12 +34,19 @@ import {
 } from "../../application/fulfillment/domain-fulfillment.contracts";
 import {
 	DomainAlreadyExistsError,
+	ExternalDomainLimitReachedError,
 	InvalidDomainStateError,
 } from "../../domain/errors/domain.errors";
 
 export type DomainRow = typeof domains.$inferSelect;
 
 export const DOMAIN_REPOSITORY_MAX_BATCH_SIZE = 100;
+
+/**
+ * 20. Bounds the Cloudflare hostname cost of one account and protects the 50,000 hostname cap of the zone.
+ * It applies to the external rows of one user that have a project and status `configuring` or `active`.
+ */
+export const MAX_EXTERNAL_DOMAINS_PER_USER = 20;
 
 export type StaleDomainPurchaseCandidate = {
 	domainId: string;
@@ -785,15 +792,39 @@ export class DomainsRepository {
 	/**
 	 * Inserts a `configuring` external row for the attach API. It first deletes
 	 * a row with the same name when `canExternalAttachReplace` allows it.
-	 * Else it throws DomainAlreadyExistsError.
+	 * Else it throws DomainAlreadyExistsError. It throws ExternalDomainLimitReachedError
+	 * when `input.userId` already holds MAX_EXTERNAL_DOMAINS_PER_USER connected external domains.
 	 */
 	async createExternalReplacingReleased(
 		input: CreateExternalDomainInput & { attacher: DomainAttacher },
 	): Promise<DomainRow> {
 		return this.db.transaction(async (tx) => {
+			// Lock: parallel attaches of one user wait here, so the count below is exact.
+			await tx.execute(
+				sql`select pg_advisory_xact_lock(hashtext('domain-attach:' || ${input.userId}::text))`,
+			);
 			await this.deleteReplaceableNameOrThrow(tx, input.name, (holder) =>
 				canExternalAttachReplace(holder, input.attacher),
 			);
+
+			// After the delete, so a replaced row of the same user does not count.
+			const [attached] = await tx
+				.select({ count: sql<number>`count(*)::int`.mapWith(Number) })
+				.from(domains)
+				.where(
+					and(
+						eq(domains.userId, input.userId),
+						eq(domains.source, "external"),
+						sql`${domains.projectId} IS NOT NULL`,
+						inArray(domains.status, ["configuring", "active"]),
+					),
+				);
+
+			if ((attached?.count ?? 0) >= MAX_EXTERNAL_DOMAINS_PER_USER) {
+				throw new ExternalDomainLimitReachedError(
+					MAX_EXTERNAL_DOMAINS_PER_USER,
+				);
+			}
 
 			return this.insertExternal(tx, input);
 		});
@@ -967,6 +998,18 @@ export class DomainsRepository {
 		});
 	}
 
+	/**
+	 * Every row linked to `projectId`, in every status, with no scope check.
+	 * DomainsService.releaseProjectDomains calls it after the project soft delete.
+	 * A `configuring` row also holds a Cloudflare hostname, so findActiveByProject is not enough.
+	 */
+	async findByProjectId(projectId: string): Promise<DomainRow[]> {
+		return this.db
+			.select()
+			.from(domains)
+			.where(eq(domains.projectId, projectId));
+	}
+
 	async findActiveByProject(projectId: string): Promise<DomainRow[]> {
 		return this.db
 			.select()
@@ -1088,6 +1131,7 @@ export class DomainsRepository {
 				projectDeletedAt: projects.deletedAt,
 				projectId: domains.projectId,
 				projectOrganizationId: projects.organizationId,
+				providerDomainId: domains.providerDomainId,
 				source: domains.source,
 				status: domains.status,
 				userId: domains.userId,
@@ -1177,7 +1221,12 @@ export function isTerminalDomainStatus(status: DomainStatus) {
 /** The row that has a name, as the replace rules read it. */
 export type DomainNameHolder = Pick<
 	DomainRow,
-	"createdAt" | "projectId" | "source" | "status" | "userId"
+	| "createdAt"
+	| "projectId"
+	| "providerDomainId"
+	| "source"
+	| "status"
+	| "userId"
 > & {
 	/** `deleted_at` of the row's project. Null for a live project or no project. */
 	projectDeletedAt: Date | null;
@@ -1194,6 +1243,7 @@ const ABANDONED_EXTERNAL_ATTACH_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * Tells if an external attach by `attacher` may delete `holder` and take
  * its name. The unique name index is global, so a kept row blocks all accounts.
+ * A failed row with a registrar id stays: staff must finish that paid registration.
  */
 export function canExternalAttachReplace(
 	holder: DomainNameHolder,
@@ -1201,7 +1251,8 @@ export function canExternalAttachReplace(
 	now: Date = new Date(),
 ): boolean {
 	if (isTerminalDomainStatus(holder.status)) {
-		return true;
+		// A failed row with a registrar id is a paid registration that waits for staff. Its record must stay.
+		return !(holder.status === "failed" && holder.providerDomainId !== null);
 	}
 
 	// A purchased row stays with its buyer. relinkPurchasedDomain moves it.

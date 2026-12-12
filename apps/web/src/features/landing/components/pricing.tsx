@@ -7,13 +7,13 @@
  */
 import { useNavigate } from "@tanstack/react-router";
 import {
+	STARTER_PASS_CREDITS,
 	STARTER_PASS_USD,
 	TOPUP_BONUS_TIERS,
 	TOPUP_CREDITS_PER_USD,
 	TOPUP_MAX_AMOUNT_USD,
 	TOPUP_MIN_AMOUNT_USD,
 	TOPUP_PRESET_AMOUNTS_USD,
-	topupQuoteForUsd,
 } from "@wandit/contracts";
 import { useId, useState } from "react";
 
@@ -261,7 +261,6 @@ function StarterPassStrip({
 	const { locale, t } = useTranslation();
 	const copy = useDictionary().landing.pricing.starterPass;
 	const dzdPerUsdRate = useDzdPerUsdRate();
-	const credits = topupQuoteForUsd(STARTER_PASS_USD).credits;
 
 	const getPass = () => {
 		if (session) {
@@ -301,8 +300,8 @@ function StarterPassStrip({
 							<p className="mt-1 text-[15px] text-night/65 leading-snug">
 								{t("landing.pricing.starterPass.tagline", {
 									credits: t("credits.creditUnit", {
-										count: credits,
-										countDisplay: formatNumber(credits, locale),
+										count: STARTER_PASS_CREDITS,
+										countDisplay: formatNumber(STARTER_PASS_CREDITS, locale),
 									}),
 								})}
 								{grantCredits > 0 ? ` ${copy.welcomeUnlock}` : null}

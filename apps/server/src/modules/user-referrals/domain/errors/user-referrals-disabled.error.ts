@@ -1,5 +1,6 @@
 /**
- * The 403 of the user referral summary route while the admin switch is off.
+ * The 403 of the user referral summary route while the program is off.
+ * The program is off when the admin switch `userReferralsEnabled` or the Starter pass gate `starterPassRequired` is off.
  * UserReferralsService throws it. The API exception filter turns it into the error reply.
  */
 import { ForbiddenException } from "@nestjs/common";

@@ -1,6 +1,8 @@
 /**
  * Defines billing payloads for API handlers and app clients.
  * Uses Zod and shared primitives to validate billing data.
+ * Also holds two price rules that the server, the web, and the admin app share:
+ * the vendor cost markup (vendorCostToCentiCredits) and the standard models of a pool that is not a paid owner.
  */
 import { z } from "zod";
 import { creditBalanceResponseSchema } from "./credits";
@@ -157,12 +159,73 @@ export const TOPUP_MAX_AMOUNT_USD = 1000;
 /** Base rate of pricing v8: whole credits for 1 USD, before the bonus. Same for personal and team wallets. */
 export const TOPUP_CREDITS_PER_USD = 10;
 
+/** Markup on the real cost of each vendor that is not an LLM, in percent. Founder rule F2 of 2026-11-22. */
+export const VENDOR_MARKUP_PERCENT = 20;
+
+/**
+ * Converts the real cost of one vendor call, in USD micros, to centi-credits: cost plus VENDOR_MARKUP_PERCENT.
+ * It uses the sale price of a credit (TOPUP_CREDITS_PER_USD), not the AI anchor. It rounds up. A cost of 0 gives 0.
+ * Throws a RangeError on a negative value or a value that is not a safe integer.
+ */
+export function vendorCostToCentiCredits(costUsdMicros: number): number {
+	if (!Number.isSafeInteger(costUsdMicros) || costUsdMicros < 0) {
+		throw new RangeError(
+			`Vendor cost must be a non-negative whole number of USD micros, got ${costUsdMicros}`,
+		);
+	}
+	// The percent divides by 100 and centi-credits multiply by 100, so the two cancel. 1,000,000 micros make 1 USD.
+	// BigInt keeps the product exact above 2^53.
+	const numerator =
+		BigInt(costUsdMicros) *
+		BigInt((100 + VENDOR_MARKUP_PERCENT) * TOPUP_CREDITS_PER_USD);
+	return Number((numerator + 999_999n) / 1_000_000n);
+}
+
 /**
  * Price of the Starter pass, in whole USD. It is below TOPUP_MIN_AMOUNT_USD on purpose.
- * Credits: topupCreditsForUsd(STARTER_PASS_USD) = 10. DZD price: dzdPriceFor(STARTER_PASS_USD, rate).
+ * Credits: STARTER_PASS_CREDITS. DZD price: dzdPriceFor(STARTER_PASS_USD, rate).
  * Only card (Stripe) and SlickPay sell it. Cash on delivery never does.
  */
 export const STARTER_PASS_USD = 1;
+
+/**
+ * Whole credits of one Starter pass (founder rule 2026-11-22), not the TOPUP_CREDITS_PER_USD rate.
+ * 21 credits are about 0.735 USD of AI cost at 0.035 USD per credit. The card net of 1 USD is about 0.67 USD,
+ * so a fully used pass loses about 0.06 USD (0.735 - 0.671). The founder accepts it.
+ * The pass does not make a paid owner: that needs a subscription or one top-up of TOPUP_MIN_AMOUNT_USD or more.
+ */
+export const STARTER_PASS_CREDITS = 21;
+
+/**
+ * Text models that a pool that is not a paid owner can run (founder rule 2026-11-22).
+ * A paid owner has a subscription or one top-up of TOPUP_MIN_AMOUNT_USD or more.
+ * Vercel AI Gateway ids. The first id replaces a premium model that the server picks.
+ * The V2 builder, the V1 chat, and the app AI gateway read it.
+ */
+export const STANDARD_MODEL_IDS = [
+	"deepseek/deepseek-v4.1-flash-1017",
+	"deepseek/deepseek-v4.1-flash-1017-fast",
+] as const;
+
+/** True when `modelId` (a Vercel AI Gateway id) is in STANDARD_MODEL_IDS. The match is exact. */
+export function isStandardModel(modelId: string): boolean {
+	return STANDARD_MODEL_IDS.some((id) => id === modelId);
+}
+
+/**
+ * The model that a pool runs when the server picks `configuredModel` (an env default).
+ * `isPaidOwner` comes from PaidOwnerRepository.isPaidOwner of the payer.
+ * A pool that is not a paid owner gets STANDARD_MODEL_IDS[0] in place of a premium model.
+ */
+export function modelForPool(
+	configuredModel: string,
+	isPaidOwner: boolean,
+): string {
+	if (isPaidOwner || isStandardModel(configuredModel)) {
+		return configuredModel;
+	}
+	return STANDARD_MODEL_IDS[0];
+}
 
 /**
  * Values of `starter_passes.source`, the reason a pool has its pass.
@@ -928,7 +991,7 @@ export type StartSlickpayCheckoutResponse = z.infer<
 // paid: SlickPay says paid. The credits are not granted yet.
 // fulfilled: the credits are granted (before v8: the subscription is granted or renewed). Terminal.
 // failed: the invoice creation failed, so the buyer never got a URL. Terminal.
-// expired: still unpaid 24 h after creation. The sweep skips it. Confirm still asks SlickPay and can move it to paid.
+// expired: still unpaid 24 h after creation. Confirm, and the sweep once an hour for 7 days, still ask SlickPay. A paid answer moves it to paid.
 /** Equals the pgEnum slickpay_payment_status in packages/db. */
 export const slickpayPaymentStatuses = [
 	"created",
@@ -984,7 +1047,8 @@ export type SlickpayCreateInvoiceResponse = z.infer<
 >;
 
 /**
- * Answer of SlickPay GET merchants/invoices/{id} (untrusted input). Only the fields the API reads.
+ * Answer of SlickPay GET merchants/invoices/{id} (untrusted input). Only the fields the API reads:
+ * success, completed, data.payment_status, and data.amount.
  * success must be 1 or true: a failed answer must never count as "not paid", because that expires the row.
  */
 export const slickpayInvoiceDetailsResponseSchema = z.object({
@@ -997,6 +1061,9 @@ export const slickpayInvoiceDetailsResponseSchema = z.object({
 		.object({
 			// "paid" or "unpaid" in any letter case.
 			payment_status: z.string().nullish(),
+			// Invoice amount in whole DZD. SlickPay does not document the field or its type, so it is optional.
+			// Another type reads as no amount, so the field cannot make a paid answer fail the parse.
+			amount: z.union([z.number(), z.string()]).nullish().catch(null),
 		})
 		.nullish(),
 });
@@ -1028,6 +1095,25 @@ export function isSlickpayInvoicePaid(
 		return true;
 	}
 	return details.data?.payment_status?.toLowerCase() === "paid";
+}
+
+/**
+ * The invoice amount in whole DZD that SlickPay reports, or null when the answer has no readable amount.
+ * SlickpayPaymentsService refuses a grant when it is below slickpay_payments.amount_dzd.
+ */
+export function slickpayInvoiceAmountDzd(
+	details: SlickpayInvoiceDetailsResponse,
+): number | null {
+	const raw = details.data?.amount;
+
+	if (raw === null || raw === undefined) {
+		return null;
+	}
+
+	// Number("") is 0 and Number("6 250") is NaN. Both read as no amount.
+	const amount = Number(raw);
+
+	return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
 /** API paths of the billing module. Functions build paths that have an id. */
