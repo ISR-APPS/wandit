@@ -29,12 +29,14 @@ export type InsertSandboxSessionInput = {
 
 /** Columns `markRunning` writes once the vendor reports a live session. */
 export type MarkSandboxRunningInput = {
-	/** Vendor sandbox id — the sandbox `name` on Vercel. */
+	/** Vendor sandbox id — the sandbox `name` on Vercel, generated id on Boat. */
 	providerSandboxId: string;
 	/** Image the sandbox booted from. */
 	image: string;
-	/** Host that serves the app preview, from `sandbox.domain(devPort)`. */
+	/** Host that serves the app preview, from the vendor route. */
 	previewHost: string;
+	/** Secret token for a private vendor preview port (`_port_auth`), or null. */
+	previewAuthToken?: string | null;
 	/** Vendor session timeout, or null when the API returns none. */
 	expiresAt: Date | null;
 };
@@ -84,6 +86,25 @@ export class SandboxSessionsRepository {
 	}
 
 	/**
+	 * Records the vendor sandbox id on a live row right after create returns.
+	 * Prevents leaked VMs when a worker crashes during slow boot steps.
+	 */
+	async markProviderSandboxId(
+		id: string,
+		providerSandboxId: string,
+	): Promise<void> {
+		await this.db
+			.update(sandboxSessions)
+			.set({ providerSandboxId })
+			.where(
+				and(
+					eq(sandboxSessions.id, id),
+					inArray(sandboxSessions.status, [...LIVE_STATUSES]),
+				),
+			);
+	}
+
+	/**
 	 * CAS: writes the vendor fields and flips a live row to `running`.
 	 * `running` stays in the set on purpose: a rebuild or a resume of a
 	 * running row must still refresh `expiresAt` and `previewHost`.
@@ -102,6 +123,7 @@ export class SandboxSessionsRepository {
 				expiresAt: input.expiresAt,
 				image: input.image,
 				lastActiveAt: new Date(),
+				previewAuthToken: input.previewAuthToken ?? null,
 				previewHost: input.previewHost,
 				providerSandboxId: input.providerSandboxId,
 				status: "running",
@@ -213,6 +235,7 @@ export type SandboxSessionsStore = Pick<
 	| "markDestroyed"
 	| "markError"
 	| "markNetworkPolicyHash"
+	| "markProviderSandboxId"
 	| "markRunning"
 	| "markStopped"
 	| "touchActivity"

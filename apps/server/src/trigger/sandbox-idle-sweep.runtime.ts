@@ -16,11 +16,11 @@ import type { TurnLock } from "../modules/app-builder/domain/ports/turn-lock";
 import { LoggingRepoRestorer } from "../modules/app-builder/infrastructure/git/logging-repo-restorer";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 
 type TriggerDatabase = ReturnType<typeof createDb>;
 
@@ -109,11 +109,11 @@ export async function runSandboxIdleSweep(deps: SandboxIdleSweepDeps): Promise<{
  */
 export function createSandboxIdleSweepRuntime(db: TriggerDatabase) {
 	const sessions = new SandboxSessionsRepository(db);
-	const provider = new VercelSandboxProvider(
+	const provider = createSandboxProvider({
+		repoRestorer: new LoggingRepoRestorer(),
 		sessions,
-		new LoggingRepoRestorer(),
-		new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-	);
+		templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+	});
 	const turnLock = new RedisTurnLock();
 	return {
 		sweep: () =>

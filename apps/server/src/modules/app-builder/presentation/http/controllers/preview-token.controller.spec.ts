@@ -46,6 +46,7 @@ const RUNNING_ROW: SandboxSessionRow = {
 	lastSnapshotAt: null,
 	networkPolicyHash: null,
 	organizationId: null,
+	previewAuthToken: null,
 	// Stands in for the vendor host of the dev port; the vendor-isolation
 	// spec forbids a real vendor hostname outside `infrastructure/sandbox/`.
 	previewHost: "x-5173.preview-host.test",

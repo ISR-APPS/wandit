@@ -96,8 +96,10 @@ export const previewTokenClaimsSchema = z.object({
 	rid: uuidSchema,
 	/** User id of the workspace member the API minted the token for. */
 	uid: z.string().min(1),
-	/** Origin the proxy forwards to, for example `https://x-5173.vercel.run`. Comes from `sandbox_sessions.previewHost`. */
+	/** Origin the proxy forwards to, for example `https://x-5173.on.boat.dev`. Comes from `sandbox_sessions.previewHost`. */
 	up: z.url(),
+	/** AES-256-GCM ciphertext of the upstream port auth cookie (`_port_auth`), when the vendor port is private. */
+	upToken: z.string().min(1).optional(),
 	/** Expiry time in unix seconds. The Worker rejects the token at `exp <= now`. */
 	exp: z.int(),
 	/** Token id, at least 16 characters. The Worker rate-limits on it. */

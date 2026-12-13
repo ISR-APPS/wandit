@@ -38,6 +38,7 @@ import type {
 	SandboxNetworkPolicy,
 	SandboxProvider,
 	SandboxReader,
+	TemplateSnapshotProvider,
 } from "../../domain/ports/sandbox-provider";
 import {
 	HARNESS_BRIDGE_PORT,
@@ -552,7 +553,9 @@ class VercelSandboxHandle implements SandboxHandle {
  * copy restored by `RepoRestorer` is the source of truth.
  */
 @Injectable()
-export class VercelSandboxProvider implements SandboxProvider {
+export class VercelSandboxProvider
+	implements SandboxProvider, TemplateSnapshotProvider
+{
 	readonly providerId = "vercel";
 
 	/** Project → live vendor sandbox, to skip a vendor `get` on stop/destroy. */

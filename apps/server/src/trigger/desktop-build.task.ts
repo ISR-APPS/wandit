@@ -35,11 +35,11 @@ import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/p
 import { DesktopMigrationsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-migrations.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 
 import { runDesktopBuild } from "./desktop-build.runtime";
 import { createTriggerMetering } from "./metering.runtime";
@@ -102,14 +102,14 @@ export const desktopBuildTask = schemaTask({
 					now: Date.now,
 					projects: new TurnProjectRepository(db),
 					runner: desktopBuildRunnerFromEnv(env),
-					sandboxes: new VercelSandboxProvider(
-						new SandboxSessionsRepository(db),
-						new CodeStorageRepoRestorer(
+					sandboxes: createSandboxProvider({
+						repoRestorer: new CodeStorageRepoRestorer(
 							new CodeStorageGitStore(env),
 							new AppCommitsRepository(db),
 						),
-						new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-					),
+						sessions: new SandboxSessionsRepository(db),
+						templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+					}),
 					shellDirs: {
 						electron: resolve(
 							TEMPLATE_ARCHIVE_DIR,

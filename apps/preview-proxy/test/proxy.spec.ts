@@ -6,6 +6,7 @@ import {
 	waitOnExecutionContext,
 } from "cloudflare:test";
 import {
+	encryptPreviewUpToken,
 	framePreviewHostFor,
 	PHONE_LINK_PATH,
 	PREVIEW_COOKIE_NAME,
@@ -987,5 +988,93 @@ describe("phone link", () => {
 		} finally {
 			globalThis.fetch = realFetch;
 		}
+	});
+});
+
+describe("Boat private port auth and upstream SSRF guard", () => {
+	const BOAT_UPSTREAM = "https://calm-otter-5173.on.boat.dev";
+
+	it("injects decrypted _port_auth cookie, strips spoofed client _port_auth, and strips upstream Set-Cookie _port_auth", async () => {
+		const upToken = await encryptPreviewUpToken("boat_tok_secret", KEY);
+		const token = await signPreviewToken(
+			makeClaims({ up: BOAT_UPSTREAM, upToken }),
+			KEY,
+		);
+		const host = previewHost(PROJECT_ID, RUN_ID);
+		let capturedCookie: string | null = null;
+		fetchMock
+			.get(BOAT_UPSTREAM)
+			.intercept({ path: "/" })
+			.reply((opts) => {
+				const rawHeaders = opts.headers;
+				if (Array.isArray(rawHeaders)) {
+					for (let i = 0; i < rawHeaders.length; i += 2) {
+						if (rawHeaders[i]?.toLowerCase() === "cookie") {
+							capturedCookie = rawHeaders[i + 1] ?? null;
+						}
+					}
+				} else if (rawHeaders !== undefined) {
+					capturedCookie = new Headers(rawHeaders).get("cookie");
+				}
+				return {
+					data: "boat-ok",
+					responseOptions: {
+						headers: {
+							"set-cookie": [
+								"_port_auth=leaked; Path=/",
+								"app_session=ok; Path=/",
+							],
+						},
+					},
+					statusCode: 200,
+				};
+			});
+
+		const response = await dispatch(
+			new Request(`https://${host}/`, {
+				headers: {
+					cookie: `${PREVIEW_COOKIE_NAME}=${token}; _port_auth=attacker; app=1`,
+				},
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe("boat-ok");
+		expect(capturedCookie).toBe("app=1; _port_auth=boat_tok_secret");
+		expect(response.headers.getSetCookie()).toEqual(["app_session=ok; Path=/"]);
+	});
+
+	it.each([
+		"http://calm-otter-5173.on.boat.dev",
+		"https://169.254.169.254",
+		"https://evil.example.com",
+		"https://on.boat.dev",
+	])("rejects disallowed upstream origin %s with 403", async (badUp) => {
+		const token = await signPreviewToken(makeClaims({ up: badUp }), KEY);
+		const host = previewHost(PROJECT_ID, RUN_ID);
+
+		const response = await dispatch(cookieRequest(`https://${host}/`, token));
+
+		expect(response.status).toBe(403);
+	});
+
+	it("maps an upstream 302 redirect to *.boat.dev into 503 not-running instead of leaking the vendor URL", async () => {
+		const upToken = await encryptPreviewUpToken("boat_tok_secret", KEY);
+		const token = await signPreviewToken(
+			makeClaims({ up: BOAT_UPSTREAM, upToken }),
+			KEY,
+		);
+		const host = previewHost(PROJECT_ID, RUN_ID);
+		fetchMock
+			.get(BOAT_UPSTREAM)
+			.intercept({ path: "/" })
+			.reply(302, "", {
+				headers: { location: "https://boat.dev/login" },
+			});
+
+		const response = await dispatch(cookieRequest(`https://${host}/`, token));
+
+		expect(response.status).toBe(503);
+		expect(response.headers.get("location")).toBeNull();
 	});
 });

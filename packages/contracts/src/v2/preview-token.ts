@@ -111,6 +111,73 @@ function importSigningKey(key: string) {
 	);
 }
 
+/** 12 bytes: standard nonce size for AES-256-GCM. */
+const UP_TOKEN_IV_BYTES = 12;
+
+/** Domain-separated AES-256-GCM key derived from `PREVIEW_TOKEN_SIGNING_KEY`. */
+async function importUpTokenCipherKey(key: string) {
+	// Domain separation keeps the cipher key distinct from the HMAC signing key.
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		textEncoder.encode(`wandit:preview-up-token:v1:${key}`),
+	);
+	return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, [
+		"encrypt",
+		"decrypt",
+	]);
+}
+
+/**
+ * Encrypts a private upstream port token for `claims.upToken`.
+ * The preview token payload is base64url JSON in URLs, so encryption keeps
+ * the vendor credential unreadable to browsers.
+ */
+export async function encryptPreviewUpToken(
+	plaintext: string,
+	key: string,
+): Promise<string> {
+	const cryptoKey = await importUpTokenCipherKey(key);
+	const iv = crypto.getRandomValues(new Uint8Array(UP_TOKEN_IV_BYTES));
+	const encrypted = await crypto.subtle.encrypt(
+		{ iv, name: "AES-GCM" },
+		cryptoKey,
+		textEncoder.encode(plaintext),
+	);
+	const packed = new Uint8Array(UP_TOKEN_IV_BYTES + encrypted.byteLength);
+	packed.set(iv, 0);
+	packed.set(new Uint8Array(encrypted), UP_TOKEN_IV_BYTES);
+	return base64UrlEncode(packed);
+}
+
+/**
+ * Decrypts `claims.upToken` inside the preview proxy Worker.
+ * Returns null when the ciphertext is malformed or fails authentication.
+ */
+export async function decryptPreviewUpToken(
+	ciphertext: string,
+	key: string,
+): Promise<string | null> {
+	const cryptoKey = await importUpTokenCipherKey(key);
+	try {
+		const packed = base64UrlDecode(ciphertext);
+		// AES-GCM appends a 16-byte tag, so valid input exceeds the IV length.
+		if (packed.byteLength <= UP_TOKEN_IV_BYTES) {
+			return null;
+		}
+		const iv = packed.slice(0, UP_TOKEN_IV_BYTES);
+		const data = packed.slice(UP_TOKEN_IV_BYTES);
+		const plain = await crypto.subtle.decrypt(
+			{ iv, name: "AES-GCM" },
+			cryptoKey,
+			data,
+		);
+		return textDecoder.decode(plain);
+	} catch {
+		// Malformed base64url or a failed GCM tag rejects the token.
+		return null;
+	}
+}
+
 /**
  * Signs claims into `<payload>.<signature>`, both parts base64url. The
  * HMAC input is the base64url payload string, so the verifier signs the
