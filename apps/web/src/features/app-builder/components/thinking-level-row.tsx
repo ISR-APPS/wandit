@@ -46,16 +46,15 @@ export function ThinkingLevelRow({
 	const isAvailable = unavailableHint === undefined;
 	const isTinted = isAvailable && level !== "balanced";
 	return (
-		<div className="mt-3 border-border/60 border-t pt-3">
-			<div className="flex items-center gap-2.5">
+		<div className="mt-3 border-t pt-3">
+			<div className="flex items-center gap-2">
 				<span
 					aria-hidden
 					className={cn(
-						"flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 motion-reduce:transition-none",
+						"grid size-7 shrink-0 place-items-center rounded-[10px] transition-colors motion-reduce:transition-none",
 						isTinted
-							? "bg-ember/[0.12] text-ember-text dark:bg-spark/[0.14] dark:text-spark"
+							? "bg-spark/25 text-ember-text"
 							: "bg-muted text-muted-foreground",
-						!isAvailable && "opacity-50",
 					)}
 				>
 					<BrainIcon weight={BRAIN_WEIGHT[level]} className="size-4" />
@@ -63,7 +62,7 @@ export function ThinkingLevelRow({
 				<p
 					id={titleId}
 					className={cn(
-						"min-w-0 flex-1 font-grotesk font-semibold text-[13px] leading-tight",
+						"min-w-0 flex-1 font-grotesk font-semibold text-sm leading-tight",
 						!isAvailable && "text-muted-foreground",
 					)}
 				>
@@ -84,7 +83,7 @@ export function ThinkingLevelRow({
 					const parsed = builderThinkingSchema.safeParse(value);
 					if (parsed.success) onLevelChange(parsed.data);
 				}}
-				className="mt-2 w-full rounded-full bg-muted p-0.5"
+				className="mt-2 w-full rounded-[14px] bg-muted p-[3px]"
 			>
 				{builderThinkingSchema.options.map((option) => {
 					const name = t(`appBuilder.chat.model.thinking.${option}.name`);
@@ -95,7 +94,12 @@ export function ThinkingLevelRow({
 							value={option}
 							aria-label={name}
 							aria-disabled={!isAvailable}
-							className="h-7 min-w-0 flex-1 rounded-full px-1 font-grotesk text-[11.5px] text-muted-foreground hover:bg-transparent hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:text-muted-foreground data-[state=on]:bg-background data-[state=on]:font-semibold data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+							className={cn(
+								"h-8 min-w-0 flex-1 rounded-[11px] px-0.5 font-grotesk text-muted-foreground text-xs hover:bg-transparent hover:text-foreground aria-disabled:cursor-not-allowed data-[state=on]:font-semibold",
+								isAvailable
+									? "data-[state=on]:bg-night data-[state=on]:text-paper data-[state=on]:shadow-key dark:data-[state=on]:bg-spark dark:data-[state=on]:text-night"
+									: "aria-disabled:hover:text-muted-foreground data-[state=on]:bg-card data-[state=on]:text-muted-foreground",
+							)}
 						>
 							<span className="truncate">{name}</span>
 						</ToggleGroupItem>
@@ -104,7 +108,7 @@ export function ThinkingLevelRow({
 			</ToggleGroup>
 			<p
 				id={hintId}
-				className="mt-1.5 text-[11px] text-muted-foreground leading-snug"
+				className="mt-1.5 font-sans text-muted-foreground text-xs leading-relaxed"
 			>
 				{unavailableHint ?? t(`appBuilder.chat.model.thinking.${level}.hint`)}
 			</p>
@@ -122,7 +126,7 @@ export function ThinkingMark({
 	return (
 		<BrainIcon
 			weight={BRAIN_WEIGHT[level]}
-			className="size-3.5 shrink-0 text-ember-text dark:text-spark"
+			className="size-3.5 shrink-0 text-spark"
 			aria-hidden
 		/>
 	);

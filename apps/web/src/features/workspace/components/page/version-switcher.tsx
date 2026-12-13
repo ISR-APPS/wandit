@@ -1,4 +1,5 @@
-// Toolbar dropdown flipping the preview between immutable versions.
+// PageControls opens the history menu for the current preview.
+// The workspace store changes the preview without changing the live version.
 
 import { Badge } from "@wandit/ui/components/badge";
 import { Button } from "@wandit/ui/components/button";
@@ -15,6 +16,7 @@ import { useTranslation } from "@/lib/i18n";
 import { relativeTime } from "@/lib/relative-time";
 import { useWorkspace } from "../../lib/store";
 
+/** The menu marks the live and latest versions independently. */
 export function VersionSwitcher() {
 	const { t } = useTranslation();
 	const { versions, previewVersion, serverActiveVersion, selectVersion } =
@@ -25,11 +27,16 @@ export function VersionSwitcher() {
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<Button variant="outline" size="sm" className="h-[30px] gap-[7px] px-3">
-					<span dir="ltr" className="text-[13px]">
+				<Button
+					variant="ghost"
+					title={t("workspace.page.versionsMenuLabel")}
+					size="sm"
+					className="gap-1.5 bg-muted text-foreground has-[>svg]:px-2.5 aria-expanded:bg-accent"
+				>
+					<span dir="ltr" className="font-mono text-xs tabular-nums">
 						{t("workspace.page.versionShort", { n: previewVersion.number })}
 					</span>
-					<ChevronDown className="size-[11px] opacity-50" />
+					<ChevronDown className="size-3.5 text-muted-foreground" />
 				</Button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="start" className="w-72">

@@ -1,8 +1,7 @@
 /**
- * The chat column of the app builder. It has no card and lies on the
- * desk. The header shows the conversation switcher, the dev view switch in
- * local dev, and the collapse button; a running turn adds a "Building" or
- * "Planning" chip and a Stop pill. While another conversation holds the
+ * The chat header holds the conversation menu and a new chat shortcut for editors.
+ * Local development adds a view switch. Desktop adds a collapse button.
+ * A running turn shows its status and a Stop button. While another conversation holds the
  * project, the send locks and a strip above the composer opens that
  * conversation. Below sit the message list, one status line while a
  * turn runs, an alert row (`errorText`), and the composer. The list has a
@@ -36,6 +35,9 @@
  */
 
 import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
+import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
+import { CodeIcon } from "@phosphor-icons/react/Code";
+import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
 import { StopIcon } from "@phosphor-icons/react/Stop";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
@@ -50,11 +52,13 @@ import {
 	type TurnStreamPhase,
 } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
+import { Skeleton } from "@wandit/ui/components/skeleton";
 import { cn } from "@wandit/ui/lib/utils";
 import type { FileUIPart } from "ai";
 import { AnimatePresence, MotionConfig } from "motion/react";
 import { useRef, useState } from "react";
 
+import { Spark } from "@/components/logo";
 import { OutOfCreditsBanner, useOutOfCredits } from "@/features/credits";
 import { useTranslation } from "@/lib/i18n";
 import type { SendBuilderMessageInput } from "../../api/app-builder.services";
@@ -148,7 +152,7 @@ export type ChatPaneProps = {
 	}) => Promise<boolean>;
 	/**
 	 * State of the Plan toggle, from useBuilderThread. While a turn runs, it
-	 * is the mode of that turn, so it also picks the "Planning" chip.
+	 * is the mode of that turn, so it also sets the status label.
 	 */
 	isPlanMode: boolean;
 	/** Sets the Plan toggle. The composer locks the chip while a turn runs. */
@@ -169,7 +173,7 @@ export type ChatPaneProps = {
 	errorText: string | null;
 	/** Opens the stream of the running turn again, from useBuilderThread. Null hides the Reconnect button of the alert. */
 	onReconnect: (() => Promise<void>) | null;
-	/** Hides the chat. The header button calls it; the page stores the choice. */
+	/** Hides the chat. Desktop stores this choice. Phones use the view switcher. */
 	onCollapse: () => void;
 	/** Opens the Secrets panel from a step row. Absent while the Cloud panels are off. */
 	onOpenSecrets?: () => void;
@@ -319,9 +323,14 @@ export function ChatPane({
 	);
 
 	return (
-		<div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
-			<div className="flex h-12 shrink-0 items-center gap-2 ps-5 pe-2">
-				{/* min-w-0 lets the switcher shrink and cut its title, so the chip and Stop stay in a 320 px column. */}
+		<div
+			className={cn(
+				"@container/chat flex min-h-0 flex-col overflow-hidden",
+				className,
+			)}
+		>
+			<div className="ms-4 me-2 flex h-12 shrink-0 items-center gap-1.5 border-b">
+				{/* Truncate long titles so the Stop button stays visible while a turn runs. */}
 				<h2 className="flex min-w-0">
 					<ChatSwitcher
 						chats={chats}
@@ -333,19 +342,21 @@ export function ChatPane({
 				</h2>
 				{isSending ? (
 					// No role="status" here: the status line in the list already announces the turn.
-					<span className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-ember/[0.1] px-2.5 font-grotesk font-medium text-[12px] text-ember-text dark:bg-spark/[0.12]">
+					<span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-ember-text text-xs">
 						<span
 							aria-hidden
 							className="size-1.5 animate-pulse-soft rounded-full bg-ember motion-reduce:animate-none dark:bg-spark"
 						/>
-						{t(
-							isPlanMode
-								? "appBuilder.chat.planning"
-								: "appBuilder.chat.building",
-						)}
+						<span className="@max-[380px]/chat:sr-only">
+							{t(
+								isPlanMode
+									? "appBuilder.chat.planning"
+									: "appBuilder.chat.building",
+							)}
+						</span>
 					</span>
 				) : null}
-				<span className="ms-auto flex shrink-0 items-center gap-1">
+				<span className="ms-auto flex shrink-0 items-center gap-0.5">
 					{onChangeDeveloperView !== null ? (
 						<SegmentedControl
 							className="me-1"
@@ -354,10 +365,14 @@ export function ChatPane({
 								{
 									value: "production",
 									label: t("appBuilder.chat.devView.production"),
+									icon: ChatCircleIcon,
+									iconOnly: true,
 								},
 								{
 									value: "developer",
 									label: t("appBuilder.chat.devView.developer"),
+									icon: CodeIcon,
+									iconOnly: true,
 								},
 							]}
 							value={isDeveloperView ? "developer" : "production"}
@@ -370,30 +385,43 @@ export function ChatPane({
 							variant="outline"
 							size="sm"
 							onClick={onCancel}
-							className="h-8 gap-1.5 border-night/[0.12] bg-white px-3 font-grotesk font-medium text-[13px] text-night hover:bg-night/[0.04] hover:text-night has-[>svg]:px-3 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground"
+							className="h-8 gap-1.5 bg-card text-[13px] shadow-raised dark:bg-card"
 						>
-							<StopIcon weight="fill" className="size-3.5" aria-hidden />
+							<StopIcon
+								weight="fill"
+								className="size-3 text-destructive"
+								aria-hidden
+							/>
 							{t("appBuilder.chat.stop")}
 						</Button>
+					) : null}
+					{/* Only editors get a create action. Stop takes its place during a turn. */}
+					{onCreateChat && !isSending ? (
+						<IconAction label={t("appBuilder.chat.conversations.new")}>
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								onClick={onCreateChat}
+								className={TOOLBAR_ICON_BUTTON_CLASS}
+							>
+								<NotePencilIcon aria-hidden />
+							</Button>
+						</IconAction>
 					) : null}
 					<IconAction label={t("appBuilder.topBar.collapseChat")}>
 						<Button
 							variant="ghost"
 							size="icon-sm"
 							onClick={onCollapse}
-							className={TOOLBAR_ICON_BUTTON_CLASS}
+							className={cn(TOOLBAR_ICON_BUTTON_CLASS, "max-md:hidden")}
 						>
 							{/* In RTL the chat sits on the right, so the icon mirrors. */}
-							<SidebarSimpleIcon
-								weight="bold"
-								className="rtl:-scale-x-100"
-								aria-hidden
-							/>
+							<SidebarSimpleIcon className="rtl:-scale-x-100" aria-hidden />
 						</Button>
 					</IconAction>
 				</span>
 			</div>
-			{/* The list lies on the desk with no card, so its ends fade out over 16 px instead of a hard cut. The pt-5 and pb-4 padding keep the first and last lines clear of the fade. */}
+			{/* The bottom fade separates the last message from the composer. */}
 			<div
 				ref={listRef}
 				// The browser scroll anchor is off. It moves the list a second time
@@ -403,14 +431,49 @@ export function ChatPane({
 				// an answered question. Without it, the list does not clip that child. The
 				// child then makes the document taller than the screen, and the document scrolls.
 				// overscroll-y-contain: a wheel at the end of the list does not scroll the document.
-				className="scroll-warm relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-5 pt-5 pb-4 [mask-image:linear-gradient(to_bottom,transparent,#000_1rem,#000_calc(100%_-_1rem),transparent)] [overflow-anchor:none]"
+				className="scroll-warm relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-5 ps-5 pe-4 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_12px),transparent)] [overflow-anchor:none]"
 			>
-				<div ref={contentRef} className="flex flex-col gap-6">
+				<div ref={contentRef} className="flex min-h-full flex-col gap-6">
+					{messages.length === 0 &&
+					!isReady &&
+					!isSending &&
+					!isStarterTemplateApplying &&
+					errorText === null ? (
+						<div
+							aria-hidden
+							className="flex flex-col gap-3 motion-reduce:[&>*]:animate-none"
+						>
+							<Skeleton className="mb-3 h-14 w-3/4 self-end rounded-[14px]" />
+							<Skeleton className="h-5 w-24" />
+							<Skeleton className="h-3 w-full" />
+							<Skeleton className="h-3 w-2/3" />
+						</div>
+					) : null}
+					{/* Show the keyboard hint only when the user can type. */}
+					{messages.length === 0 && canSend && errorText === null ? (
+						<div className="my-auto flex flex-col items-center gap-2 py-6 text-center">
+							<span
+								aria-hidden
+								className="mb-2 grid size-11 place-items-center rounded-xl bg-night shadow-key dark:bg-muted dark:ring-1 dark:ring-white/10"
+							>
+								<Spark className="size-5 text-spark" />
+							</span>
+							<h3 className="font-bold text-xl tracking-tight rtl:tracking-normal">
+								{t("workspace.chat.emptyTitle")}
+							</h3>
+							<p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+								<kbd className="rounded-md border bg-card px-1.5 font-mono text-xs shadow-raised">
+									@
+								</kbd>
+								{t("appBuilder.chat.addContext")}
+							</p>
+						</div>
+					) : null}
 					{hasOlderMessages ? (
 						<Button
 							variant="ghost"
 							size="sm"
-							className="self-center rounded-full font-grotesk font-medium text-[13px] text-night/60 hover:bg-night/[0.05] hover:text-night dark:text-foreground/60 dark:hover:bg-white/[0.06] dark:hover:text-foreground"
+							className="self-center text-[13px] text-muted-foreground"
 							disabled={isLoadingOlderMessages}
 							aria-busy={isLoadingOlderMessages}
 							onClick={() => {
@@ -490,7 +553,7 @@ export function ChatPane({
 				<div
 					role="alert"
 					dir="auto"
-					className="flex shrink-0 items-start gap-2 px-5 pb-2 font-sans text-[13px] text-destructive leading-snug"
+					className="scroll-warm mx-3 mb-1 flex max-h-1/3 shrink-0 items-start gap-2 overflow-y-auto rounded-xl border border-destructive/20 bg-destructive/5 p-3 text-[13px] text-destructive leading-snug [overflow-wrap:anywhere]"
 				>
 					<WarningCircleIcon
 						weight="fill"
@@ -513,7 +576,7 @@ export function ChatPane({
 					</div>
 				</div>
 			) : null}
-			<div className="shrink-0 px-4 pt-1 pb-4">
+			<div className="scroll-warm max-h-[85%] min-h-0 overflow-y-auto overscroll-contain ps-3.5 pe-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] max-md:pe-3.5">
 				{/* Product rule: a pull needs the editor role (workspaces-sharing.md 2.2). */}
 				{githubUpdate && !isReadOnly ? (
 					<GithubUpdateBanner
@@ -533,7 +596,7 @@ export function ChatPane({
 				{!isReadOnly && otherBusyChatId !== null ? (
 					<div
 						role="status"
-						className="mb-2 flex min-h-9 items-center gap-2 rounded-[1.25rem] bg-primary/10 py-1 ps-4 pe-1.5"
+						className="mb-2 flex min-h-9 items-center gap-2 rounded-xl bg-primary/10 py-1 ps-4 pe-1.5"
 					>
 						<p className="min-w-0 flex-1 font-medium text-xs">
 							{t("appBuilder.chat.conversations.busy")}
@@ -560,7 +623,7 @@ export function ChatPane({
 						// Credits bought here go to the active workspace, which does not pay for this project.
 						<p
 							role="status"
-							className="mb-2 rounded-[1.25rem] bg-primary/10 px-4 py-2 text-xs"
+							className="mb-2 rounded-xl bg-primary/10 px-4 py-2 text-xs"
 						>
 							{t(
 								starterPassRequired
@@ -573,13 +636,13 @@ export function ChatPane({
 					// The preview says what happens. This line says why the composer does not send.
 					<p
 						role="status"
-						className="mb-2 rounded-[1.25rem] bg-spark/[0.14] px-4 py-2 text-night text-xs dark:bg-spark/[0.12] dark:text-foreground"
+						className="mb-2 rounded-xl bg-spark/[0.14] px-4 py-2 text-night text-xs dark:bg-spark/[0.12] dark:text-foreground"
 					>
 						{t("templates.composerHint")}
 					</p>
 				) : null}
 				{isReadOnly ? (
-					<p className="rounded-[1.25rem] border border-night/[0.1] px-4 py-3 font-sans text-[13px] text-night/60 dark:border-white/[0.1] dark:text-foreground/60">
+					<p className="rounded-xl border border-night/[0.1] px-4 py-3 font-sans text-[13px] text-night/60 dark:border-white/[0.1] dark:text-foreground/60">
 						{t("sharing.readOnly.composer")}
 					</p>
 				) : (
@@ -635,7 +698,7 @@ export function ChatPane({
 				)}
 				{/* A chat with no turn has no cost to compare yet. */}
 				{chatCost !== undefined && chatCost.turnCount > 0 ? (
-					<div className="mt-1.5 flex px-3">
+					<div className="mt-2 flex justify-center px-1">
 						<ChatCostLine cost={chatCost} />
 					</div>
 				) : null}

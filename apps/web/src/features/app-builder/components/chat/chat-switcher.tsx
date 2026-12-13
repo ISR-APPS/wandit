@@ -7,6 +7,7 @@
  */
 
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
+import { ChatsCircleIcon } from "@phosphor-icons/react/ChatsCircle";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { PlusIcon } from "@phosphor-icons/react/Plus";
 import type { ProjectChat } from "@wandit/contracts";
@@ -64,16 +65,21 @@ export function ChatSwitcher({
 					variant="ghost"
 					size="sm"
 					aria-label={t("appBuilder.chat.conversations.trigger", { title })}
-					// The negative margin puts the title text on the 20 px line of the message list.
-					className="group/trigger -ms-2 h-8 min-w-0 shrink gap-1.5 px-2 font-grotesk font-semibold text-[15px] text-night hover:bg-night/[0.05] hover:text-night has-[>svg]:px-2 aria-expanded:bg-night/[0.07] dark:text-foreground dark:aria-expanded:bg-white/[0.08] dark:hover:bg-white/[0.06] dark:hover:text-foreground"
+					// The icon aligns with the first letter of a reply.
+					className="group/trigger -ms-1 h-8 min-w-0 shrink gap-2 font-semibold text-foreground text-sm has-[>svg]:px-2 aria-expanded:bg-accent"
 				>
+					<ChatsCircleIcon
+						weight="duotone"
+						className="size-[18px] text-ember-text"
+						aria-hidden
+					/>
 					{/* A title is user text, so its direction follows its first letter. */}
 					<span dir="auto" className="min-w-0 truncate">
 						{title}
 					</span>
 					<CaretDownIcon
 						weight="bold"
-						className="size-3 shrink-0 transition-transform duration-200 group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
+						className="size-3 shrink-0 text-muted-foreground transition-transform duration-200 group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
 						aria-hidden
 					/>
 				</Button>

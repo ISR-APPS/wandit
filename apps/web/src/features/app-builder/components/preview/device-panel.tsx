@@ -22,7 +22,7 @@ import {
 } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
 import { cn } from "@wandit/ui/lib/utils";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { formatCreditAmount } from "@/features/credits";
 import { useTranslation } from "@/lib/i18n";
@@ -35,16 +35,6 @@ export const MOBILE_TARGET_ICON: Record<MobilePreviewTarget, Icon> = {
 	web: GlobeIcon,
 	ios: AppleLogoIcon,
 	android: AndroidLogoIcon,
-};
-
-// Large soft blobs of the brand colors on the night ground, behind the glass card.
-// The glass card needs a ground that is not flat, or its blur shows nothing.
-const BACKDROP_STYLE: CSSProperties = {
-	backgroundImage: [
-		"radial-gradient(70% 42% at 12% 14%, color-mix(in oklab, var(--color-ember) 85%, transparent), transparent 70%)",
-		"radial-gradient(62% 40% at 96% 50%, color-mix(in oklab, var(--color-spark) 55%, transparent), transparent 72%)",
-		"radial-gradient(80% 44% at 24% 100%, color-mix(in oklab, var(--color-cream) 40%, transparent), transparent 72%)",
-	].join(", "),
 };
 
 /** Props of the phone screen of a device target. PhonePreview passes the useDeviceSession state. */
@@ -97,10 +87,7 @@ export function DeviceScreen({
 					</p>
 				)
 			) : (
-				<div
-					className="absolute inset-0 grid place-items-center bg-night px-5"
-					style={BACKDROP_STYLE}
-				>
+				<div className="absolute inset-0 grid place-items-center bg-night px-5">
 					<DeviceCard platform={platform} phase={phase} onStart={onStart} />
 				</div>
 			)}
@@ -108,7 +95,7 @@ export function DeviceScreen({
 	);
 }
 
-/** The glass card of every phase but `running`: a medallion, a title, a note, and the button. */
+/** The device shows the session controls here until the stream starts. */
 function DeviceCard({
 	platform,
 	phase,
@@ -180,9 +167,9 @@ function DeviceCard({
 		<div
 			// Screen readers hear each new phase, like "Starting the device…".
 			aria-live="polite"
-			className="flex w-full flex-col items-center rounded-[24px] bg-white/10 px-5 pt-6 pb-5 text-center text-white ring-1 ring-white/15 backdrop-blur-xl"
+			className="flex w-full flex-col items-center px-3 text-center text-white"
 		>
-			<span className="grid size-12 place-items-center rounded-full bg-white/[0.12] ring-1 ring-white/20">
+			<span className="grid size-12 place-items-center rounded-2xl bg-white/5 ring-1 ring-white/10">
 				{medallion}
 			</span>
 			<p className="mt-3.5 text-balance font-grotesk font-semibold text-[17px] leading-tight">
@@ -197,8 +184,7 @@ function DeviceCard({
 				<Button
 					onClick={onStart}
 					disabled={isButtonDisabled}
-					// The spark fill marks the main action on the night ground in both themes. The kit gives the pill corner.
-					// It is 32 px high, like the other amber buttons of the night stage.
+					// The device screen stays dark in both themes.
 					className="mt-5 h-8 bg-spark px-4 font-grotesk font-medium text-[13px] text-night shadow-key hover:bg-spark/90 active:translate-y-px has-[>svg]:px-4"
 				>
 					<ButtonIcon aria-hidden weight="bold" />
@@ -247,7 +233,7 @@ export function DeviceBarControls({
 							className={TOOLBAR_ICON_BUTTON_CLASS}
 							onClick={onRestartApp}
 						>
-							<ArrowClockwiseIcon aria-hidden weight="bold" />
+							<ArrowClockwiseIcon aria-hidden />
 						</Button>
 					</IconAction>
 					<IconAction label={t("appBuilder.devicePreview.devMenu")}>
@@ -257,7 +243,7 @@ export function DeviceBarControls({
 							className={TOOLBAR_ICON_BUTTON_CLASS}
 							onClick={onDevMenu}
 						>
-							<HandWavingIcon aria-hidden weight="bold" />
+							<HandWavingIcon aria-hidden />
 						</Button>
 					</IconAction>
 				</>
@@ -267,11 +253,8 @@ export function DeviceBarControls({
 				size="sm"
 				onClick={onStop}
 				className={cn(
-					// Stop is a second action: a flat outline with the kit pill corner.
-					"border-night/[0.12] bg-white font-grotesk font-medium text-[13px] text-night shadow-none hover:bg-night/[0.04] hover:text-night dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground",
-					isCompact
-						? "px-2.5 has-[>svg]:px-2.5"
-						: "ms-1 px-3.5 has-[>svg]:px-3.5",
+					"text-[13px] text-foreground hover:bg-destructive/10 hover:text-destructive",
+					isCompact ? "size-8 has-[>svg]:px-0" : "ms-1",
 				)}
 			>
 				<StopIcon aria-hidden weight="fill" className="size-3" />
@@ -308,8 +291,8 @@ function TimeLeftChip({
 	return (
 		<span
 			className={cn(
-				"flex h-8 shrink-0 items-center gap-2 rounded-full bg-night/[0.05] font-grotesk font-medium text-[13px] text-night/75 tabular-nums dark:bg-white/[0.06] dark:text-foreground/75",
-				isCompact ? "px-2.5" : "me-1 px-3",
+				"flex h-8 shrink-0 items-center gap-2 rounded-lg bg-muted font-medium text-foreground text-xs tabular-nums",
+				isCompact ? "px-1.5" : "me-1 px-3",
 			)}
 		>
 			{isCompact ? (

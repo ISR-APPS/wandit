@@ -245,18 +245,10 @@ export const BUILDER_MODEL_STORAGE_KEY_PREFIX = "wandit:v2-builder-model:";
 export const BUILDER_THINKING_STORAGE_KEY_PREFIX =
 	"wandit:v2-builder-thinking:";
 
-/**
- * Start width of the chat column, the width of the design. Every card fits.
- * The composer row fits too: the Plan chip shows only its icon, and the
- * model name truncates. See the LIMIT mark in chat/composer.tsx.
- */
+/** The default column fits both the Plan label and a model name. */
 export const CHAT_PANEL_DEFAULT_WIDTH = "400px";
 
-/**
- * Narrowest chat column. The composer row with the context ring needs a
- * column of about 345 px, so it does not fit at this width. See the LIMIT
- * mark in chat/composer.tsx.
- */
+/** The chat controls switch to compact labels at the minimum width. */
 export const CHAT_PANEL_MIN_WIDTH = "320px";
 
 /** Width of the web preview iframe in the mobile viewport, CSS px. The logical width of an iPhone 15. */

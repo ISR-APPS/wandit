@@ -1,3 +1,9 @@
+/**
+ * The project header opens this popover for the active page version.
+ * It reads the deployment and domains, then starts publication through the workspace store.
+ */
+
+import { RocketLaunchIcon } from "@phosphor-icons/react/RocketLaunch";
 import { Badge } from "@wandit/ui/components/badge";
 import { Button } from "@wandit/ui/components/button";
 import { Input } from "@wandit/ui/components/input";
@@ -32,6 +38,7 @@ import {
 	domainLiveUrl,
 	isDomainTransitional,
 } from "@/features/domains/lib/helpers";
+import { KeycapButton } from "@/features/landing";
 import { useWorkspace as useActiveWorkspace } from "@/features/workspaces/lib/workspace-provider";
 import { useTranslation } from "@/lib/i18n";
 import { PUBLISHED_DOMAIN } from "../../lib/constants";
@@ -78,6 +85,7 @@ export function selectPublishDomains(domains: PublishDomain[]) {
 	return { activeExternalDomain, customDomain, purchasedDomain };
 }
 
+/** The deployment status sets the action label even when the project has a custom domain. */
 export function PublishPopover() {
 	const { t } = useTranslation();
 	const { actorCanManageWorkspace } = useActiveWorkspace();
@@ -116,7 +124,7 @@ export function PublishPopover() {
 	}, [editingSlug, slug]);
 
 	if (deploymentPending || !deployment) {
-		return <Skeleton className="h-8 w-24 rounded-full" />;
+		return <Skeleton className="h-8 w-24 rounded-xl max-sm:w-8" />;
 	}
 
 	const publishing = deployment.uiState === "publishing" || publishPending;
@@ -201,23 +209,35 @@ export function PublishPopover() {
 		<>
 			<Popover modal open={popoverOpen} onOpenChange={setPopoverOpen}>
 				<PopoverTrigger asChild>
-					<Button size="sm" className="h-8 px-4">
+					<KeycapButton
+						type="button"
+						size="sm"
+						title={triggerLabel}
+						className="h-8 px-3 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none max-sm:size-8 max-sm:px-0"
+					>
 						{publishing ? (
-							<Loader2 data-icon="inline-start" className="animate-spin" />
+							<Loader2
+								data-icon="inline-start"
+								className="size-4 motion-safe:animate-spin"
+							/>
 						) : published && !latestVersionNeedsPublishing ? (
-							<Check data-icon="inline-start" />
+							<Check className="size-4" aria-hidden />
 						) : (
-							<ArrowUp data-icon="inline-start" />
+							<RocketLaunchIcon
+								weight="duotone"
+								className="size-4"
+								aria-hidden
+							/>
 						)}
-						{triggerLabel}
-					</Button>
+						<span className="max-sm:sr-only">{triggerLabel}</span>
+					</KeycapButton>
 				</PopoverTrigger>
 
 				{popoverOpen
 					? createPortal(
 							<div
 								aria-hidden
-								className="pointer-events-auto fixed inset-x-0 top-[52px] bottom-0 z-40 bg-foreground/15"
+								className="pointer-events-auto fixed inset-x-0 top-18 bottom-0 z-40 bg-foreground/15"
 							/>,
 							document.body,
 						)
@@ -227,7 +247,7 @@ export function PublishPopover() {
 					align="end"
 					alignOffset={-2}
 					sideOffset={10}
-					className="w-[min(404px,calc(100vw-1.5rem))] overflow-hidden rounded-[18px] p-0 shadow-[0_34px_70px_-26px_rgb(0_0_0/0.4),0_0_0_0.5px_rgb(0_0_0/0.03)]"
+					className="scroll-warm max-h-(--radix-popover-content-available-height) w-[min(404px,calc(100vw-1.5rem))] overflow-y-auto p-0"
 				>
 					<PopoverArrow className="size-3" />
 					{customDomain && published && !showPurchasedDomainCard ? (

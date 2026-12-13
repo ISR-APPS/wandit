@@ -13,10 +13,6 @@ import {
 	tryToFixMessage,
 } from "../../lib/use-preview-runtime-errors";
 
-// The amber pill of the retry button in preview-panel.tsx. "Try to fix" is the one action of the banner.
-const FIX_BUTTON_CLASS =
-	"shrink-0 bg-spark px-4 font-grotesk font-medium text-[13px] text-night shadow-key hover:bg-spark/90 active:translate-y-px";
-
 /** Props of the error banner. Both previews pass the state of usePreviewRuntimeErrors. */
 export type PreviewErrorBannerProps = {
 	/** The kept errors, oldest first, from usePreviewRuntimeErrors. The first one shows. An empty list renders nothing. */
@@ -29,7 +25,7 @@ export type PreviewErrorBannerProps = {
 	onTryToFix: (message: string) => void;
 };
 
-/** One alert row: the first error, the count, and the "Try to fix" button. */
+/** A narrow preview keeps the message width and places the action below it. */
 export function PreviewErrorBanner({
 	errors,
 	count,
@@ -44,32 +40,33 @@ export function PreviewErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex shrink-0 items-center gap-3 border-night/[0.07] border-b bg-destructive/[0.06] px-4 py-2.5 dark:border-white/[0.07]"
+			className="grid shrink-0 @min-[480px]:grid-cols-[auto_minmax(0,1fr)_auto] grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-destructive/15 border-b bg-destructive/5 px-4 py-2.5"
 		>
 			<WarningIcon
 				aria-hidden
-				weight="fill"
-				className="size-[18px] shrink-0 text-destructive"
+				weight="duotone"
+				className="size-4.5 text-destructive"
 			/>
-			<div className="min-w-0 flex-1">
-				<p className="font-grotesk font-medium text-[13px] text-night dark:text-foreground">
+			<div>
+				<p className="flex flex-wrap items-baseline gap-x-2 font-medium text-[13px] text-foreground">
 					{t("appBuilder.preview.errors.title")}
+					{count > 1 ? (
+						<span className="text-destructive text-xs">
+							{t("appBuilder.preview.errors.count", { count })}
+						</span>
+					) : null}
 				</p>
 				<p
 					dir="auto"
-					className="truncate text-[12px] text-night/60 dark:text-foreground/60"
+					className="truncate text-muted-foreground text-xs"
+					title={firstError.message}
 				>
 					{firstError.message}
 				</p>
 			</div>
-			{count > 1 ? (
-				<span className="shrink-0 text-[12px] text-night/50 dark:text-foreground/50">
-					{t("appBuilder.preview.errors.count", { count })}
-				</span>
-			) : null}
 			<Button
 				size="sm"
-				className={FIX_BUTTON_CLASS}
+				className="@max-[480px]:col-start-2 justify-self-start bg-foreground text-[13px] text-background shadow-key hover:bg-foreground/90"
 				disabled={!canStartTurn}
 				onClick={() =>
 					onTryToFix(

@@ -30,8 +30,7 @@ export type PlanModeToggleProps = {
 };
 
 /**
- * A pressable chip. Off, it is the soft navy chip of the prompt boxes. On,
- * it takes an ember tint and a filled icon (spark in dark mode).
+ * The project button keeps the same height as the model selector when its label hides.
  */
 export function PlanModeToggle({
 	isPlanMode,
@@ -52,18 +51,18 @@ export function PlanModeToggle({
 					disabled={disabled}
 					onClick={() => onPlanModeChange(!isPlanMode)}
 					className={cn(
-						"gap-1.5 rounded-full font-grotesk font-medium shadow-none transition-colors duration-200",
+						"gap-1.5 rounded-full font-grotesk font-semibold shadow-none transition-colors duration-150",
 						// The kit `sm` size pads a button with an svg child through `has-[>svg]`, so the padding uses the same variant.
 						size === "md"
 							? "h-9 text-[13.5px] has-[>svg]:ps-3 has-[>svg]:pe-3.5"
-							: "h-8 text-[13px] has-[>svg]:ps-2.5 has-[>svg]:pe-3",
+							: "h-8 @max-[330px]:w-8 text-[13px] @max-[330px]:has-[>svg]:px-0 has-[>svg]:px-2",
 						isPlanMode
-							? "border-ember/30 bg-ember/[0.1] text-ember-text hover:bg-ember/[0.15] hover:text-ember-text dark:border-spark/35 dark:bg-spark/[0.12] dark:text-spark dark:hover:bg-spark/[0.18] dark:hover:text-spark"
-							: "border-transparent bg-night/[0.05] text-night/75 hover:bg-night/[0.09] hover:text-night dark:border-transparent dark:bg-white/[0.06] dark:text-foreground/75 dark:hover:bg-white/[0.1] dark:hover:text-foreground",
+							? "border-spark/50 bg-spark/25 text-night hover:bg-spark/40 hover:text-night dark:border-spark/35 dark:bg-spark/15 dark:text-spark dark:hover:bg-spark/25 dark:hover:text-spark"
+							: "border-transparent bg-night/[0.05] studio:bg-muted text-night/80 hover:bg-night/[0.09] studio:hover:bg-accent hover:text-night dark:border-transparent dark:bg-white/[0.06] dark:text-foreground dark:hover:bg-white/[0.1] dark:hover:text-foreground",
 					)}
 				>
 					<ListChecksIcon
-						weight={isPlanMode ? "fill" : "bold"}
+						weight={isPlanMode ? "fill" : "regular"}
 						className="size-4 shrink-0"
 						aria-hidden
 					/>

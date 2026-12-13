@@ -1,10 +1,8 @@
-// The /p/$projectId workspace: app chrome on top, then a muted "tray" where
-// the chat pane and the polymorphic main pane (Page | Assets | Leads |
-// Settings) sit as two separate floating cards with a gap between them.
-// Desktop gets a drag-resizable split (the handle lives invisibly in the
-// gap); mobile keeps the chat pane as a full-screen overlay. Workspace tabs
-// live inside the main card's own header next to per-tab controls. All
-// workspace-level state lives in WorkspaceProvider (lib/store.tsx).
+/**
+ * The project route opens this page for a page project.
+ * The workspace provider keeps the chat, editor and preview in sync.
+ * Desktop uses a resizable split. A phone shows one pane at a time.
+ */
 
 import { Link } from "@tanstack/react-router";
 import { Button } from "@wandit/ui/components/button";
@@ -17,8 +15,10 @@ import {
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import { useIsMobile } from "@wandit/ui/hooks/use-mobile";
 import { cn } from "@wandit/ui/lib/utils";
+import { MotionConfig } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Spark } from "@/components/logo";
+import { ProjectStudio } from "@/components/project-studio";
 import { useDomainCheckoutReturn } from "@/features/domains/lib/use-domain-checkout-return";
 import { setSupportChatBubbleVisible } from "@/features/support";
 import { useTranslation } from "@/lib/i18n";
@@ -41,6 +41,7 @@ import {
 import { useWorkspace, WorkspaceProvider } from "../lib/store";
 import { PageEditorProvider, usePageEditor } from "../lib/use-page-editor";
 
+/** The editor and both panes share one chat stream for each project. */
 export default function WorkspacePage({
 	projectId,
 	tab,
@@ -48,25 +49,30 @@ export default function WorkspacePage({
 	projectId: string;
 	tab: WorkspaceTab;
 }) {
+	const isMobile = useIsMobile();
 	useDomainCheckoutReturn(projectId);
 
 	return (
-		<WorkspaceProvider key={projectId} projectId={projectId} tab={tab}>
+		<WorkspaceProvider
+			key={projectId}
+			projectId={projectId}
+			tab={tab}
+			isMobile={isMobile}
+		>
 			{/* The editor and ONE AI SDK chat instance wrap both left panes. Their
 			    CSS swap must never remount the live stream or inspector state. */}
 			<PageEditorProvider>
 				<AiChatProvider projectId={projectId}>
-					<WorkspaceLayout />
+					<WorkspaceLayout isMobile={isMobile} />
 				</AiChatProvider>
 			</PageEditorProvider>
 		</WorkspaceProvider>
 	);
 }
 
-function WorkspaceLayout() {
+function WorkspaceLayout({ isMobile }: { isMobile: boolean }) {
 	const { tab, projectMissing } = useWorkspace();
 	const { mode, requestMode } = usePageEditor();
-	const isMobile = useIsMobile();
 
 	// Leaving the Page tab while targeting/editing hands the mode back to
 	// browse — otherwise the left pane would keep the edit panel (chat
@@ -91,19 +97,15 @@ function WorkspaceLayout() {
 
 	return (
 		<TooltipProvider>
-			<div className="relative flex h-svh flex-col overflow-hidden bg-background">
-				{/* Ambient prismatic horizon — glows through the translucent header
-				    only; the opaque tray below clips it (DESIGN.md, Warm Horizon). */}
-				<div
-					aria-hidden
-					className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[150px] bg-gradient-horizon opacity-90 [-webkit-mask-image:linear-gradient(to_bottom,black_0%,black_34%,transparent_92%)] [mask-image:linear-gradient(to_bottom,black_0%,black_34%,transparent_92%)]"
-				/>
-				<WorkspaceHeader />
-				<div className="relative z-10 min-h-0 flex-1 bg-background">
-					{isMobile ? <MobileSplit tab={tab} /> : <DesktopSplit tab={tab} />}
-				</div>
-				<PublishConfirmDialog />
-			</div>
+			<MotionConfig reducedMotion="user">
+				<ProjectStudio>
+					<WorkspaceHeader />
+					<div className="relative z-10 min-h-0 flex-1">
+						{isMobile ? <MobileSplit tab={tab} /> : <DesktopSplit tab={tab} />}
+					</div>
+					<PublishConfirmDialog />
+				</ProjectStudio>
+			</MotionConfig>
 		</TooltipProvider>
 	);
 }
@@ -131,17 +133,17 @@ function MobileSplit({ tab }: { tab: WorkspaceTab }) {
 					<EditPanel />
 				</div>
 			</div>
-			<WorkspaceMain tab={tab} />
+			<div className="h-full px-1.5 pb-1.5" inert={chatOpen || editing}>
+				<WorkspaceMain tab={tab} />
+			</div>
 		</div>
 	);
 }
 
-// Fixed px, not %: the compact PromptBox composer (hint chip + mic + generate
-// button) needs ~410px to avoid clipping, and % of viewport can't guarantee
-// that on narrower desktop widths the way a floor in px can. 430px is the
-// dc-reference chat-panel width.
+// The default width fits the composer on one line. On a tablet its controls can wrap.
 const DEFAULT_CHAT_WIDTH = "430px";
-const MIN_CHAT_WIDTH = "430px";
+// The smallest desktop split leaves 42 percent of a 768 px screen for the chat.
+const MIN_CHAT_WIDTH = "320px";
 
 function DesktopSplit({ tab }: { tab: WorkspaceTab }) {
 	const { chatOpen, setChatOpenState } = useWorkspace();
@@ -165,6 +167,8 @@ function DesktopSplit({ tab }: { tab: WorkspaceTab }) {
 	return (
 		<ResizablePanelGroup
 			orientation="horizontal"
+			// The iframe must not capture a pointer during a drag across the preview.
+			className="has-[[data-separator=active]]:[&_iframe]:pointer-events-none"
 			defaultLayout={readWorkspacePanelLayout()}
 			onLayoutChanged={(layout, meta) => {
 				// isUserInteraction is only true for a real pointer/keyboard drag —
@@ -200,53 +204,38 @@ function DesktopSplit({ tab }: { tab: WorkspaceTab }) {
 			>
 				{/* Chat and edit panel both stay MOUNTED (CSS toggle) so the
 				    composer draft, chat scroll and streams survive the swap. */}
-				<div className="h-full py-3 ps-3 pe-1">
+				<div className="h-full pe-1">
 					<div className={cn("h-full", editing && "hidden")}>
-						<ChatPane className="rounded-2xl border bg-secondary" />
+						<ChatPane />
 					</div>
 					<div className={cn("h-full", !editing && "hidden")}>
-						<EditPanel className="rounded-2xl border bg-secondary" />
+						<EditPanel className="bg-background" />
 					</div>
 				</div>
 			</ResizablePanel>
-			{/* The handle sits invisibly in the gap between the two cards — no
-			    drawn divider, just a wider hit area that tints while hovered. */}
+			{/* The grip stays clear of the preview corners. */}
 			<ResizableHandle
 				className={cn(
-					"bg-transparent after:rounded-full after:transition-colors data-[separator=active]:after:bg-foreground/20 data-[separator=hover]:after:bg-foreground/15 data-[separator=keyboard]:after:bg-foreground/20",
+					"bg-transparent after:inset-y-auto after:h-9 after:w-[3px] after:rounded-full after:bg-stone/70 after:transition-colors data-[separator=active]:after:bg-ember data-[separator=hover]:after:bg-muted-foreground data-[separator=keyboard]:after:bg-ember",
 					!paneOpen && "hidden",
 				)}
 			/>
 			<ResizablePanel id="main" minSize="40%">
-				<div className={cn("h-full py-3 pe-3", paneOpen ? "ps-1" : "ps-3")}>
-					<WorkspaceMain
-						tab={tab}
-						className="rounded-2xl border bg-secondary"
-					/>
+				<div className={cn("h-full pe-3 pb-3", paneOpen ? "ps-1" : "ps-3")}>
+					<WorkspaceMain tab={tab} />
 				</div>
 			</ResizablePanel>
 		</ResizablePanelGroup>
 	);
 }
 
-function WorkspaceMain({
-	tab,
-	className,
-}: {
-	tab: WorkspaceTab;
-	className?: string;
-}) {
+function WorkspaceMain({ tab }: { tab: WorkspaceTab }) {
 	// Bumping the key remounts the preview iframe — the header's reload
 	// control lives outside PageTab, so the key is owned here.
 	const [pageReloadKey, setPageReloadKey] = useState(0);
 
 	return (
-		<main
-			className={cn(
-				"relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-card",
-				className,
-			)}
-		>
+		<main className="@container/main relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[18px] border bg-card shadow-raised">
 			<MainPaneHeader
 				tab={tab}
 				onReloadPage={() => setPageReloadKey((key) => key + 1)}

@@ -39,6 +39,7 @@ import {
 } from "@wandit/ui/components/tooltip";
 import { type ReactNode, useId, useState } from "react";
 
+import { KeycapButton } from "@/features/landing";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { formatNumber, formatRelativeTime, useTranslation } from "@/lib/i18n";
 import {
@@ -109,27 +110,30 @@ export function PublishPopover({
 			<Tooltip>
 				<TooltipTrigger asChild>
 					<PopoverTrigger asChild>
-						{/* On a phone only the rocket shows, so the pill becomes a 32 px circle. */}
-						{/* The open look keys on aria-expanded: the tooltip on this button overwrites data-state. */}
-						<Button
+						{/* The narrow bar keeps the icon and its accessible label. */}
+						<KeycapButton
+							type="button"
+							size="sm"
 							aria-label={t("appBuilder.publish.cta")}
-							// The one ember key of the bar: a top light and an ember glow. It goes one step down on a press.
-							className="group/publish h-8 gap-1.5 rounded-full font-grotesk font-medium text-[13px] shadow-ember hover:bg-ember-deep active:translate-y-px has-[>svg]:px-2 aria-expanded:bg-ember-deep sm:has-[>svg]:px-4 dark:aria-expanded:bg-primary/90 dark:hover:bg-primary/90"
+							className="group/publish h-8 @min-[440px]/work:px-3 px-2 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none"
 						>
-							<RocketLaunchIcon aria-hidden weight="fill" className="size-4" />
-							<span className="hidden sm:inline">
+							<RocketLaunchIcon
+								aria-hidden
+								weight="duotone"
+								className="size-4"
+							/>
+							<span className="@min-[440px]/work:inline hidden">
 								{t("appBuilder.publish.cta")}
 							</span>
 							<CaretDownIcon
 								aria-hidden
 								weight="bold"
-								className="hidden size-3.5 opacity-75 transition-transform duration-200 group-aria-expanded/publish:rotate-180 motion-reduce:transition-none sm:block"
+								className="@min-[440px]/work:block hidden size-3.5 opacity-75 transition-transform duration-200 group-aria-expanded/publish:rotate-180 motion-reduce:transition-none"
 							/>
-						</Button>
+						</KeycapButton>
 					</PopoverTrigger>
 				</TooltipTrigger>
-				{/* From sm the pill shows its label, so the tooltip names only the bare rocket. */}
-				<TooltipContent side="bottom" className="sm:hidden">
+				<TooltipContent side="bottom">
 					{t("appBuilder.publish.cta")}
 				</TooltipContent>
 			</Tooltip>

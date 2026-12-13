@@ -50,7 +50,7 @@ function TypewriterProjectName({ name }: { name: string }) {
 	}, [name]);
 
 	return (
-		<span dir="auto" className="max-w-44 truncate font-medium">
+		<span dir="auto" className="max-w-64 truncate font-semibold">
 			{displayedName}
 		</span>
 	);
@@ -68,6 +68,7 @@ function statusDotClass(status: ProjectStatus): string {
 	}
 }
 
+/** The menu keeps the current project visible when the list refreshes. */
 export function ProjectSwitcher() {
 	const { t } = useTranslation();
 	const { project, projectId, projectPending } = useWorkspace();
@@ -79,8 +80,13 @@ export function ProjectSwitcher() {
 			<DropdownMenuTrigger asChild>
 				<button
 					type="button"
-					aria-label={t("workspace.switcher.menuLabel")}
-					className="flex h-8 min-w-0 items-center gap-2 rounded-full border border-border bg-background/70 px-3 text-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+					title={project?.name}
+					aria-label={
+						project
+							? `${t("workspace.switcher.menuLabel")} · ${project.name}`
+							: t("workspace.switcher.menuLabel")
+					}
+					className="flex h-8 min-w-0 items-center gap-1.5 rounded-xl px-1.5 text-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-accent sm:px-2"
 				>
 					{projectPending || !project ? (
 						<Skeleton className="h-4 w-28" />
@@ -89,12 +95,12 @@ export function ProjectSwitcher() {
 							<span
 								aria-hidden
 								className={cn(
-									"size-2 shrink-0 rounded-full",
+									"size-1.5 shrink-0 rounded-full",
 									statusDotClass(project.status),
 								)}
 							/>
 							<TypewriterProjectName name={project.name} />
-							<ChevronDown className="size-3 shrink-0 opacity-50" />
+							<ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
 						</>
 					)}
 				</button>

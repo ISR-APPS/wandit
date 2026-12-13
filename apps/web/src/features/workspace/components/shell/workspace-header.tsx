@@ -1,8 +1,7 @@
-// Workspace chrome: brand → dashboard, project switcher, autosave state,
-// referral entry, credits, theme, publish state and account. Workspace tabs live in the main
-// card's header (shell/main-pane-header.tsx), not here. The header is a 52px
-// translucent parchment bar floating over the ambient horizon band that the
-// page layout renders behind it (see pages/workspace-page.tsx).
+/**
+ * WorkspacePage puts the project switcher and account actions above both panes.
+ * The header reads the active chat for feedback and opens the publish popover.
+ */
 
 import { GiftIcon } from "@phosphor-icons/react/Gift";
 import { Link } from "@tanstack/react-router";
@@ -15,7 +14,10 @@ import {
 import { GraduationCap, Zap } from "lucide-react";
 import { useState } from "react";
 
-import { Spark } from "@/components/logo";
+import {
+	ProjectHeaderSpark,
+	ProjectHomeLink,
+} from "@/components/project-studio";
 import { UserMenu } from "@/features/auth";
 import {
 	useBillingModal,
@@ -40,32 +42,14 @@ export function WorkspaceHeader() {
 	const { t } = useTranslation();
 	const { chatId } = useSharedAiChat();
 	return (
-		<header className="relative z-40 flex h-[52px] shrink-0 items-center gap-[11px] border-b bg-background/72 px-4 backdrop-blur-sm">
-			<Tooltip>
-				<TooltipTrigger asChild>
-					<Link
-						to="/dashboard"
-						aria-label={t("workspace.backToDashboard")}
-						className="flex items-center gap-2.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-					>
-						<span className="grid size-[26px] shrink-0 place-items-center rounded-full bg-gradient-ember">
-							<Spark className="size-3.5 text-background" />
-						</span>
-						<span className="hidden font-semibold text-foreground text-lg tracking-[-0.5px] sm:block">
-							wandit
-						</span>
-					</Link>
-				</TooltipTrigger>
-				<TooltipContent side="bottom">
-					{t("workspace.backToDashboard")}
-				</TooltipContent>
-			</Tooltip>
-			<span aria-hidden className="mx-[5px] h-[18px] w-px bg-border" />
-			<WorkspaceSwitcher className="hidden w-44 md:flex" />
+		<header className="studio-bar @container/pagebar relative z-40 flex h-18 shrink-0 items-center gap-1 px-3 sm:gap-2 sm:px-6">
+			<ProjectHomeLink label={t("workspace.backToDashboard")} />
+			<WorkspaceSwitcher className="hidden h-8 w-28 shrink-0 rounded-xl border-0 bg-transparent text-[13px] text-muted-foreground md:flex lg:w-36" />
 			<ProjectSwitcher />
 
-			<div className="ms-auto flex items-center gap-2.5">
-				<span className="hidden items-center gap-[7px] text-[13px] text-muted-foreground md:flex">
+			<ProjectHeaderSpark />
+			<div className="ms-auto flex shrink-0 items-center gap-1 text-muted-foreground sm:gap-1.5">
+				<span className="me-3 hidden items-center gap-1.5 text-xs xl:flex">
 					<span aria-hidden className="size-1.5 rounded-full bg-success" />
 					{t("workspace.autosaved")}
 				</span>
@@ -79,9 +63,13 @@ export function WorkspaceHeader() {
 					</TooltipTrigger>
 					<TooltipContent side="bottom">{t("academy.navLabel")}</TooltipContent>
 				</Tooltip>
-				<FeedbackButton chatId={chatId} />
+				{/* The feedback label stays in its tooltip to leave room for the project name. */}
+				<div className="[&_[data-feedback-widget]>span]:hidden [&_[data-feedback-widget]]:size-8 [&_[data-feedback-widget]]:border-0 [&_[data-feedback-widget]]:px-0">
+					<FeedbackButton chatId={chatId} />
+				</div>
 				<ReferralEntry />
-				<CreditsChip />
+				<span aria-hidden className="mx-1 hidden h-4 w-px bg-border sm:block" />
+				<CreditsChip className="@max-[460px]/pagebar:size-8 max-w-40 justify-center rounded-xl border-transparent bg-muted px-2 tabular-nums hover:border-border sm:max-w-60 @max-[460px]/pagebar:[&>span:not([aria-hidden])]:sr-only [&>span]:truncate" />
 				<TopupButton />
 				<PublishButton />
 				<UserMenu />
@@ -101,21 +89,24 @@ function ReferralEntry() {
 
 	return (
 		<>
-			<Button
-				type="button"
-				variant="ghost"
-				aria-label={t("userReferrals.entry.button")}
-				onClick={() => setIsDialogOpen(true)}
-				// A spark pill, the same height as the upgrade button beside it.
-				// A phone header has no room for it. The user menu has the same entry.
-				className="hidden h-8 gap-1.5 rounded-full bg-spark/25 px-2.5 font-medium text-night hover:bg-spark/40 hover:text-night md:inline-flex xl:px-3.5 dark:bg-spark/15 dark:text-foreground dark:hover:bg-spark/25 dark:hover:text-foreground"
-			>
-				<GiftIcon weight="fill" className="size-4" aria-hidden />
-				{/* Below 1280 px the header has no room for the text, so only the icon shows. */}
-				<span className="hidden xl:inline">
+			<Tooltip>
+				<TooltipTrigger asChild>
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						aria-label={t("userReferrals.entry.button")}
+						onClick={() => setIsDialogOpen(true)}
+						// The account menu also contains this action on phones.
+						className="hidden md:inline-flex"
+					>
+						<GiftIcon weight="duotone" className="size-4" aria-hidden />
+					</Button>
+				</TooltipTrigger>
+				<TooltipContent side="bottom">
 					{t("userReferrals.entry.button")}
-				</span>
-			</Button>
+				</TooltipContent>
+			</Tooltip>
 			<ReferralDialog open={isDialogOpen} onOpenChange={setIsDialogOpen} />
 		</>
 	);
@@ -146,11 +137,12 @@ function TopupButton() {
 			type="button"
 			size="sm"
 			variant="secondary"
-			className="h-8 px-3.5"
+			title={t("workspace.topup")}
+			className="h-8 text-[13px] text-foreground max-lg:size-8 max-lg:has-[>svg]:px-0"
 			onClick={() => openTopup("workspace_header")}
 		>
 			<Zap className="text-ember-text" aria-hidden />
-			{t("workspace.topup")}
+			<span className="max-lg:sr-only">{t("workspace.topup")}</span>
 		</Button>
 	);
 }

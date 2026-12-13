@@ -27,8 +27,7 @@
  * the Security panel, and the scan card of the chat opens that panel.
  * While the host applies a starter template, the preview shows the starter
  * note and no send starts. The chat loads again when that step ends.
- * The page imports studio.css and sets `data-studio` on <html> while it is
- * mounted. That scope gives the workspace its own surfaces, type, and shadows.
+ * ProjectStudio sets the project theme for the page and its menus.
  */
 
 import {
@@ -48,9 +47,9 @@ import { Sheet, SheetContent, SheetTitle } from "@wandit/ui/components/sheet";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import { useIsMobile } from "@wandit/ui/hooks/use-mobile";
 import { cn } from "@wandit/ui/lib/utils";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-
+import { ProjectStudio } from "@/components/project-studio";
 import { hasProjectRole } from "@/features/project-sharing";
 import { useWorkspace } from "@/features/workspaces";
 import { getApiErrorMessage } from "@/lib/api-client";
@@ -98,20 +97,6 @@ import { useBuilderModelPick } from "../lib/use-builder-model-pick";
 import { useBuilderThread } from "../lib/use-builder-thread";
 import { useCloudTabEnabled } from "../lib/use-cloud-tab-enabled";
 import { useDevicePreviewEnabled } from "../lib/use-device-preview-enabled";
-import "../studio.css";
-
-// The desk: cool paper with one faint spark glow over the project controls.
-// The glow sits at the start side, so it moves to the right in RTL. In dark
-// mode the glow is ember. The variables keep one gradient for every theme
-// and direction.
-const DESK_CLASS =
-	"bg-background bg-[radial-gradient(720px_300px_at_var(--desk-glow-x)_-12%,var(--desk-glow),transparent_70%)] [--desk-glow-x:8%] [--desk-glow:rgb(250_171_63/0.14)] rtl:[--desk-glow-x:92%] dark:[--desk-glow:rgb(209_96_34/0.14)]";
-
-// The stage is a white sheet with a navy hairline on the desk. Two short navy
-// shadows lift it: a contact line and one soft drop. In dark mode it is one
-// step lighter than the desk and has no shadow.
-const STAGE_CARD_CLASS =
-	"rounded-[1.5rem] border border-night/[0.07] bg-white shadow-[0_1px_2px_rgb(11_16_51/0.04),0_16px_40px_-24px_rgb(11_16_51/0.22)] dark:border-white/[0.08] dark:bg-sand dark:shadow-none";
 
 export type AppBuilderPageProps = {
 	projectId: string;
@@ -126,15 +111,6 @@ export default function AppBuilderPage({
 }: AppBuilderPageProps) {
 	const { t } = useTranslation();
 	const navigate = useNavigate({ from: "/app/$projectId" });
-	// studio.css reads this attribute. It sits on <html> because Radix portals menus and dialogs to <body>.
-	// A layout effect sets it before the first paint, so the app look never shows for a frame.
-	useLayoutEffect(() => {
-		const root = document.documentElement;
-		root.dataset.studio = "";
-		return () => {
-			delete root.dataset.studio;
-		};
-	}, []);
 	// The route loader filled the project query, so it does not suspend on first paint.
 	const { data: project } = useSuspenseQuery(appProjectQuery(projectId));
 	// The hold of the next turn. A failed read hides the estimate; it never blocks a send.
@@ -389,13 +365,14 @@ export default function AppBuilderPage({
 		setSearch({ chat: chatId }, false);
 	}
 
-	// Product rule: a new conversation needs the editor role, so a viewer gets no create action.
-	const createAndOpenChat = canEdit
-		? () =>
-				createChat.mutate(undefined, {
-					onSuccess: ({ chat }) => openChatById(chat.id),
-				})
-		: undefined;
+	// Only editors can start a chat. Hide the shortcut during creation to prevent two requests from a double click.
+	const createAndOpenChat =
+		canEdit && !createChat.isPending
+			? () =>
+					createChat.mutate(undefined, {
+						onSuccess: ({ chat }) => openChatById(chat.id),
+					})
+			: undefined;
 
 	// Every open or close path (top bar, chat header, drag to zero) goes through here, so the choice persists.
 	function setChatOpenAndStore(open: boolean) {
@@ -419,22 +396,17 @@ export default function AppBuilderPage({
 		setPicked({ projectId, targets: [...targets, target] });
 	}
 
-	// The Secrets panel is a Cloud panel; with the Cloud gate closed the link would land elsewhere.
-	// The More view replaces the details panel, so the panel closes.
-	const openSecrets = showBackendGroup
-		? () => {
-				setIsActivityOpen(false);
-				setSearch({ view: "more", panel: "secrets" }, false);
-			}
-		: undefined;
-
-	// The scan card of the chat opens the stored report. The More view replaces
-	// the details panel, and on a phone the open chat covers the view, so both close.
-	function openSecurityReport() {
+	// Both chat links need the work pane. The activity panel and the phone chat cover it.
+	function openChatPanel(panel: "secrets" | "security") {
 		setIsActivityOpen(false);
 		if (isMobile) setChatOpenAndStore(false);
-		setSearch({ view: "more", panel: "security" }, false);
+		setSearch({ view: "more", panel }, false);
 	}
+
+	// Secrets use the Backend group. Without access, the link would open a different panel.
+	const openSecrets = showBackendGroup
+		? () => openChatPanel("secrets")
+		: undefined;
 
 	// A Security panel turn shows its reply in the chat, so a closed chat opens.
 	function sendSecurityTurn(text: string, mode: "build" | "security_scan") {
@@ -520,7 +492,7 @@ export default function AppBuilderPage({
 			onReconnect={thread.reconnect}
 			onCollapse={() => setChatOpenAndStore(false)}
 			onOpenSecrets={openSecrets}
-			onOpenSecurityReport={openSecurityReport}
+			onOpenSecurityReport={() => openChatPanel("security")}
 			hasOlderMessages={thread.hasOlderMessages}
 			isLoadingOlderMessages={thread.isLoadingOlderMessages}
 			onLoadOlderMessages={thread.loadOlderMessages}
@@ -537,12 +509,7 @@ export default function AppBuilderPage({
 	);
 
 	const mainCard = (
-		<div
-			className={cn(
-				"relative flex h-full min-h-0 flex-col overflow-hidden",
-				STAGE_CARD_CLASS,
-			)}
-		>
+		<div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-[18px] border bg-card shadow-raised">
 			{/* The preview stays mounted across views so the app inside keeps its state. */}
 			<div
 				className={cn(
@@ -630,7 +597,7 @@ export default function AppBuilderPage({
 					onClose={() => setIsActivityOpen(false)}
 					onOpenSecrets={openSecrets}
 					// The panel takes the surface of the stage card it covers.
-					className="absolute inset-0 z-20 bg-white dark:bg-sand"
+					className="absolute inset-0 z-20 bg-card"
 				/>
 			) : null}
 		</div>
@@ -653,6 +620,11 @@ export default function AppBuilderPage({
 		<WorkBar
 			project={project}
 			view={view}
+			mobileChat={
+				isMobile
+					? { isOpen: chatOpen, onOpenChange: setChatOpenAndStore }
+					: undefined
+			}
 			// A view change is a new intent, so it also closes the details panel.
 			onChangeView={(next) => {
 				setIsActivityOpen(false);
@@ -674,10 +646,10 @@ export default function AppBuilderPage({
 
 	return (
 		<TooltipProvider>
-			<div className={cn("flex h-svh flex-col overflow-hidden", DESK_CLASS)}>
+			<ProjectStudio>
 				{isMobile ? (
 					<>
-						<div className="flex h-12 shrink-0 items-center gap-2 px-3">
+						<div className="studio-bar @container/work flex h-18 shrink-0 items-center gap-1 px-3 sm:gap-2 sm:px-6">
 							{projectBar}
 							{workBar}
 						</div>
@@ -685,14 +657,16 @@ export default function AppBuilderPage({
 							{/* On phones the open chat covers the main card. */}
 							<div
 								className={cn(
-									"absolute inset-0 z-30 p-3 pt-0",
-									DESK_CLASS,
+									"absolute inset-0 z-30 bg-background",
 									!chatOpen && "hidden",
 								)}
 							>
 								{chatCard}
 							</div>
-							<main className="min-h-0 min-w-0 flex-1 p-3 pt-0">
+							<main
+								inert={chatOpen}
+								className="min-h-0 min-w-0 flex-1 px-1.5 pb-1.5"
+							>
 								{mainCard}
 							</main>
 						</div>
@@ -715,7 +689,7 @@ export default function AppBuilderPage({
 								side="bottom"
 								showCloseButton={false}
 								aria-describedby={undefined}
-								className="flex h-svh flex-col gap-0 bg-white p-0 dark:bg-sand"
+								className="flex h-dvh flex-col gap-0 bg-card p-0"
 							>
 								{/* Radix needs a dialog title; the panel header shows the same words. */}
 								<SheetTitle className="sr-only">
@@ -765,21 +739,17 @@ export default function AppBuilderPage({
 						>
 							{/* The project controls sit over the chat column and leave with it. */}
 							{/* A collapsed panel keeps the chat mounted at zero width. inert takes its hidden controls out of the tab order. */}
-							<div
-								inert={!chatOpen}
-								className="flex h-full flex-col ps-3 pe-1.5"
-							>
-								<div className="flex h-12 shrink-0 items-center">
+							<div inert={!chatOpen} className="flex h-full flex-col">
+								<div className="studio-bar flex h-18 shrink-0 items-center ps-6 pe-2">
 									{chatOpen ? projectBar : null}
 								</div>
-								<div className="min-h-0 flex-1 pb-3">{chatCard}</div>
+								<div className="min-h-0 flex-1">{chatCard}</div>
 							</div>
 						</ResizablePanel>
-						{/* The handle sits invisibly in the gap between the two columns; it tints while hovered or dragged. */}
-						{/* The tint spans the columns only: it starts below the 48 px bar row and stops at the bottom padding. */}
+						{/* The short grip shows where the user can resize the panes. */}
 						<ResizableHandle
 							className={cn(
-								"bg-transparent after:top-12 after:bottom-3 after:rounded-full after:transition-colors data-[separator=active]:after:bg-foreground/20 data-[separator=hover]:after:bg-foreground/15 data-[separator=keyboard]:after:bg-foreground/20",
+								"bg-transparent after:inset-y-auto after:h-9 after:w-[3px] after:rounded-full after:bg-stone/70 after:transition-colors data-[separator=active]:after:bg-ember data-[separator=hover]:after:bg-muted-foreground data-[separator=keyboard]:after:bg-ember",
 								!chatOpen && "hidden",
 							)}
 						/>
@@ -789,10 +759,10 @@ export default function AppBuilderPage({
 							<div
 								className={cn(
 									"flex h-full flex-col pe-3",
-									chatOpen ? "ps-1.5" : "ps-3",
+									chatOpen ? "ps-2" : "ps-3",
 								)}
 							>
-								<div className="flex h-12 shrink-0 items-center gap-2">
+								<div className="studio-bar @container/work flex h-18 shrink-0 items-center gap-2 pe-3">
 									{chatOpen ? null : projectBar}
 									{workBar}
 								</div>
@@ -801,7 +771,7 @@ export default function AppBuilderPage({
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				)}
-			</div>
+			</ProjectStudio>
 		</TooltipProvider>
 	);
 }

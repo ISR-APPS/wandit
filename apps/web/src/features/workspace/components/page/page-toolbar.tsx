@@ -1,10 +1,7 @@
-// Page tab controls, rendered inside the main card's header (see
-// shell/main-pane-header.tsx): version switcher, generation status, viewport
-// toggle, preview actions, and the WS2 edit-mode toggles — "Cibler"
-// (click-to-target) and "Modifier" (inline editor) — driving the PageEditor
-// context that opens the right-side inspector rail. The toggles derive their
-// disabled state from the REAL page overview query (an actual version must
-// exist and no build may be running), not the mock workspace versions.
+/**
+ * MainPaneHeader shows the version, viewport and edit actions for the page preview.
+ * The workspace store selects the version. The page editor checks mode changes for unsaved edits.
+ */
 
 import { Button } from "@wandit/ui/components/button";
 import {
@@ -34,12 +31,15 @@ import { VersionSwitcher } from "./version-switcher";
 function IconAction({
 	label,
 	onClick,
+	pressed,
 	disabled,
 	className,
 	children,
 }: {
 	label: string;
 	onClick: () => void;
+	/** Only the edit and target buttons keep a mode active. */
+	pressed?: boolean;
 	disabled?: boolean;
 	className?: string;
 	children: React.ReactNode;
@@ -48,14 +48,23 @@ function IconAction({
 		<Tooltip>
 			<TooltipTrigger asChild>
 				<Button
-					variant="outline"
+					variant="ghost"
 					size="icon-sm"
 					aria-label={label}
+					aria-pressed={pressed}
 					onClick={onClick}
 					disabled={disabled}
-					className={cn("size-[30px] text-muted-foreground", className)}
+					className={cn(
+						"size-8 text-muted-foreground hover:text-foreground",
+						pressed !== undefined &&
+							"@min-[1060px]/main:w-auto gap-1.5 @min-[1060px]/main:px-2 text-[13px] aria-pressed:bg-ember/10 aria-pressed:text-ember-text",
+						className,
+					)}
 				>
 					{children}
+					{pressed !== undefined ? (
+						<span className="@min-[1060px]/main:inline hidden">{label}</span>
+					) : null}
 				</Button>
 			</TooltipTrigger>
 			<TooltipContent side="bottom">{label}</TooltipContent>
@@ -63,6 +72,7 @@ function IconAction({
 	);
 }
 
+/** A historical version keeps its preview controls but locks the edit actions. */
 export function PageControls({ onReload }: { onReload: () => void }) {
 	const { t } = useTranslation();
 	const {
@@ -97,9 +107,9 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 					aria-pressed={viewport === target}
 					onClick={() => setViewport(target)}
 					className={cn(
-						"grid h-6 w-[30px] place-items-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+						"grid h-7 w-8 place-items-center rounded-xl text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
 						viewport === target
-							? "bg-background text-foreground shadow-segment"
+							? "bg-night text-spark shadow-key dark:bg-spark dark:text-night"
 							: "hover:text-foreground",
 					)}
 				>
@@ -111,26 +121,33 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 	);
 
 	return (
-		<div className="flex items-center gap-2">
+		<div className="flex flex-wrap items-center justify-center gap-1">
 			{isGenerating ? (
-				<span className="hidden items-center gap-1.5 rounded-full border border-primary/25 bg-primary/5 px-2.5 py-1 font-mono text-[11px] text-primary lg:flex">
-					<Loader2 className="size-3 animate-spin" />
-					{t("workspace.page.generatingTitle", { n: pendingVersionNumber })}
+				<span
+					title={t("workspace.page.generatingTitle", {
+						n: pendingVersionNumber,
+					})}
+					className="flex items-center gap-1.5 rounded-lg bg-ember/10 px-2 py-1 text-ember-text text-xs"
+				>
+					<Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
+					<span className="@max-[990px]/main:sr-only">
+						{t("workspace.page.generatingTitle", { n: pendingVersionNumber })}
+					</span>
 				</span>
 			) : null}
 
 			<VersionSwitcher />
 
-			<div className="flex items-center gap-0.5 rounded-full border border-border bg-muted p-[3px]">
+			<div className="mx-1 flex items-center gap-0.5 rounded-[14px] bg-muted p-0.5">
 				{viewportButton(
 					"desktop",
 					t("workspace.page.viewportDesktop"),
-					<Monitor className="size-3.5" />,
+					<Monitor className="size-4" />,
 				)}
 				{viewportButton(
 					"mobile",
 					t("workspace.page.viewportMobile"),
-					<Smartphone className="size-[13px]" />,
+					<Smartphone className="size-4" />,
 				)}
 			</div>
 			{/* Historical versions keep the controls visible but disabled so the
@@ -152,12 +169,9 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 							!serverActiveVersion ||
 							(isGenerating && editor.mode !== "select")
 						}
-						className={cn(
-							editor.mode === "select" &&
-								"border-primary/40 bg-primary/10 text-primary",
-						)}
+						pressed={editor.mode === "select"}
 					>
-						<Crosshair className="size-3.5" />
+						<Crosshair className="size-4" />
 					</IconAction>
 					<IconAction
 						label={
@@ -173,12 +187,9 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 							!serverActiveVersion ||
 							(isGenerating && editor.mode !== "edit")
 						}
-						className={cn(
-							editor.mode === "edit" &&
-								"border-primary/40 bg-primary/10 text-primary",
-						)}
+						pressed={editor.mode === "edit"}
 					>
-						<Pencil className="size-3.5" />
+						<Pencil className="size-4" />
 					</IconAction>
 				</>
 			) : null}
@@ -189,7 +200,7 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 				disabled={!previewVersion}
 				className="hidden sm:inline-flex"
 			>
-				<RefreshCw className="size-3.5" />
+				<RefreshCw className="size-4" />
 			</IconAction>
 			<IconAction
 				label={t("workspace.page.openInNewTab")}
@@ -197,7 +208,7 @@ export function PageControls({ onReload }: { onReload: () => void }) {
 				disabled={!previewVersion}
 				className="hidden sm:inline-flex"
 			>
-				<ExternalLink className="size-3.5" />
+				<ExternalLink className="size-4" />
 			</IconAction>
 		</div>
 	);

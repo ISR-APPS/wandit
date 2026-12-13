@@ -1,23 +1,16 @@
 /**
- * One on/off row of a model card: an icon badge, a title, a hint, and a
- * switch. The Fast mode row of a locked conversation uses it, in
- * chat/model-lock-chip.tsx. The caller owns the state. The thinking row
- * has three levels, so thinking-level-row.tsx draws it.
+ * The unlocked and locked model menus use this switch for Fast mode.
+ * The caller supplies the selected state and the cost or availability message.
  */
 
 import type { Icon } from "@phosphor-icons/react";
 import { Switch } from "@wandit/ui/components/switch";
 import { cn } from "@wandit/ui/lib/utils";
-import { motion, useReducedMotion } from "motion/react";
-import { useId, useState } from "react";
-
-// Amber while on, like the Fast button of the model picker.
-const ON_BADGE_CLASS = "bg-amber-400/15 text-amber-600 dark:text-amber-400";
-const ON_SWITCH_CLASS = "data-[state=checked]:bg-amber-500";
+import { useId } from "react";
 
 /** Props of one row. The callers pass translated text. */
 export type ModeSwitchRowProps = {
-	/** Phosphor icon of the badge: bold while off, fill while on. */
+	/** Phosphor icon of the badge: regular while off, fill while on. */
 	icon: Icon;
 	title: string;
 	/** The line under the title while the row is available. */
@@ -29,7 +22,7 @@ export type ModeSwitchRowProps = {
 	onCheckedChange: (checked: boolean) => void;
 };
 
-/** Off, the badge is muted. On, the badge and the switch turn amber, and the icon pops once per change. */
+/** An unavailable switch keeps its current state and explains the restriction to keyboard users. */
 export function ModeSwitchRow({
 	icon: BadgeIcon,
 	title,
@@ -38,48 +31,31 @@ export function ModeSwitchRow({
 	checked,
 	onCheckedChange,
 }: ModeSwitchRowProps) {
-	const isReducedMotion = useReducedMotion() === true;
 	const switchId = useId();
 	const hintId = useId();
-	// The popover unmounts the row on close. This state keeps the pop for a change, not for each open.
-	const [hasChanged, setHasChanged] = useState(false);
 	const isAvailable = unavailableHint === undefined;
 	return (
-		<div className="mt-3 flex items-center gap-2.5 border-border/60 border-t pt-3">
-			<motion.span
-				// A new key on each change remounts the badge, so the pop plays once per change.
-				key={checked ? "on" : "off"}
-				initial={
-					isReducedMotion || !checked || !hasChanged ? false : { scale: 0.7 }
-				}
-				animate={{ scale: 1 }}
-				transition={{ type: "spring", stiffness: 520, damping: 18 }}
+		<div className="mt-3 grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1.5 border-t pt-3 first:mt-0 first:border-t-0">
+			<span
 				aria-hidden
 				className={cn(
-					"flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200 motion-reduce:transition-none",
-					checked ? ON_BADGE_CLASS : "bg-muted text-muted-foreground",
-					!isAvailable && "opacity-50",
+					"grid size-7 place-items-center rounded-[10px] transition-colors motion-reduce:transition-none",
+					checked
+						? "bg-spark/25 text-ember-text"
+						: "bg-muted text-muted-foreground",
 				)}
 			>
-				<BadgeIcon weight={checked ? "fill" : "bold"} className="size-4" />
-			</motion.span>
-			<div className="min-w-0 flex-1">
-				<label
-					htmlFor={switchId}
-					className={cn(
-						"block font-grotesk font-semibold text-[13px] leading-tight",
-						isAvailable ? "cursor-pointer" : "text-muted-foreground",
-					)}
-				>
-					{title}
-				</label>
-				<p
-					id={hintId}
-					className="mt-0.5 text-[11px] text-muted-foreground leading-snug"
-				>
-					{unavailableHint ?? hint}
-				</p>
-			</div>
+				<BadgeIcon weight={checked ? "fill" : "regular"} className="size-4" />
+			</span>
+			<label
+				htmlFor={switchId}
+				className={cn(
+					"font-grotesk font-semibold text-sm leading-tight",
+					isAvailable ? "cursor-pointer" : "text-muted-foreground",
+				)}
+			>
+				{title}
+			</label>
 			{/* aria-disabled, not disabled: Tab still reaches the switch, so a screen reader reads the hint that says why. */}
 			<Switch
 				id={switchId}
@@ -87,15 +63,17 @@ export function ModeSwitchRow({
 				aria-disabled={!isAvailable}
 				onCheckedChange={(isChecked) => {
 					if (!isAvailable) return;
-					setHasChanged(true);
 					onCheckedChange(isChecked);
 				}}
 				aria-describedby={hintId}
-				className={cn(
-					"aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-					ON_SWITCH_CLASS,
-				)}
+				className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60 data-[state=checked]:bg-night data-[state=unchecked]:bg-stone dark:data-[state=checked]:bg-spark [&[data-state=checked]_[data-slot=switch-thumb]]:bg-spark dark:[&[data-state=checked]_[data-slot=switch-thumb]]:bg-night [&_[data-slot=switch-thumb]]:bg-white"
 			/>
+			<p
+				id={hintId}
+				className="col-span-full font-sans text-muted-foreground text-xs leading-relaxed"
+			>
+				{unavailableHint ?? hint}
+			</p>
 		</div>
 	);
 }

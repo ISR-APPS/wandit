@@ -57,18 +57,18 @@ export function PanelShell({ panel, children }: PanelShellProps) {
 			)}
 		>
 			<header className="flex items-start gap-4">
-				{/* On a phone the nav strip above already shows the icon, and the title needs the width. */}
+				{/* The nav strip above narrow panels already shows this icon. */}
 				<span
 					aria-hidden
-					className="hidden size-10 shrink-0 place-items-center rounded-[16px] bg-night text-spark shadow-key sm:grid dark:bg-spark dark:text-night"
+					className="@min-[740px]/more:grid hidden size-10 shrink-0 place-items-center rounded-xl border bg-card text-ember-text shadow-raised"
 				>
 					<PanelIcon weight="duotone" className="size-5" />
 				</span>
 				<div className="min-w-0">
-					<h1 className="font-grotesk font-semibold text-[1.5rem] text-night leading-[1.2] tracking-[-0.02em] dark:text-foreground">
+					<h1 className="font-semibold text-foreground text-xl leading-tight tracking-tight rtl:tracking-normal">
 						{title}
 					</h1>
-					<p className="mt-1 max-w-2xl font-sans text-[14px] text-night/60 leading-relaxed dark:text-foreground/60">
+					<p className="mt-1 max-w-2xl text-muted-foreground text-sm leading-relaxed">
 						{description}
 					</p>
 				</div>
@@ -78,13 +78,8 @@ export function PanelShell({ panel, children }: PanelShellProps) {
 	);
 }
 
-/**
- * Face of every card inside a panel: white with a navy hairline and no shadow.
- * The corner is 20 px, the card corner of the app.
- * The card reads on the off-white ground that more-view.tsx puts under the panel.
- */
-export const PANEL_CARD_CLASS =
-	"rounded-[20px] border border-night/[0.08] bg-white dark:border-white/[0.08] dark:bg-white/[0.03]";
+/** The card border separates each section from the tinted panel. */
+export const PANEL_CARD_CLASS = "rounded-xl border bg-card";
 
 /** Title of a card. The Settings and Integrations panels use it. */
 export const PANEL_CARD_TITLE_CLASS =
@@ -102,18 +97,14 @@ export const PANEL_FIELD_LABEL_CLASS =
 export const PANEL_CARD_ROW_CLASS =
 	"border-night/[0.07] border-t dark:border-white/[0.07]";
 
-/**
- * Pill text field of the workspace panels and popovers, for the kit Input and Select trigger. It is 36 px high.
- * The focus ring is a soft ember halo. A Textarea that uses it sets its own corner.
- * The last class keeps the red invalid border in dark mode. The dark border class is stronger than the kit one.
- */
+/** The field and select trigger share a focus ring. Keep the error border on invalid fields. */
 export const PANEL_INPUT_CLASS =
-	"h-9 rounded-full border-night/[0.12] bg-white px-4 shadow-none placeholder:text-night/40 focus-visible:border-primary/50 focus-visible:ring-primary/15 dark:border-white/[0.12] dark:bg-white/[0.04] dark:placeholder:text-foreground/40 dark:aria-invalid:border-destructive";
+	"h-9 rounded-lg border-input bg-card px-3 shadow-none placeholder:text-muted-foreground focus-visible:border-ring/60 focus-visible:ring-ring/15 dark:aria-invalid:border-destructive";
 
 /**
- * Main ember pill of the panels, for the kit Button with the default variant. It has the ember glow of the app.
+ * Primary panel action. Outside the editor the button keeps the rounded ends and shadow of the dashboard.
  * In the workspace the `studio:` classes give it medium 13 px text.
- * A disabled pill turns flat navy-grey, not a faded ember, so it reads as "not yet".
+ * A disabled button has a neutral background.
  */
 export const PANEL_PRIMARY_BUTTON_CLASS =
 	"font-grotesk font-semibold shadow-ember hover:bg-ember-deep active:translate-y-px disabled:bg-night/10 disabled:text-night/40 disabled:opacity-100 disabled:shadow-none dark:hover:bg-primary/90 dark:disabled:bg-white/10 dark:disabled:text-foreground/40 studio:font-medium studio:text-[13px]";
@@ -121,7 +112,7 @@ export const PANEL_PRIMARY_BUTTON_CLASS =
 /**
  * Second action of the panels, for the kit Button with `variant="outline"`: a raised white pill outside the workspace.
  * In the workspace the `studio:` classes make it a flat outline with 13 px text and an ink hover tint.
- * The kit Button gives the pill corner.
+ * The studio theme sets the corner radius.
  */
 export const PANEL_SECONDARY_BUTTON_CLASS =
 	"border-night/[0.1] bg-white font-grotesk font-medium text-night shadow-raised hover:border-night/20 hover:bg-white hover:text-night active:translate-y-px disabled:shadow-none dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground studio:shadow-none studio:hover:border-night/[0.12] studio:hover:bg-night/[0.04] dark:studio:hover:border-white/[0.12] dark:studio:hover:bg-white/[0.08] studio:text-[13px]";
@@ -132,15 +123,15 @@ export const PANEL_SECONDARY_BUTTON_CLASS =
  * Each height repeats the group variant of the kit, because a plain h-10 loses to it.
  */
 export const PANEL_TABS_LIST_CLASS =
-	"rounded-full border-0 bg-night/[0.055] p-1 shadow-well group-data-[orientation=horizontal]/tabs:h-10 dark:bg-white/[0.06] studio:p-0.5 studio:shadow-none studio:group-data-[orientation=horizontal]/tabs:h-8";
+	"rounded-full border-0 bg-night/[0.055] p-1 shadow-well group-data-[orientation=horizontal]/tabs:h-10 dark:bg-white/[0.06] studio:p-0.5 studio:rounded-[14px] studio:shadow-none studio:group-data-[orientation=horizontal]/tabs:h-8";
 
 /**
  * One kit TabsTrigger on PANEL_TABS_LIST_CLASS. The open tab is a night key, a spark key in dark mode.
- * In the workspace each tab is 28 px high with 13 px text. The open tab is a white pill there, like the active segment of shell/segmented-control.tsx.
+ * The workspace tabs match the height and surface of the view switcher.
  * Each shadow class repeats the variant chain of the kit trigger. A shorter class can lose to the shadow it replaces.
  */
 export const PANEL_TABS_TRIGGER_CLASS =
-	"h-8 flex-none rounded-full px-3.5 font-grotesk font-medium text-night/60 hover:text-night data-[state=active]:bg-night data-[state=active]:text-paper group-data-[variant=default]/tabs-list:data-[state=active]:shadow-key dark:text-foreground/60 dark:hover:text-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-spark dark:data-[state=active]:text-night studio:h-7 studio:text-[13px] studio:data-[state=active]:bg-white studio:data-[state=active]:text-night studio:group-data-[variant=default]/tabs-list:data-[state=active]:shadow-raised dark:studio:data-[state=active]:bg-spark";
+	"h-8 flex-none rounded-full px-3.5 font-grotesk font-medium text-night/60 hover:text-night data-[state=active]:bg-night data-[state=active]:text-paper group-data-[variant=default]/tabs-list:data-[state=active]:shadow-key dark:text-foreground/60 dark:hover:text-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-spark dark:data-[state=active]:text-night studio:h-7 studio:rounded-xl studio:text-[13px] studio:data-[state=active]:bg-card studio:data-[state=active]:text-foreground studio:group-data-[variant=default]/tabs-list:data-[state=active]:shadow-raised dark:studio:data-[state=active]:bg-accent dark:studio:data-[state=active]:text-foreground";
 
 /** Text and ground of each chip tone. Each tone keeps its text readable on the white card. */
 const CHIP_TONE_CLASS = {

@@ -39,6 +39,7 @@ function presetMatches(
 	return tokensEqual(effective, preset.values);
 }
 
+/** The active swatch follows the effective colors and fonts, including unsaved changes. */
 export function PresetGrid({
 	effective,
 	colorScheme = null,
@@ -81,14 +82,18 @@ export function PresetGrid({
 							editor.applyTokens({ ...preset.values }, { ...preset.values });
 						}}
 						className={cn(
-							"flex flex-col gap-1.5 rounded-lg border bg-background p-2 text-start transition-[border-color,opacity,filter] hover:border-primary/40 disabled:cursor-not-allowed disabled:opacity-50",
+							"flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-2.5 text-start outline-none transition-[border-color,opacity,filter] hover:border-ember/40 focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50",
 							modeMismatch &&
 								"opacity-45 saturate-50 hover:opacity-80 focus-visible:opacity-100",
-							active && "border-primary ring-1 ring-primary/40",
+							active &&
+								"border-ember bg-spark/10 ring-1 ring-ember/30 dark:border-spark dark:ring-spark/30",
 						)}
 					>
 						<span className="flex items-center gap-1">
-							<span className="min-w-0 flex-1 truncate font-medium text-xs">
+							<span
+								className="min-w-0 flex-1 truncate font-grotesk font-semibold text-[13px]"
+								title={preset.name}
+							>
 								{preset.name}
 							</span>
 							{preset.rtlFriendly ? (
@@ -113,7 +118,7 @@ export function PresetGrid({
 								/>
 							)}
 						</span>
-						<span className="flex h-4 overflow-hidden rounded-sm border border-black/5">
+						<span className="flex h-6 overflow-hidden rounded-[7px] ring-1 ring-foreground/10">
 							{CHIP_TOKENS.map((token) => (
 								<span
 									key={token}

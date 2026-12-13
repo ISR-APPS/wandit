@@ -1,7 +1,6 @@
 /**
  * More view of the app builder: the section nav on the start side and the
- * open panel on the other side. The nav lies on the white stage sheet. The
- * panel lies on the `sand` ground, a cool off-white, so its white cards read on it.
+ * open panel on the other side. The nav moves above the panel when the split leaves little room.
  * Every panel renders inside panel-shell.tsx, which draws its icon tile and
  * its title; a Cloud panel renders through cloud/cloud-panel-content.tsx.
  * The `code` panel is different. The code screen of code/code-view.tsx
@@ -228,16 +227,16 @@ export function MoreView({
 	}
 
 	return (
-		<div className="h-full min-h-0">
+		<div className="@container/more h-full min-h-0">
 			{/* Hidden, not unmounted, while the code screen shows. */}
-			{/* On phones the nav is a strip above the panel. From md it is a column at the start side. */}
+			{/* The panel needs enough room for tables even on a desktop with a wide chat. */}
 			<div
 				className={cn(
-					"h-full min-h-0 flex-col md:flex-row",
+					"h-full min-h-0 @min-[740px]/more:flex-row flex-col",
 					isCodeOpen ? "hidden" : "flex",
 				)}
 			>
-				<div className="shrink-0 overflow-x-auto border-night/[0.07] border-b p-2 md:w-[236px] md:overflow-y-auto md:border-e md:border-b-0 md:p-3 dark:border-white/[0.07]">
+				<div className="scroll-warm @min-[740px]/more:w-52 shrink-0 overflow-x-auto @min-[740px]/more:overflow-y-auto @min-[740px]/more:border-e border-b @min-[740px]/more:border-b-0 @min-[740px]/more:p-3 p-2">
 					<MoreNav
 						kind={project.kind}
 						active={shellPanel}
@@ -245,8 +244,7 @@ export function MoreView({
 						onSelect={selectFromNav}
 					/>
 				</div>
-				{/* The `sand` ground of the panel, one step off the white stage. In dark mode the stage is already sand, so a black shade makes the ground one step deeper. */}
-				<div className="scroll-warm min-w-0 flex-1 overflow-y-auto bg-sand px-4 py-6 sm:px-8 md:px-10 md:py-10 dark:bg-black/15">
+				<div className="scroll-warm min-w-0 flex-1 overflow-y-auto bg-sand @min-[580px]/more:p-7 @min-[960px]/more:p-10 px-4 py-6">
 					<PanelShell panel={shellPanel}>
 						{isCloudPanel(shellPanel) ? (
 							<CloudPanelContent

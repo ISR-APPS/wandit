@@ -80,9 +80,9 @@ const showsCacheTokens =
 // About 24 lines in the bubble. A shorter message shows in full, as before.
 const USER_TEXT_FOLD_MIN_LENGTH = 1_200;
 
-// A soft ink tint with no border and no shadow. The small end corner points at the sender side.
+// The small corner points to the sender side in either reading direction.
 const USER_BUBBLE_CLASS =
-	"max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] rounded-ee-[6px] bg-night/[0.06] px-4 py-2.5 font-sans text-[15px] text-night leading-relaxed dark:bg-white/[0.08] dark:text-foreground";
+	"max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-ee-[5px] bg-bubble px-3.5 py-2.5 text-sm text-foreground leading-[1.55] [overflow-wrap:anywhere]";
 
 /** The text bubble of a user message. A text over `USER_TEXT_FOLD_MIN_LENGTH` chars folds to 12 lines. */
 function UserTextBubble({
@@ -230,7 +230,12 @@ export function ChatMessageView({
 
 	return (
 		<div className="flex flex-col gap-3">
-			<AssistantByline />
+			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+				<AssistantByline />
+				{isDeveloperView ? null : (
+					<SummaryLine message={message} onOpenActivity={onOpenActivity} />
+				)}
+			</div>
 			{isDeveloperView ? (
 				blocksOf(message.parts).map((block) => {
 					// Parts carry no stable id. The index is stable inside one message.
@@ -261,7 +266,6 @@ export function ChatMessageView({
 				})
 			) : (
 				<>
-					<SummaryLine message={message} onOpenActivity={onOpenActivity} />
 					<ImageStrip message={message} onOpenActivity={onOpenActivity} />
 					{/* The steps, the notes, and the summary show in the details panel only. */}
 					{message.parts.map((part, index) => {
@@ -290,7 +294,7 @@ export function ChatMessageView({
 			sources.length > 0 ||
 			receipt !== undefined ? (
 				// min-h-7 is the height of the Copy button, so a footer with only the receipt keeps the same line.
-				<div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
+				<div className="-mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
 					{finalText.trim() !== "" ? <MessageActions text={finalText} /> : null}
 					{sources.length > 0 ? <SourcesButton sources={sources} /> : null}
 					{receipt !== undefined ? (
@@ -305,12 +309,7 @@ export function ChatMessageView({
 	);
 }
 
-/**
- * The production pill that opens the details panel, for example "Worked
- * for 1 min · 6 files changed ›". A white pill with a hairline, so it
- * reads as the one thing to click in a reply. Null when the reply has no
- * step, no note, no thought, and no summary.
- */
+/** The byline links to the activity panel only if the reply has details to show. */
 function SummaryLine({
 	message,
 	onOpenActivity,
@@ -321,20 +320,15 @@ function SummaryLine({
 		<button
 			type="button"
 			onClick={() => onOpenActivity(message.id)}
-			className="group flex h-8 max-w-full items-center gap-2 self-start rounded-full border border-night/[0.08] bg-white ps-1 pe-2.5 text-start font-grotesk font-medium text-[13px] text-night/80 outline-none transition-[color,border-color] duration-150 hover:border-night/[0.16] hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 active:translate-y-px dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-foreground/80 dark:hover:border-white/[0.16] dark:hover:text-foreground"
+			className="group flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-xl px-1.5 text-start text-muted-foreground text-xs tabular-nums outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 		>
-			<span
-				aria-hidden
-				className="grid size-6 shrink-0 place-items-center rounded-full bg-spark/[0.2] text-spark-deep dark:bg-spark/[0.14] dark:text-spark"
-			>
-				<TimerIcon weight="bold" className="size-3.5" />
-			</span>
+			<TimerIcon aria-hidden className="size-3.5 shrink-0" />
 			<span className="min-w-0 truncate">
 				<WorkSummaryLabel summary={summary} />
 			</span>
 			<CaretRightIcon
 				weight="bold"
-				className="size-3 shrink-0 text-night/35 transition-colors group-hover:text-night/70 rtl:-scale-x-100 dark:text-foreground/35 dark:group-hover:text-foreground/70"
+				className="size-3 shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5 rtl:-scale-x-100 rtl:motion-safe:group-hover:-translate-x-0.5"
 				aria-hidden
 			/>
 		</button>
@@ -639,10 +633,10 @@ function ReceiptLine({
 }) {
 	const { t, locale } = useTranslation();
 	return (
-		<p className="flex min-w-0 items-center gap-1.5 font-grotesk text-[12px] text-night/45 tabular-nums dark:text-foreground/45">
+		<p className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs tabular-nums">
 			<LightningIcon
 				weight="fill"
-				className="size-3 shrink-0 text-spark"
+				className="size-3 shrink-0 text-ember dark:text-spark"
 				aria-hidden
 			/>
 			{t("appBuilder.chat.receipt", {
@@ -667,18 +661,14 @@ function ReceiptLine({
 	);
 }
 
-/**
- * The night brand tile with the Spark and the "Wandit" name above a reply,
- * like the logo tile of the dashboard sidebar. working-row.tsx shows it too,
- * before the reply has parts.
- */
+/** The working row and the finished reply use the same mark to keep the author in place. */
 export function AssistantByline() {
 	return (
 		<div className="flex items-center gap-2">
-			<span className="grid size-6 shrink-0 place-items-center rounded-[8px] bg-night shadow-key dark:shadow-none dark:ring-1 dark:ring-white/10">
+			<span className="grid size-[22px] shrink-0 place-items-center rounded-[7px] bg-night shadow-key dark:bg-muted dark:shadow-none dark:ring-1 dark:ring-white/10">
 				<Spark className="size-3.5 text-spark" />
 			</span>
-			<span className="font-grotesk font-medium text-[13px] text-night dark:text-foreground">
+			<span className="font-bold font-grotesk text-foreground text-sm">
 				Wandit
 			</span>
 		</div>
@@ -690,11 +680,11 @@ export function AssistantByline() {
 // Streamdown styles its own tags with Tailwind classes. An attribute selector
 // below is more specific than one class, so these rules win.
 const PROSE_CLASS = cn(
-	"flex flex-col gap-3 break-words font-sans text-[15px] text-night/85 leading-[1.65] dark:text-foreground/85",
+	"flex min-w-0 flex-col gap-2.5 font-sans text-foreground/90 text-sm leading-[1.6] [overflow-wrap:anywhere]",
 	// Bold text and headings in the ink color; headings in the grotesk face.
 	"[&_[data-streamdown=strong]]:font-semibold [&_[data-streamdown=strong]]:text-night dark:[&_[data-streamdown=strong]]:text-foreground",
 	"[&_[data-streamdown^=heading]]:my-0 [&_[data-streamdown^=heading]]:pt-1 [&_[data-streamdown^=heading]]:font-grotesk [&_[data-streamdown^=heading]]:font-semibold [&_[data-streamdown^=heading]]:text-[15px] [&_[data-streamdown^=heading]]:text-night [&_[data-streamdown^=heading]]:leading-snug dark:[&_[data-streamdown^=heading]]:text-foreground",
-	// Heading 1 and heading 2 stand over the 15 px body, so a long reply has a visible outline. Heading 3 keeps the body size.
+	// Larger headings give a long reply a visible outline.
 	// The tag name makes these selectors more specific than the shared heading rule above, so they win in every CSS order.
 	"[&_h1[data-streamdown=heading-1]]:pt-2 [&_h1[data-streamdown=heading-1]]:font-bold [&_h1[data-streamdown=heading-1]]:text-[20px] [&_h2[data-streamdown=heading-2]]:pt-1.5 [&_h2[data-streamdown=heading-2]]:text-[17px]",
 	// Lists: the markers hang outside the text, so a wrapped line aligns with the first one.
@@ -706,9 +696,9 @@ const PROSE_CLASS = cn(
 	// Inline code is a chip. The clone keeps the chip ends on each line of a wrapped value.
 	"[&_[data-streamdown=inline-code]]:rounded-md [&_[data-streamdown=inline-code]]:bg-night/[0.06] [&_[data-streamdown=inline-code]]:box-decoration-clone [&_[data-streamdown=inline-code]]:px-1.5 [&_[data-streamdown=inline-code]]:py-0.5 [&_[data-streamdown=inline-code]]:font-mono [&_[data-streamdown=inline-code]]:text-[0.85em] [&_[data-streamdown=inline-code]]:text-night [&_[data-streamdown=inline-code]]:[overflow-wrap:anywhere] dark:[&_[data-streamdown=inline-code]]:bg-white/[0.08] dark:[&_[data-streamdown=inline-code]]:text-foreground",
 	"[&_[data-streamdown=link]:hover]:decoration-ember [&_[data-streamdown=link]]:font-medium [&_[data-streamdown=link]]:text-ember-text [&_[data-streamdown=link]]:decoration-ember/30 [&_[data-streamdown=link]]:underline-offset-2",
-	// Code blocks and tables sit in a white hairline card, like the message cards on the desk.
-	"[&_[data-streamdown=code-block]]:my-0 [&_[data-streamdown=code-block]]:rounded-[16px] [&_[data-streamdown=code-block]]:border-night/[0.08] [&_[data-streamdown=code-block]]:bg-white dark:[&_[data-streamdown=code-block]]:border-white/[0.08] dark:[&_[data-streamdown=code-block]]:bg-white/[0.04]",
-	"[&_[data-streamdown=table-wrapper]]:my-0 [&_[data-streamdown=table-wrapper]]:rounded-[16px] [&_[data-streamdown=table-wrapper]]:border-night/[0.08] [&_[data-streamdown=table-wrapper]]:bg-white dark:[&_[data-streamdown=table-wrapper]]:border-white/[0.08] dark:[&_[data-streamdown=table-wrapper]]:bg-white/[0.04]",
+	// Code blocks and tables share the border and corners of the message cards.
+	"[&_[data-streamdown=code-block]]:my-0 [&_[data-streamdown=code-block]]:rounded-xl [&_[data-streamdown=code-block]]:border-night/[0.08] [&_[data-streamdown=code-block]]:bg-white dark:[&_[data-streamdown=code-block]]:border-white/[0.08] dark:[&_[data-streamdown=code-block]]:bg-white/[0.04]",
+	"[&_[data-streamdown=table-wrapper]]:my-0 [&_[data-streamdown=table-wrapper]]:rounded-xl [&_[data-streamdown=table-wrapper]]:border-night/[0.08] [&_[data-streamdown=table-wrapper]]:bg-white dark:[&_[data-streamdown=table-wrapper]]:border-white/[0.08] dark:[&_[data-streamdown=table-wrapper]]:bg-white/[0.04]",
 	// The outer card is the one frame: the code body, the table box, and the table lose their own border and fill.
 	"[&_[data-streamdown=code-block-body]]:border-0 [&_[data-streamdown=code-block-body]]:bg-transparent [&_[data-streamdown=code-block-body]]:px-2 [&_[data-streamdown=code-block-body]]:py-1 [&_[data-streamdown=code-block-body]]:text-[12.5px] [&_[data-streamdown=code-block-header]]:px-2 [&_[data-streamdown=code-block-header]]:font-mono",
 	"[&_[data-streamdown=table-wrapper]>div:last-child]:rounded-none [&_[data-streamdown=table-wrapper]>div:last-child]:border-0 [&_[data-streamdown=table-wrapper]>div:last-child]:bg-transparent [&_[data-streamdown=table]]:border-0",

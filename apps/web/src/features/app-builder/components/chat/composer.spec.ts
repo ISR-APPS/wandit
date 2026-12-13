@@ -7,6 +7,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
@@ -91,6 +92,67 @@ afterEach(() => {
 });
 
 describe("Composer", () => {
+	const standard = "deepseek/deepseek-v4.1-flash-1017";
+	const nuclear = "anthropic/claude-opus-5.5";
+	// Equal rates per token make the selected Fast price distinct from both normal prices.
+	const price = (modelId: string, rate: number) => ({
+		modelId,
+		provider: "example",
+		inputUsdPerMTok: rate,
+		outputUsdPerMTok: rate,
+		cacheReadUsdPerMTok: rate,
+		cacheWriteUsdPerMTok: rate,
+	});
+
+	it("keeps keyboard focus in the menu when only one tier is available", async () => {
+		renderComposer({
+			modelPick: {
+				models: [price(standard, 1), price(`${standard}-fast`, 2)],
+				modelId: standard,
+				setModelId: vi.fn(),
+				thinking: "balanced",
+				setThinking: vi.fn(),
+			},
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Model: Standard" }));
+		const fast = await screen.findByRole("switch", { name: "Fast mode" });
+		await waitFor(() => expect(document.activeElement).toBe(fast));
+	});
+
+	it("quotes the Fast price for Nuclear and keeps the current tier until confirmation", async () => {
+		const setModelId = vi.fn();
+		renderComposer({
+			modelPick: {
+				models: [
+					price(standard, 1),
+					price(`${standard}-fast`, 2),
+					price(nuclear, 5),
+					price(`${nuclear}-fast`, 10),
+				],
+				modelId: `${standard}-fast`,
+				setModelId,
+				thinking: "balanced",
+				setThinking: vi.fn(),
+			},
+		});
+		fireEvent.click(
+			screen.getByRole("button", { name: "Model: Standard, Fast mode" }),
+		);
+		const nuclearButton = screen.getByRole("button", { name: /^Nuclear/ });
+		fireEvent.click(nuclearButton);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Nuclear mode",
+			description: /Fast mode.*≈ ×10/,
+		});
+		fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
+		expect(setModelId).not.toHaveBeenCalled();
+		fireEvent.click(nuclearButton);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Launch Nuclear" }),
+		);
+		expect(setModelId).toHaveBeenCalledExactlyOnceWith(`${nuclear}-fast`);
+	});
+
 	it("sends the trimmed draft on Enter and clears it", () => {
 		const { onSend, textarea } = renderComposer();
 		typeAndEnter(textarea, "  Add a login page  ");

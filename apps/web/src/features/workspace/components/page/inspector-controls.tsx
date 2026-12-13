@@ -50,10 +50,13 @@ export function ColorField({
 
 	return (
 		<div className={cn("flex items-center gap-2", className)}>
-			<span className="min-w-0 flex-1 truncate text-foreground/80 text-xs">
+			<span className="min-w-0 flex-1 font-grotesk font-medium text-[13px] text-ink-soft leading-snug [overflow-wrap:anywhere]">
 				{label}
 			</span>
-			<span className="relative size-7 shrink-0 rounded-md border border-border bg-transparent focus-within:ring-2 focus-within:ring-ring/50">
+			<span
+				className="relative size-8 shrink-0 rounded-[10px] border border-foreground/15 bg-muted shadow-raised focus-within:ring-2 focus-within:ring-ring/50"
+				style={{ backgroundColor: hex ?? undefined }}
+			>
 				<input
 					type="color"
 					aria-label={label}
@@ -62,25 +65,17 @@ export function ColorField({
 						setDraft(null);
 						onChange(event.target.value);
 					}}
-					className={cn(
-						"absolute inset-0 size-full cursor-pointer rounded-md bg-transparent p-0.5",
-						hex === null && "opacity-0",
-					)}
+					className="absolute inset-0 size-full cursor-pointer rounded-[10px] opacity-0"
 				/>
-				{hex === null ? (
-					<span
-						aria-hidden
-						className="pointer-events-none absolute inset-1 rounded-sm bg-muted"
-					/>
-				) : null}
 			</span>
 			<Input
 				dir="ltr"
+				aria-label={label}
 				value={draft ?? hex ?? value}
 				onChange={(event) => commitDraft(event.target.value)}
 				onBlur={() => setDraft(null)}
 				spellCheck={false}
-				className="h-7 w-[88px] shrink-0 px-2 font-mono text-xs"
+				className="h-8 w-[96px] shrink-0 rounded-xl bg-card px-2 font-mono text-xs tracking-normal shadow-none md:text-xs dark:bg-card"
 			/>
 		</div>
 	);
@@ -118,7 +113,7 @@ export function FontSelect({
 			<SelectTrigger
 				size="sm"
 				aria-label={ariaLabel}
-				className="w-full text-xs data-[size=sm]:h-8"
+				className="w-full rounded-xl bg-card font-grotesk font-medium text-[13px] shadow-none data-[size=sm]:h-9 dark:bg-card"
 			>
 				<SelectValue placeholder={placeholder} />
 			</SelectTrigger>

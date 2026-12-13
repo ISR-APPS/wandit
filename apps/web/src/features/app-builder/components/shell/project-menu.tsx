@@ -65,20 +65,24 @@ export function ProjectMenu({ project }: ProjectMenuProps) {
 				<Button
 					variant="ghost"
 					// `shrink` beats the kit's shrink-0, so a long name truncates. The cap keeps room for the work controls.
-					className="h-8 min-w-0 max-w-72 shrink gap-2 rounded-full px-3 text-night hover:bg-night/[0.05] hover:text-night aria-expanded:bg-night/[0.07] dark:text-foreground dark:aria-expanded:bg-white/[0.08] dark:hover:bg-white/[0.06] dark:hover:text-foreground"
-					aria-label={t("appBuilder.topBar.projectMenu")}
+					className="h-8 min-w-0 max-w-72 shrink gap-1 px-1 text-foreground @max-[100px]/project:has-[>svg]:px-0 has-[>svg]:px-1 aria-expanded:bg-accent sm:gap-2 sm:has-[>svg]:px-2"
+					title={project.name}
+					aria-label={`${t("appBuilder.topBar.projectMenu")} · ${project.name}`}
 				>
 					<span
-						className="truncate font-grotesk font-medium text-sm"
+						className="truncate font-bold text-[15px] tracking-tight rtl:tracking-normal"
 						dir="auto"
 					>
 						{project.name}
 					</span>
-					<KindChip kind={project.kind} className="hidden sm:inline-flex" />
+					<KindChip
+						kind={project.kind}
+						className="@min-[300px]/project:inline-flex hidden"
+					/>
 					<CaretUpDownIcon
 						aria-hidden
 						weight="bold"
-						className="hidden size-3.5 text-night/45 sm:block dark:text-foreground/45"
+						className="@max-[100px]/project:hidden size-3.5 text-muted-foreground"
 					/>
 				</Button>
 			</PopoverTrigger>
@@ -86,7 +90,7 @@ export function ProjectMenu({ project }: ProjectMenuProps) {
 			<PopoverContent
 				align="start"
 				aria-label={t("appBuilder.topBar.projectMenu")}
-				className="flex max-h-(--radix-popover-content-available-height) w-80 flex-col overflow-hidden p-0"
+				className="flex max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-24px)] flex-col overflow-hidden p-0"
 			>
 				<ProjectList project={project} onClose={() => setIsOpen(false)} />
 			</PopoverContent>
@@ -270,14 +274,14 @@ function KindChip({
 	className,
 }: {
 	kind: AppProjectKind;
-	/** Extra classes: the trigger hides its chip on a phone. */
+	/** The trigger hides this badge when the project name needs the space. */
 	className?: string;
 }) {
 	const { t } = useTranslation();
 	return (
 		<span
 			className={cn(
-				"inline-flex h-5 shrink-0 items-center rounded-full bg-night/[0.05] px-2 font-grotesk font-medium text-[11px] text-night/60 dark:bg-white/[0.07] dark:text-foreground/60",
+				"inline-flex h-5 shrink-0 items-center rounded-md bg-cream/55 px-1.5 font-semibold text-[11px] text-night dark:bg-white/10 dark:text-foreground",
 				className,
 			)}
 		>
