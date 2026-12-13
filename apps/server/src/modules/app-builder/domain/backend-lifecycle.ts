@@ -7,10 +7,23 @@
  * `assertBackendEntitlement` to the locked write of `AppBackendsRepository`.
  * No I/O here.
  */
-import type { SupabaseProjectStatus } from "@wandit/contracts";
+import {
+	CENTI_CREDITS_PER_CREDIT,
+	type SupabaseProjectStatus,
+} from "@wandit/contracts";
 import type { appBackendStatus } from "@wandit/db/schema/app-backends";
 
 import type { CreditOwner } from "../../credits/domain/credit-owner";
+
+/** Whole credits of settled balance that unlock one backend slot for a paid owner (1 USD at 10 credits/USD). */
+export const CREDITS_PER_BACKEND_SLOT = 10;
+
+/** Minimum backend slots a paid owner holds, even with a low or zero settled balance. */
+export const MIN_BACKENDS_PER_PAID_OWNER = 1;
+
+// LIMIT: 50 active backends per paid owner. Upgrade: raise the cap after Supabase org quotas scale.
+/** Maximum backend slots one paid owner holds, regardless of credit balance. */
+export const MAX_BACKENDS_PER_PAID_OWNER = 50;
 
 // One day in milliseconds; every window below counts whole days.
 const DAY_MS = 86_400_000;
@@ -46,14 +59,11 @@ export const BACKEND_DEFAULTS = Object.freeze({
 	 */
 	sweepBatchCap: 500,
 	/**
-	 * Backends a paid owner may hold, by pool kind (spec section 6): a paid
-	 * personal owner gets 1 and a paid team 10. A free owner gets none. Each
-	 * running minute is billed, and the sweep pauses the backends of a payer
-	 * with no credits within about one day. So 10 backends leave at most about
-	 * 8 USD of unpaid hosting, less than the 10 USD top-up that unlocks them.
+	 * Fallback backends a paid owner holds when a caller omits `settledCentiCredits`.
+	 * Both personal and team paid owners default to 10 (one 10 USD / 100-credit top-up).
 	 */
 	backendsPerPaidOwner: Object.freeze({
-		user: 1,
+		user: 10,
 		org: 10,
 	} satisfies Record<CreditOwner["type"], number>),
 });
@@ -202,15 +212,42 @@ export function errorBackendAction(
 	return "wait";
 }
 
+/** Optional payer facts that refine the backend slot limit beyond `isPaidOwner`. */
+export type BackendLimitOptions = {
+	/** True when the pool holds a live Starter pass row in `starter_passes`. Read only when `isPaidOwner` is false. */
+	hasStarterPass?: boolean;
+	/** Settled wallet balance in integer centi-credits, from `CreditsService.getSettledBalance`. Read only when `isPaidOwner` is true. */
+	settledCentiCredits?: number;
+};
+
 /**
- * Backends the pool of `owner` may hold. `isPaidOwner` comes from
- * `PaidOwnerRepository`. The backends service and the project move read it.
+ * Backends the pool of `owner` may hold. `isPaidOwner` comes from `PaidOwnerRepository`.
+ * A free owner gets 0; a Starter pass holder gets 1; a paid owner scales by
+ * `CREDITS_PER_BACKEND_SLOT` settled credits (clamped to MIN..MAX), or falls back to
+ * `BACKEND_DEFAULTS.backendsPerPaidOwner` when `options.settledCentiCredits` is omitted.
  */
 export function backendLimitFor(
 	isPaidOwner: boolean,
 	owner: CreditOwner,
+	options?: BackendLimitOptions,
 ): number {
-	return isPaidOwner ? BACKEND_DEFAULTS.backendsPerPaidOwner[owner.type] : 0;
+	if (!isPaidOwner) {
+		// Product rule: a Starter pass holder gets 1 backend (auto-paused after 1h idle); a free owner gets 0.
+		return options?.hasStarterPass === true ? 1 : 0;
+	}
+	if (options?.settledCentiCredits === undefined) {
+		// Product rule: callers that omit the balance fall back to 10 slots for any paid owner.
+		return BACKEND_DEFAULTS.backendsPerPaidOwner[owner.type];
+	}
+	// Convert integer centi-credits to whole slots (10 whole credits = 1,000 cc per slot).
+	const slotsFromCredits = Math.floor(
+		options.settledCentiCredits /
+			(CREDITS_PER_BACKEND_SLOT * CENTI_CREDITS_PER_CREDIT),
+	);
+	return Math.min(
+		MAX_BACKENDS_PER_PAID_OWNER,
+		Math.max(MIN_BACKENDS_PER_PAID_OWNER, slotsFromCredits),
+	);
 }
 
 /** Answer of `assertBackendEntitlement`: allowed, or the typed refusal. */

@@ -1,6 +1,11 @@
 import { Response, type fetch as undiciFetch } from "undici";
 import { describe, expect, it } from "vitest";
-import { fetchPublicBytes, type PublicFetchLimits } from "./public-fetch";
+import {
+	fetchPublicBytes,
+	isPublicAddress,
+	PrivateAddressError,
+	type PublicFetchLimits,
+} from "./public-fetch";
 
 const IMAGE_LIMITS: PublicFetchLimits = {
 	allowedMediaTypes: ["image/png"],
@@ -133,5 +138,91 @@ describe("fetchPublicBytes", () => {
 				fetchImpl,
 			),
 		).resolves.toMatchObject(expected);
+	});
+
+	it("detects PrivateAddressError through a multi-level Error.cause chain", async () => {
+		const fetchImpl: typeof undiciFetch = async () => {
+			const root = new PrivateAddressError("internal.test");
+			const middle = new Error("connect failed", { cause: root });
+			throw new TypeError("fetch failed", { cause: middle });
+		};
+
+		await expect(
+			fetchPublicBytes(
+				"https://example.com/a.png",
+				IMAGE_LIMITS,
+				undefined,
+				fetchImpl,
+			),
+		).resolves.toEqual({ reason: "private_address", status: "refused" });
+	});
+});
+
+describe("isPublicAddress", () => {
+	it.each([
+		// NAT64 well-known and local-use
+		"64:ff9b::10.0.0.1",
+		"64:ff9b::a00:1",
+		"64:ff9b:1::1",
+		// 6to4 and Teredo
+		"2002:7f00:0001::1",
+		"2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+		// IPv4-compatible, IPv4-mapped, IPv4-translated
+		"::127.0.0.1",
+		"::8.8.8.8",
+		"::ffff:127.0.0.1",
+		"::ffff:8.8.8.8",
+		"0:0:0:0:0:ffff:7f00:1",
+		"::ffff:0:127.0.0.1",
+		// Expanded loopback and unspecified
+		"0000:0000:0000:0000:0000:0000:0000:0001",
+		"0000:0000:0000:0000:0000:0000:0000:0000",
+		"::1",
+		"::",
+		// ULA, link-local, site-local, multicast
+		"fc00::1",
+		"fd12:3456:789a::1",
+		"fe80::1",
+		"fec0::1",
+		"ff02::1",
+		// Documentation, benchmarking, ORCHID / ORCHIDv2
+		"2001:db8::1",
+		"2001:2::1",
+		"2001:10::1",
+		"2001:20::1",
+		// Zone IDs
+		"fe80::1%eth0",
+		"::1%lo0",
+		"2606:4700:4700::1111%eth0",
+		// Reserved IPv4 ranges
+		"0.0.0.1",
+		"10.0.0.1",
+		"100.64.0.1",
+		"127.0.0.1",
+		"169.254.169.254",
+		"172.16.0.1",
+		"192.0.0.1",
+		"192.0.2.1",
+		"192.168.1.1",
+		"198.18.0.1",
+		"198.51.100.1",
+		"203.0.113.1",
+		"224.0.0.1",
+		"240.0.0.1",
+		"255.255.255.255",
+		// Malformed fails closed
+		"not-an-ip",
+	])("blocks non-public address %s", (address) => {
+		expect(isPublicAddress(address)).toBe(false);
+	});
+
+	it.each([
+		"1.1.1.1",
+		"8.8.8.8",
+		"93.184.216.34",
+		"2606:4700:4700::1111",
+		"2001:4860:4860::8888",
+	])("allows public address %s", (address) => {
+		expect(isPublicAddress(address)).toBe(true);
 	});
 });

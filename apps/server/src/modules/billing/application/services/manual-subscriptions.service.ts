@@ -290,7 +290,7 @@ export class ManualSubscriptionsService {
 					tx,
 				);
 				// Cash collected by an admin is real money, so it unlocks the pool like a card top-up.
-				// The customer cash request keeps its 10 USD minimum, so cash never buys the 1 USD pass.
+				// The customer cash request keeps its 10 USD minimum, so cash never buys the 2 USD pass.
 				await this.starterPasses.grantIfAbsent(
 					owner,
 					{ receiptId: receipt.id, source: "offline" },

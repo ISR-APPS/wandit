@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { BuilderTurnRow } from "../modules/app-builder/infrastructure/persistence/builder-turns.repository";
+import {
+	type ActiveTurnCursor,
+	type BuilderTurnRow,
+	RECONCILE_ACTIVE_PAGE_SIZE,
+} from "../modules/app-builder/infrastructure/persistence/builder-turns.repository";
 import { FakeLlmSpendCounters } from "../modules/app-builder/infrastructure/redis/fake-llm-spend-counters";
 import { FakeTurnLock } from "../modules/app-builder/infrastructure/redis/fake-turn-lock";
 import {
@@ -214,5 +218,114 @@ describe("runReconcileBuilderTurns", () => {
 			.filter(([, endedTurnId]) => endedTurnId === undefined)
 			.map(([projectId]) => projectId);
 		expect(promotedProjects).toEqual(promoted);
+	});
+
+	it("paginates past 100 Trigger-owned rows using the cursor from the previous page", async () => {
+		const total = RECONCILE_ACTIVE_PAGE_SIZE + 25;
+		const allRows = Array.from({ length: total }, (_, index) =>
+			turnRow({
+				createdAt: new Date(NOW.getTime() - (200 - index) * 60_000),
+				id: `turn-${String(index + 1).padStart(3, "0")}`,
+				projectId: `project-${index + 1}`,
+				triggerRunId: `run-${index + 1}`,
+			}),
+		);
+		const cursors: Array<ActiveTurnCursor | undefined> = [];
+		const findTriggerOwnedActive = vi.fn(
+			async (_olderThan: Date, cursor?: ActiveTurnCursor) => {
+				cursors.push(cursor);
+				const start =
+					cursor === undefined
+						? 0
+						: allRows.findIndex((row) => row.id === cursor.id) + 1;
+				return allRows.slice(start, start + RECONCILE_ACTIVE_PAGE_SIZE);
+			},
+		);
+		const transition = vi.fn(async () => true);
+
+		const result = await runReconcileBuilderTurns({
+			counters: new FakeLlmSpendCounters(),
+			insertAssistantMessage: async () => {},
+			lock: new FakeTurnLock(),
+			logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+			metering: {
+				findByIdempotencyKeyAnyPayer: vi.fn(async () => null),
+				refund: vi.fn(),
+			},
+			now: () => NOW,
+			promoteNext: vi.fn(async () => {}),
+			retrieveRun: vi.fn(async () => crashed),
+			turns: {
+				findProjectsWithStrandedWaiting: vi.fn(async () => []),
+				findTriggerOwnedActive,
+				transition,
+			},
+		});
+
+		expect(result.ended).toBe(total);
+		expect(findTriggerOwnedActive).toHaveBeenCalledTimes(2);
+		const lastOnFirstPage = allRows[RECONCILE_ACTIVE_PAGE_SIZE - 1];
+		expect(cursors).toEqual([
+			undefined,
+			{ createdAt: lastOnFirstPage?.createdAt, id: lastOnFirstPage?.id },
+		]);
+		expect(transition).toHaveBeenCalledTimes(total);
+	});
+
+	it("ends dead host-owned turns whose run mark expired and skips live host turns", async () => {
+		const deadHost = turnRow({
+			id: "host-dead",
+			projectId: "project-dead",
+			runner: "host",
+			triggerRunId: null,
+		});
+		const liveHost = turnRow({
+			id: "host-live",
+			projectId: "project-live",
+			runner: "host",
+			triggerRunId: null,
+		});
+		const lock = new FakeTurnLock();
+		await lock.acquire("project-dead", "host-dead", 60_000);
+		await lock.acquire("project-live", "host-live", 60_000);
+		const counters = new FakeLlmSpendCounters();
+		const transition = vi.fn(async () => true);
+
+		const result = await runReconcileBuilderTurns({
+			counters,
+			insertAssistantMessage: async () => {},
+			isRunningOnAnyHost: async (turnId) => turnId === "host-live",
+			lock,
+			logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+			metering: {
+				findByIdempotencyKeyAnyPayer: vi.fn(async () => null),
+				refund: vi.fn(),
+			},
+			now: () => NOW,
+			promoteNext: vi.fn(async () => {}),
+			retrieveRun: vi.fn(async () => crashed),
+			turns: {
+				findHostOwnedActive: vi.fn(async () => [deadHost, liveHost]),
+				findProjectsWithStrandedWaiting: vi.fn(async () => []),
+				findTriggerOwnedActive: vi.fn(async () => []),
+				transition,
+			},
+		});
+
+		expect(result).toEqual({
+			ended: 1,
+			failed: 0,
+			skipped: 1,
+			strandedProjects: 0,
+		});
+		expect(transition).toHaveBeenCalledWith(
+			"host-dead",
+			["running"],
+			"failed",
+			expect.objectContaining({ failureCode: "host_lost" }),
+		);
+		expect(counters.revoked.has("host-host-dead")).toBe(true);
+		expect(await lock.holder("project-dead")).toBeNull();
+		expect(await lock.holder("project-live")).toBe("host-live");
 	});
 });

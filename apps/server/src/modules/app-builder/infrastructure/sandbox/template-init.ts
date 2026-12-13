@@ -134,11 +134,13 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 		pinnedArchiveOnly: true,
 	},
 	{
-		// A relative hook path fails open after `cd src` (WANDIT-180).
+		// A relative hook path fails open after `cd src` (WANDIT-180), and
+		// older copies used matcher "*" or lacked git/theme denies.
 		path: ".claude/settings.json",
 		frameworks: [
 			TEMPLATE_PROFILES.web.framework,
 			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
 		],
 		oldSha256: [
 			// web-app at commit 2426225b.
@@ -149,8 +151,33 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 			"8f303450eb4120f47a883ef7e16c30ca6ba9272b4b4b62572aabe2bc477d55a9",
 			// web-app and mobile-app at commit cca4e62c. It has no git restore, stash, or clean deny.
 			"92973d67fab5b79e9b8fa0f0a603acfb01571d295668c1509288c7ebb6d19732",
+			// web-app and mobile-app at commit 3ddcef73. It lacks theme-file denies and uses matcher "*".
+			"2b21da337a5e8fa31230a56afdfcea3297e4acaa89bd84d677bc7eedfcb211a4",
+			// web-app and mobile-app at commit 2062b927. It uses matcher "*".
+			"328a28f3436da3f9759291307b0e476cbcaa87318ada711a075a39772b6da246",
+			// desktop-app at commit 40548c00. It uses matcher "*".
+			"78678b1187926ca97fe94d3c007356fd093c4f13badbb5f04bba74b0058b09a4",
 		],
 		// Every template version ships the hook file that the current copy calls.
+		pinnedArchiveOnly: false,
+	},
+	{
+		// Older hooks failed open on empty/invalid stdin and skipped symlink resolution.
+		path: ".claude/hooks/pre-tool-use.mjs",
+		frameworks: [
+			TEMPLATE_PROFILES.web.framework,
+			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
+		],
+		oldSha256: [
+			// web-app at commit 2426225b.
+			"4a8d6418135f9fdd76f1f2f6b730e658fee2853590765f03338f56dfdbc255ac",
+			// web-app at commit 92710d54.
+			"2ad0d67b23a7971fc84d28ce8126f0cdaa6732ca9f61c59da31017b9cd8d129b",
+			// web-app, mobile-app, and desktop-app at commit c90761e6.
+			"e3be02daf00eee168a570c9da82624363879669b521306bd9955739586802e08",
+		],
+		// The hook uses Node built-ins only and fits every older project version.
 		pinnedArchiveOnly: false,
 	},
 ];

@@ -60,8 +60,20 @@ export type AttachmentCopy = {
 	textPath: string | null;
 };
 
+/**
+ * True when failover hosts for `modelId` reject raw PDF document blocks from Read.
+ * Those models read the sibling `.txt` file instead of raw PDF bytes.
+ */
+function refusesRawPdfRead(modelId: string | undefined): boolean {
+	if (modelId === undefined) {
+		return false;
+	}
+	const normalized = modelId.toLowerCase();
+	return normalized.startsWith("zai/") || normalized.startsWith("deepseek/");
+}
+
 /** The note after one attachment line: how the agent opens the file. */
-function attachmentNoteOf(copy: AttachmentCopy): string {
+function attachmentNoteOf(copy: AttachmentCopy, modelId?: string): string {
 	const kind = attachmentKindOf(copy.mediaType);
 	if (kind === "media") {
 		return "You cannot open video or audio files.";
@@ -69,12 +81,18 @@ function attachmentNoteOf(copy: AttachmentCopy): string {
 	if (copy.path === null) {
 		return "It is not in the sandbox. Use the URL.";
 	}
+	// Failover hosts for zai/ and deepseek/ reject raw PDF document blocks from Read.
+	if (kind === "pdf" && refusesRawPdfRead(modelId)) {
+		return copy.textPath !== null
+			? `Do not Read the raw PDF file. Read its extracted text in ${copy.textPath}.`
+			: "Do not Read the raw PDF file. Its text could not be extracted.";
+	}
 	const readNote =
 		kind === "image" || kind === "pdf" ? "Read the file to see it." : "";
 	const textNote =
 		copy.textPath !== null
 			? `Its text is in ${copy.textPath}.`
-			: kind === "document"
+			: kind === "document" || kind === "pdf"
 				? "Its text could not be extracted."
 				: "";
 	return [readNote, textNote].filter((note) => note !== "").join(" ");
@@ -84,10 +102,13 @@ function attachmentNoteOf(copy: AttachmentCopy): string {
  * The "Attached files" block of the turn prompt: one line per composer
  * attachment with its sandbox path, media type, and URL, then the URL of
  * each answer file. Answer files have their own copy in public/uploads/.
+ * `modelId` selects model-safe PDF instructions when provided.
  */
 export function attachedFilesTextOf(
 	copies: readonly AttachmentCopy[],
 	answerFileUrls: readonly string[],
+	/** Resolved model id of the turn, e.g. `deepseek/deepseek-v3`. Optional for older callers. */
+	modelId?: string,
 ): string {
 	// The block is outside the user tags. The escape stops a URL that fakes a tag.
 	const copyLines = copies.map((copy) => {
@@ -101,7 +122,7 @@ export function attachedFilesTextOf(
 			copy.path === null
 				? `- ${url} (${type})`
 				: `- ${copy.path} (${type}, ${url})`;
-		return `${head}: ${attachmentNoteOf(copy)}`;
+		return `${head}: ${attachmentNoteOf(copy, modelId)}`;
 	});
 	const answerLines = answerFileUrls.map(
 		(url) => `- ${escapeReservedTags(url)}`,

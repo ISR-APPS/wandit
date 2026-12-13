@@ -350,6 +350,8 @@ export function createAnthropicSseUsageParser(
 	options: { collectContent: boolean } = { collectContent: false },
 ): {
 	feed: (chunk: string) => void;
+	/** Parses any trailing buffered frame at EOF when a stream closes without `\n\n`. */
+	flush: () => void;
 	usage: () => LlmTokenUsage;
 	/** Gateway cost from the final `message_delta`; null when it has not arrived or does not parse. */
 	gatewayCost: () => LlmGatewayCost | null;
@@ -410,19 +412,23 @@ export function createAnthropicSseUsageParser(
 			usage = {
 				...usage,
 				inputTokens: start.inputTokens,
+				outputTokens: Math.max(usage.outputTokens, start.outputTokens),
 				cacheReadTokens: start.cacheReadTokens,
 				cacheWriteTokens: start.cacheWriteTokens,
 				cacheWrite5mTokens: start.cacheWrite5mTokens,
 			};
 		}
 		if (parsed.type === "message_delta" && parsed.usage !== undefined) {
-			// `output_tokens` is cumulative; the last delta wins. A delta that
-			// carries input or cache counts (a gateway) also wins over the
-			// zeros of its `message_start`.
+			// `output_tokens` is cumulative; preserve prior count when a later delta
+			// omits it or sends a lower value. A delta that carries input or cache
+			// counts (a gateway) also wins over the zeros of its `message_start`.
 			const cache = parsed.provider_metadata?.anthropic?.usage;
 			usage = {
 				inputTokens: parsed.usage.input_tokens ?? usage.inputTokens,
-				outputTokens: parsed.usage.output_tokens ?? 0,
+				outputTokens:
+					parsed.usage.output_tokens === undefined
+						? usage.outputTokens
+						: Math.max(usage.outputTokens, parsed.usage.output_tokens),
 				cacheReadTokens:
 					cache?.cache_read_input_tokens ??
 					parsed.usage.cache_read_input_tokens ??
@@ -439,21 +445,33 @@ export function createAnthropicSseUsageParser(
 		}
 	}
 
+	function processFrame(frame: string): void {
+		const data = frame
+			.split("\n")
+			.filter((line) => line.startsWith("data:"))
+			.map((line) => line.slice("data:".length).trimStart())
+			.join("\n");
+		if (data.length > 0) {
+			applyEvent(data);
+		}
+	}
+
 	return {
 		feed(chunk: string): void {
-			buffer += chunk;
+			// Normalize CRLF after join so a `\r\n` split across chunks still parses.
+			buffer = (buffer + chunk).replaceAll("\r\n", "\n");
 			const frames = buffer.split("\n\n");
-			// The last piece is incomplete until the next chunk or the end.
+			// The last piece is incomplete until the next chunk or EOF flush.
 			buffer = frames.pop() ?? "";
 			for (const frame of frames) {
-				const data = frame
-					.split("\n")
-					.filter((line) => line.startsWith("data:"))
-					.map((line) => line.slice("data:".length).trimStart())
-					.join("\n");
-				if (data.length > 0) {
-					applyEvent(data);
-				}
+				processFrame(frame);
+			}
+		},
+		flush(): void {
+			if (buffer.length > 0) {
+				const trailing = buffer.replaceAll("\r\n", "\n");
+				buffer = "";
+				processFrame(trailing);
 			}
 		},
 		usage(): LlmTokenUsage {

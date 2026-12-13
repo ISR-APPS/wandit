@@ -54,6 +54,7 @@ import {
 import {
 	baseModelIdOf,
 	llmModelPrice,
+	modelSupports1mContext,
 	priceUsdMicros,
 } from "../../domain/llm-model-prices";
 import {
@@ -74,6 +75,7 @@ import {
 	type LlmProxyRequestWriter,
 } from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import {
+	LLM_PRECALL_RESERVE_MICROS,
 	LLM_PROXY_DAILY_USER_CAP_USD,
 	LLM_RUN_RATE_LIMIT_PER_MINUTE,
 	type LlmRequestAdmission,
@@ -149,6 +151,33 @@ const ANTHROPIC_VERSION_FALLBACK = "2023-06-01";
 // The beta that Claude Code sends for a model id with the `[1m]` suffix.
 const CLAUDE_1M_CONTEXT_BETA = "context-1m-2025-08-07";
 
+// Suffix that requests a 1M context window on models that support it.
+const ONE_MILLION_CONTEXT_SUFFIX = "[1m]";
+
+// 90 s ceiling to receive upstream response headers; prevents hung sockets from pinning a run slot.
+const UPSTREAM_HEADERS_TIMEOUT_MS = 90_000;
+
+// 120 s ceiling between stream chunks; aborts a stalled upstream SSE stream cleanly.
+const UPSTREAM_IDLE_STREAM_TIMEOUT_MS = 120_000;
+
+// 6 h max grace for an expired chat-bound token of a kept-alive sandbox process.
+const EXPIRED_TOKEN_BINDING_GRACE_SECONDS = 6 * 60 * 60;
+
+// 30 s per image-describer call, combined with the client abort signal.
+const IMAGE_DESCRIBER_CALL_TIMEOUT_MS = 30_000;
+
+// Max concurrent image-describer or PDF-extraction calls per request.
+const MAX_CONCURRENT_BLOCK_TEXT_CALLS = 4;
+
+// Approx UTF-8 bytes per token for conservative floor spend on an aborted 200 stream with zero parsed usage.
+const ABORTED_FLOOR_BYTES_PER_TOKEN = 4;
+
+// Claude Code internal helpers (title, compact) call Haiku on Anthropic turns; no escalation to Opus/Sonnet/Fast.
+const ANTHROPIC_HELPER_MODEL_ALLOWLIST: ReadonlySet<string> = new Set([
+	"anthropic/claude-haiku-4-5",
+	"anthropic/claude-haiku-5.5",
+]);
+
 // Run-spend counters outlive the token by one hour. A tail call after a
 // long turn still lands on the same key.
 const RUN_SPEND_TTL_GRACE_SECONDS = 60 * 60;
@@ -157,6 +186,13 @@ const RUN_SPEND_TTL_GRACE_SECONDS = 60 * 60;
 const anthropicRequestBodySchema = z.looseObject({
 	model: z.string().min(1).optional(),
 });
+
+// Tool definitions on `/messages`; only client tools (no `type` or `type: "custom"`) are allowed.
+const anthropicToolsSchema = z.array(
+	z.looseObject({
+		type: z.string().optional(),
+	}),
+);
 
 // One block nested in a `tool_result`. Only its `type` is read; other fields pass through.
 const anthropicInnerBlockSchema = z.looseObject({ type: z.string() });
@@ -246,6 +282,22 @@ const IMAGE_UNREADABLE_CACHE_TTL_SEC = 10 * 60;
 // Takes the place of a document with no text to extract, or of a document that is not a base64 PDF.
 const DOCUMENT_UNREADABLE_TEXT =
 	"[Document omitted: its text could not be extracted, and this model cannot read documents.]";
+
+// Static placeholders on `count_tokens` so token estimates never pay for vision describer calls.
+const IMAGE_COUNT_TOKENS_PLACEHOLDER =
+	"[Image attachment omitted for token count.]";
+const DOCUMENT_COUNT_TOKENS_PLACEHOLDER =
+	"[Document attachment omitted for token count.]";
+
+// Fallback notes for a single 400 retry when an upstream host refuses document or image blocks.
+const HOST_UNSUPPORTED_IMAGE_TEXT =
+	"[Image omitted: this upstream model host does not support image attachments.]";
+const HOST_UNSUPPORTED_DOCUMENT_TEXT =
+	"[Document omitted: this upstream model host does not support document attachments.]";
+
+// Upstream 400 error text indicating a host rejected image or document media blocks.
+const UNSUPPORTED_MEDIA_BLOCK_ERROR =
+	/(?:invalid\s+(?:image|video|document|media)|does not (?:accept|support)\s+(?:image|document|pdf|vision|media)|unsupported\s+(?:image|document|media|file|content)\s*(?:type|block|input|format)?|(?:image|document|pdf)\s+(?:input|blocks?|content)\s+(?:is|are)\s+not\s+supported)/i;
 
 // Marks the `llm_proxy_requests` row of a describer call. The other rows of the turn carry the builder model.
 const IMAGE_DESCRIPTION_ROW_REASON = "image_description";
@@ -388,13 +440,22 @@ export class LlmProxyService {
 		const { claims } = verified;
 
 		// 1b. One Redis round trip reads the revoke flag, the rate window, and
-		// both spend counters. It also marks the request in flight until its
-		// row is written: the turn settle waits for that (Phase 1, report
-		// 6.3), or a turn without a commit could settle before its last row.
+		// both spend counters. It also enforces the concurrency cap, reserves a
+		// pre-call spend hold, and marks the request in flight until its row is
+		// written: the turn settle waits for that (Phase 1, report 6.3).
+		const spendCapsOff = this.env.GENERATION_BILLING_MODE === "off";
+		const skipConcurrency = input.endpoint === "count_tokens";
 		const admission = await this.counters.admitRequest(
 			{
+				capMicros:
+					spendCapsOff || skipConcurrency
+						? undefined
+						: Math.round(claims.capUsd * 1_000_000),
 				chatId: claims.chatId ?? null,
+				reserveMicros:
+					spendCapsOff || skipConcurrency ? 0 : LLM_PRECALL_RESERVE_MICROS,
 				runId: claims.runId,
+				skipConcurrency,
 				userId: claims.userId,
 			},
 			utcDayKey(),
@@ -414,13 +475,28 @@ export class LlmProxyService {
 							: claims.exp,
 					};
 		try {
-			// Security: an expired token passes only for a chat with a live
-			// binding. A kept Claude Code process holds the token of an earlier
-			// turn, and the binding exists only while a turn of that chat runs.
-			// The request then bills to that turn. Every other expired token is dead.
+			// Security: a token may only ride a live chat binding of the same project.
+			if (
+				admission.binding !== null &&
+				admission.binding.projectId !== claims.projectId
+			) {
+				await this.sendError(
+					reply,
+					401,
+					"V2_TOKEN_INVALID",
+					"Invalid or expired run token",
+				);
+				return;
+			}
+			// Security: an expired token passes only for a chat with a live binding,
+			// within the bounded grace window, and never if its own run is explicitly revoked.
+			const expiredSecondsAgo = Math.floor(Date.now() / 1000) - claims.exp;
 			if (
 				verified.isExpired &&
-				(claims.chatId === undefined || admission.binding === null)
+				(claims.chatId === undefined ||
+					admission.binding === null ||
+					admission.tokenRevoked === true ||
+					expiredSecondsAgo > EXPIRED_TOKEN_BINDING_GRACE_SECONDS)
 			) {
 				await this.sendError(
 					reply,
@@ -438,14 +514,17 @@ export class LlmProxyService {
 				startedAt,
 			);
 		} finally {
-			await this.finishInFlight(billedClaims);
+			// Only release in-flight and pending hold when admission actually incremented them.
+			if (admission.countedInFlight !== false) {
+				await this.finishInFlight(billedClaims, admission.reservedMicros ?? 0);
+			}
 		}
 	}
 
 	/**
 	 * Steps 1c to 6 of `proxyAnthropic`: the revoke flag, the model
-	 * allow-list, the disabled list, the turn-model pin, the rate limit,
-	 * both spend caps, then the upstream call.
+	 * allow-list, the disabled list, the turn-model pin, the server-tool
+	 * filter, the rate and concurrency limits, both spend caps, then upstream.
 	 * Every path that writes a row writes it before it returns.
 	 */
 	private async checkAndForward(
@@ -468,9 +547,9 @@ export class LlmProxyService {
 		}
 
 		// 2. Model check (pricing v8 D10): every priced model is open to a paid
-		// owner, and the API does not read `claims.plan`. Step 2c keeps a pool
-		// with no top-up on its turn model. An absent model means
-		// the deploy default. A named model with no price row gets a 403 and a
+		// owner, and the API does not read `claims.plan`. Step 2c keeps each
+		// turn pinned to its allowed model. An absent model means the deploy
+		// default. A named model with no price row gets a 403 and a
 		// `model_denied` row here. Claude Code resolves its aliases to dated
 		// bare ids (`claude-haiku-4-5-20251001`); normalize them onto the
 		// `anthropic/...` price ids before the check.
@@ -478,7 +557,7 @@ export class LlmProxyService {
 		const requestedModel =
 			bodyJson?.model === undefined
 				? undefined
-				: normalizeInboundModelId(bodyJson.model);
+				: normalizeRequestedModelId(bodyJson.model);
 		const defaultModel = this.requireEnv("V2_DEFAULT_MODEL");
 		if (
 			requestedModel !== undefined &&
@@ -512,27 +591,45 @@ export class LlmProxyService {
 			return;
 		}
 
-		// 2c. Security check. For a turn model that is not Claude, the harness
-		// pins every Claude Code alias to the turn model. A call to another
-		// model is then not a harness call: a Bash curl with the run token can
-		// send it. The pin also keeps a pool with no top-up on its standard
-		// turn model (founder rule, 2026-11-22). The message is not the step 2
-		// text: `SESSION_BOUND_FAILURE_PATTERN` matches that text and resets
-		// the session.
-		if (
-			claims.model !== undefined &&
-			!isAnthropicModel(claims.model) &&
-			baseModelIdOf(modelId) !== baseModelIdOf(claims.model)
-		) {
-			await this.reject(reply, claims, input, startedAt, {
-				status: 403,
-				code: "V2_MODEL_DENIED",
-				message: "This run may not call that model",
-				reason: `turn_model:${modelId}`,
-				rowStatus: "model_denied",
-				headers: { "x-should-retry": "false" },
-			});
-			return;
+		// 2c. Security check: enforce the turn-model pin on every provider.
+		// Non-Anthropic turns allow the base tier model and its Fast row.
+		// Anthropic turns allow only the pinned model (with or without `[1m]`
+		// when eligible) plus the small Haiku helper allowlist so a sandbox
+		// cannot escalate from Haiku/Sonnet to Opus or Fast.
+		if (claims.model !== undefined) {
+			const pinnedModel = normalizeRequestedModelId(claims.model);
+			const modelAllowed = isAnthropicModel(pinnedModel)
+				? modelId === pinnedModel ||
+					ANTHROPIC_HELPER_MODEL_ALLOWLIST.has(modelId)
+				: baseModelIdOf(modelId) === baseModelIdOf(pinnedModel);
+			if (!modelAllowed) {
+				await this.reject(reply, claims, input, startedAt, {
+					status: 403,
+					code: "V2_MODEL_DENIED",
+					message: "This run may not call that model",
+					reason: `turn_model:${modelId}`,
+					rowStatus: "model_denied",
+					headers: { "x-should-retry": "false" },
+				});
+				return;
+			}
+		}
+
+		// 2d. Security check: block unbilled provider-side server tools (web_search,
+		// web_fetch, code_execution, etc.) on `/messages`; only custom/client tools pass.
+		if (input.endpoint === "messages" && bodyJson?.tools !== undefined) {
+			const disallowedToolType = findDisallowedServerToolType(bodyJson.tools);
+			if (disallowedToolType !== null) {
+				await this.reject(reply, claims, input, startedAt, {
+					status: 400,
+					code: "V2_SERVER_TOOL_DENIED",
+					message: "Provider server tools are not allowed",
+					reason: `server_tool:${disallowedToolType}`,
+					rowStatus: "model_denied",
+					headers: { "x-should-retry": "false" },
+				});
+				return;
+			}
 		}
 
 		// 3. Per-run request rate limit, a fixed one-minute window. The
@@ -549,15 +646,32 @@ export class LlmProxyService {
 			return;
 		}
 
+		// 3b. Per-run concurrency cap: blocks parallel streaming bursts from a sandbox.
+		if (admission.concurrencyExceeded === true) {
+			await this.reject(reply, claims, input, startedAt, {
+				status: 429,
+				code: "V2_RATE_LIMITED",
+				message: "Too many concurrent requests for this run",
+				reason: "concurrency_limit",
+				rowStatus: "rate_limited",
+				headers: { "retry-after": "5" },
+			});
+			return;
+		}
+
 		// GENERATION_BILLING_MODE=off is the local test mode. It skips both
 		// spend caps, so a long build runs to its end. The env schema refuses
 		// `off` when NODE_ENV=production.
 		const spendCapsOff = this.env.GENERATION_BILLING_MODE === "off";
 
-		// 4. Per-run spend cap from the token claims.
+		// 4. Per-run spend cap from the token claims (plus atomic pending holds).
 		// UNIT: claims carry USD; counters carry micros.
 		const capMicros = Math.round(claims.capUsd * 1_000_000);
-		if (!spendCapsOff && admission.runSpendMicros >= capMicros) {
+		if (
+			!spendCapsOff &&
+			(admission.capReservedExceeded === true ||
+				admission.runSpendMicros >= capMicros)
+		) {
 			await this.reject(reply, claims, input, startedAt, {
 				status: 402,
 				code: "V2_RUN_CAP_REACHED",
@@ -586,7 +700,17 @@ export class LlmProxyService {
 			return;
 		}
 
-		const upstreamResult = upstreamFor(modelId, this.env, bodyJson?.model);
+		const inboundModel = bodyJson?.model;
+		const inboundModelForUpstream =
+			inboundModel?.endsWith(ONE_MILLION_CONTEXT_SUFFIX) &&
+			modelSupports1mContext(modelId)
+				? inboundModel.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length)
+				: inboundModel;
+		const upstreamResult = upstreamFor(
+			modelId,
+			this.env,
+			inboundModelForUpstream,
+		);
 		if (!upstreamResult.ok) {
 			throw new ServiceUnavailableException({
 				code: "V2_ENV_MISSING",
@@ -616,12 +740,15 @@ export class LlmProxyService {
 	}
 
 	/**
-	 * Ends the in-flight mark of an admitted request. A Redis failure only
-	 * logs: the mark expires on its TTL and the settle wait is bounded.
+	 * Ends the in-flight mark and releases any pending spend hold of an
+	 * admitted request. A Redis failure only logs: the keys expire on TTL.
 	 */
-	private async finishInFlight(claims: LlmProxyTokenClaims): Promise<void> {
+	private async finishInFlight(
+		claims: LlmProxyTokenClaims,
+		reservedMicros = 0,
+	): Promise<void> {
 		try {
-			await this.counters.finishRequest(claims.runId);
+			await this.counters.finishRequest(claims.runId, reservedMicros);
 		} catch (error) {
 			this.logger.error(
 				`In-flight finish failed for run ${claims.runId}`,
@@ -691,6 +818,14 @@ export class LlmProxyService {
 		if (blocks.length === 0) {
 			return null;
 		}
+		// `count_tokens` is a free pre-flight check: skip vision describer and PDF extraction.
+		if (input.endpoint === "count_tokens") {
+			return withTextInPlaceOfBlocks(parsed.data, (block) =>
+				block.type === "image"
+					? IMAGE_COUNT_TOKENS_PLACEHOLDER
+					: DOCUMENT_COUNT_TOKENS_PLACEHOLDER,
+			);
+		}
 		// Keyed by the block object: the rewrite below walks the same parsed objects.
 		const sourceOfBlock = new Map<AnthropicInnerBlock, BlockSource>();
 		const sourceBySha = new Map<string, BlockSource>();
@@ -702,18 +837,29 @@ export class LlmProxyService {
 			}
 		}
 		const texts = await this.blockTexts.getMany([...sourceBySha.keys()]);
-		// The new blocks of one request load in parallel, so the request waits for the slowest one only.
-		// LIMIT: no cap on parallel describer calls; a first request with 30 new images makes 30 calls.
-		// Upgrade: a small pool of concurrent calls.
+		// Cap concurrent describer and PDF calls so one request cannot burst upstream.
+		const missing = [...sourceBySha.values()].filter(
+			(source) => !texts.has(source.sha256),
+		);
+		let nextIndex = 0;
+		const workerCount = Math.min(
+			MAX_CONCURRENT_BLOCK_TEXT_CALLS,
+			missing.length,
+		);
 		await Promise.all(
-			[...sourceBySha.values()]
-				.filter((source) => !texts.has(source.sha256))
-				.map(async (source) => {
+			Array.from({ length: workerCount }, async () => {
+				while (nextIndex < missing.length) {
+					const source = missing[nextIndex];
+					nextIndex += 1;
+					if (source === undefined || input.abortSignal.aborted) {
+						break;
+					}
 					texts.set(
 						source.sha256,
 						await this.blockTextOf(source, input, claims),
 					);
-				}),
+				}
+			}),
 		);
 		return withTextInPlaceOfBlocks(parsed.data, (block) => {
 			const source = sourceOfBlock.get(block);
@@ -760,9 +906,15 @@ export class LlmProxyService {
 		}
 		let description: ImageDescription;
 		try {
+			// Combine client abort and a 30 s per-call deadline so cancelled requests stop describing.
+			const describeSignal = AbortSignal.any([
+				input.abortSignal,
+				AbortSignal.timeout(IMAGE_DESCRIBER_CALL_TIMEOUT_MS),
+			]);
 			description = await this.imageDescriber.describe(
 				{ mediaType: source.mediaType, bytes: source.bytes },
 				{ userId: claims.userId, organizationId: claims.workspaceId },
+				describeSignal,
 			);
 		} catch (error) {
 			// LIMIT: a call that failed after the provider read the image writes no row,
@@ -986,13 +1138,22 @@ export class LlmProxyService {
 			headers.authorization = `Bearer ${upstream.apiKey}`;
 		}
 
+		// Bound only the headers wait to 90 s; clear the timer once headers arrive so long SSE streams survive.
+		const headersController = new AbortController();
+		const headersTimer = setTimeout(() => {
+			headersController.abort(new Error("Upstream headers timeout"));
+		}, UPSTREAM_HEADERS_TIMEOUT_MS);
+		const fetchSignal = AbortSignal.any([
+			input.abortSignal,
+			headersController.signal,
+		]);
 		let upstreamResponse: Response;
 		try {
 			upstreamResponse = await this.upstreamFetch(url, {
 				method: "POST",
 				headers,
 				body: forwardBody,
-				signal: input.abortSignal,
+				signal: fetchSignal,
 			});
 		} catch (error) {
 			await this.failBeforeReply(
@@ -1006,6 +1167,8 @@ export class LlmProxyService {
 				error,
 			);
 			return;
+		} finally {
+			clearTimeout(headersTimer);
 		}
 
 		const responseHeaders = passthroughHeaders(upstreamResponse.headers);
@@ -1020,8 +1183,8 @@ export class LlmProxyService {
 
 		if (!upstreamResponse.ok) {
 			// The upstream refused or failed: its status and body go back
-			// unchanged, and the row records `upstream_<status>`. One exception
-			// is below.
+			// unchanged, and the row records `upstream_<status>`. Exceptions
+			// for single retries and 402 scrubbing are below.
 			let body: Buffer;
 			try {
 				body = Buffer.from(await upstreamResponse.arrayBuffer());
@@ -1052,8 +1215,8 @@ export class LlmProxyService {
 				upstream.provider === "anthropic" &&
 				INVALID_THINKING_SIGNATURE.test(errorText)
 			) {
-				const messages = withoutEarlierThinking(bodyJson?.messages);
-				if (messages !== null) {
+				const retryWithoutThinking = withoutEarlierThinking(bodyJson?.messages);
+				if (retryWithoutThinking !== null) {
 					this.logger.warn(
 						`Retrying without earlier thinking blocks for run ${claims.runId}`,
 						errorText.slice(0, 300),
@@ -1066,7 +1229,36 @@ export class LlmProxyService {
 						modelId,
 						bodyJson,
 						startedAt,
-						messages,
+						retryWithoutThinking,
+					);
+					return;
+				}
+			}
+			// Failover hosts sometimes reject document or image blocks with 400.
+			// Retry once with clear text fallback notes in place of the rejected blocks.
+			if (
+				retryMessages === null &&
+				upstreamResponse.status === 400 &&
+				UNSUPPORTED_MEDIA_BLOCK_ERROR.test(errorText)
+			) {
+				const retryWithoutMedia = fallbackUnsupportedMediaMessages(
+					messages ?? bodyJson?.messages,
+					errorText,
+				);
+				if (retryWithoutMedia !== null) {
+					this.logger.warn(
+						`Retrying without unsupported media blocks for run ${claims.runId}`,
+						errorText.slice(0, 300),
+					);
+					await this.forwardAndAccount(
+						input,
+						reply,
+						claims,
+						upstream,
+						modelId,
+						bodyJson,
+						startedAt,
+						retryWithoutMedia,
 					);
 					return;
 				}
@@ -1078,12 +1270,23 @@ export class LlmProxyService {
 				upstreamResponse.status === 429 &&
 				upstream.provider === PAPER_INSTRUMENTS_PROVIDER &&
 				errorText.includes("insufficient_quota");
-			reply.writeHead(
-				isPaperQuotaEmpty ? 402 : upstreamResponse.status,
-				responseHeaders,
-			);
-			await reply.write(body);
-			reply.end();
+			if (upstreamResponse.status === 402) {
+				// Security: scrub raw upstream 402 bodies (e.g. gateway balance details) into a clean 503.
+				await this.sendError(
+					reply,
+					503,
+					"V2_UPSTREAM_UNAVAILABLE",
+					"AI provider is temporarily unavailable",
+					{ "x-should-retry": "false" },
+				);
+			} else {
+				reply.writeHead(
+					isPaperQuotaEmpty ? 402 : upstreamResponse.status,
+					responseHeaders,
+				);
+				await reply.write(body);
+				reply.end();
+			}
 			// A log search by status finds an empty gateway balance (402) or a
 			// rate or spend limit (429). 300 chars of the body name the cause.
 			this.logger.error(
@@ -1167,6 +1370,7 @@ export class LlmProxyService {
 				forwardBody,
 				error,
 				upstreamRequestId,
+				true,
 			);
 			return;
 		}
@@ -1185,6 +1389,7 @@ export class LlmProxyService {
 				this.langfuse === null ? null : messageFromAnthropicJson(json),
 				upstreamRequestId,
 				gatewayCostFromAnthropicJson(json),
+				true,
 			);
 			return;
 		}
@@ -1203,6 +1408,7 @@ export class LlmProxyService {
 			message: this.langfuse === null ? null : messageFromAnthropicJson(json),
 			upstreamErrorBody: null,
 			gatewayCost: gatewayCostFromAnthropicJson(json),
+			upstreamAccepted: true,
 		});
 	}
 
@@ -1243,7 +1449,10 @@ export class LlmProxyService {
 		let streamFailed = false;
 		try {
 			for (;;) {
-				const { done, value } = await reader.read();
+				const { done, value } = await readWithIdleTimeout(
+					reader,
+					UPSTREAM_IDLE_STREAM_TIMEOUT_MS,
+				);
 				if (done || value === undefined) {
 					break;
 				}
@@ -1275,6 +1484,12 @@ export class LlmProxyService {
 			reader.releaseLock();
 			reply.end();
 		}
+		// Flush multi-byte UTF-8 tail and any trailing SSE frame without `\n\n` at EOF.
+		const tail = decoder.decode();
+		if (tail.length > 0) {
+			parser.feed(tail);
+		}
+		parser.flush();
 		// LIMIT: on api.anthropic.com, Paper, and OpenRouter, an aborted or dead
 		// stream bills only the counts seen before its end, often 0 output
 		// tokens. These hosts have no cost lookup per request.
@@ -1315,6 +1530,7 @@ export class LlmProxyService {
 			message: parser.message(),
 			upstreamErrorBody: null,
 			gatewayCost: parser.gatewayCost(),
+			upstreamAccepted: true,
 		});
 	}
 
@@ -1336,6 +1552,8 @@ export class LlmProxyService {
 		upstreamRequestId?: string,
 		// Gateway cost of a buffered body that arrived before the abort.
 		gatewayCost?: LlmGatewayCost | null,
+		// True when upstream already returned HTTP 200 headers before the abort.
+		upstreamAccepted = false,
 	): Promise<void> {
 		reply.end();
 		await this.finish(input, claims, upstream, modelId, {
@@ -1348,6 +1566,7 @@ export class LlmProxyService {
 			message,
 			upstreamErrorBody: null,
 			gatewayCost,
+			upstreamAccepted,
 		});
 	}
 
@@ -1366,6 +1585,7 @@ export class LlmProxyService {
 		forwardedBody: Buffer,
 		error: unknown,
 		upstreamRequestId?: string,
+		upstreamAccepted = false,
 	): Promise<void> {
 		if (input.abortSignal.aborted) {
 			// LIMIT: the upstream may have billed a call whose answer never
@@ -1382,6 +1602,8 @@ export class LlmProxyService {
 				forwardedBody,
 				null,
 				upstreamRequestId,
+				null,
+				upstreamAccepted,
 			);
 			return;
 		}
@@ -1509,6 +1731,8 @@ export class LlmProxyService {
 			// Real cost from `provider_metadata.gateway`. Only a 2xx answer that
 			// reached its final event has it. When present, the row bills it.
 			gatewayCost?: LlmGatewayCost | null | undefined;
+			// True when upstream returned HTTP 200 headers before completion or abort.
+			upstreamAccepted?: boolean | undefined;
 		},
 	): Promise<void> {
 		// A forwarded model always has a price row: the service rejects
@@ -1522,6 +1746,20 @@ export class LlmProxyService {
 			input.endpoint === "count_tokens"
 				? 0
 				: (result.gatewayCost?.usdMicros ?? tableUsdMicros);
+		// Security: stop `$0` spend-cap bypass when a client aborts after upstream 200 headers
+		// before `message_delta` arrives. Charge a conservative input floor to Redis counters
+		// while leaving `gatewayUsdMicros` null so reconcile settles the exact gateway cost.
+		const spendCounterMicros =
+			usdMicros > 0
+				? usdMicros
+				: input.endpoint === "messages" &&
+						result.status === "client_aborted" &&
+						result.upstreamAccepted === true
+					? estimateAbortedInputFloorMicros(
+							modelId,
+							result.forwardedBody.byteLength,
+						)
+					: 0;
 		// Langfuse gets each Messages call before the row insert, so a failed
 		// insert still traces. The proxy skips count_tokens: Langfuse would
 		// count its input twice. send() never throws and never waits.
@@ -1581,8 +1819,8 @@ export class LlmProxyService {
 				tags: { feature: "llm-proxy", runId: claims.runId },
 			});
 		}
-		if (usdMicros > 0) {
-			await this.addSpend(claims, usdMicros);
+		if (spendCounterMicros > 0) {
+			await this.addSpend(claims, spendCounterMicros);
 		}
 		this.logger.log({
 			event: "llm_proxy_request",
@@ -1708,39 +1946,7 @@ function withTextInPlaceOfBlocks(
 	messages: AnthropicMessages,
 	textOf: (block: AnthropicInnerBlock) => string,
 ): AnthropicMessages {
-	const textBlockFor = (block: AnthropicInnerBlock) => {
-		const cacheControl = cacheControlSchema.safeParse(block);
-		return {
-			type: "text",
-			text: textOf(block),
-			...(cacheControl.success
-				? { cache_control: cacheControl.data.cache_control }
-				: {}),
-		};
-	};
-	return messages.map((message) => {
-		if (!Array.isArray(message.content)) {
-			return message;
-		}
-		const content = message.content.map((block) => {
-			if (isImageOrDocument(block)) {
-				return textBlockFor(block);
-			}
-			if (
-				Array.isArray(block.content) &&
-				block.content.some(isImageOrDocument)
-			) {
-				return {
-					...block,
-					content: block.content.map((inner) =>
-						isImageOrDocument(inner) ? textBlockFor(inner) : inner,
-					),
-				};
-			}
-			return block;
-		});
-		return { ...message, content };
-	});
+	return withTextInPlaceOfSelectedBlocks(messages, isImageOrDocument, textOf);
 }
 
 /**
@@ -1929,6 +2135,140 @@ function withoutModelSentences(text: string): string {
 	return text
 		.replace(MODEL_SENTENCE, "")
 		.replace(KNOWLEDGE_CUTOFF_SENTENCE, "");
+}
+
+// Normalizes a bare Claude id and strips `[1m]` when the model supports 1M context.
+function normalizeRequestedModelId(rawModelId: string): string {
+	const has1mSuffix = rawModelId.endsWith(ONE_MILLION_CONTEXT_SUFFIX);
+	const baseRaw = has1mSuffix
+		? rawModelId.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length)
+		: rawModelId;
+	const normalized = normalizeInboundModelId(baseRaw);
+	if (has1mSuffix && !modelSupports1mContext(normalized)) {
+		return `${normalized}${ONE_MILLION_CONTEXT_SUFFIX}`;
+	}
+	return normalized;
+}
+
+// Returns the first disallowed provider server tool type in `body.tools`, or null.
+function findDisallowedServerToolType(tools: unknown): string | null {
+	const parsed = anthropicToolsSchema.safeParse(tools);
+	if (!parsed.success) {
+		return null;
+	}
+	for (const tool of parsed.data) {
+		if (tool.type !== undefined && tool.type !== "custom") {
+			return tool.type;
+		}
+	}
+	return null;
+}
+
+// Conservative input-token cost floor in USD micros for a client abort after HTTP 200.
+function estimateAbortedInputFloorMicros(
+	modelId: string,
+	forwardedBodyBytes: number,
+): number {
+	const estimatedInputTokens = Math.max(
+		1,
+		Math.ceil(forwardedBodyBytes / ABORTED_FLOOR_BYTES_PER_TOKEN),
+	);
+	return (
+		priceUsdMicros(modelId, {
+			inputTokens: estimatedInputTokens,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			cacheWrite5mTokens: 0,
+		}) ?? 0
+	);
+}
+
+// Reads one stream chunk with a bounded idle timeout so stalled upstreams fail cleanly.
+async function readWithIdleTimeout(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	timeoutMs: number,
+): ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeoutPromise = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			void reader.cancel().catch(() => {
+				// The stream is already closed or broken.
+			});
+			reject(new Error("Upstream stream idle timeout"));
+		}, timeoutMs);
+	});
+	try {
+		return await Promise.race([reader.read(), timeoutPromise]);
+	} finally {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+		}
+	}
+}
+
+// Converts rejected `document` (and `image` when named) blocks into text notes for one 400 retry.
+function fallbackUnsupportedMediaMessages(
+	messages: unknown,
+	errorText: string,
+): AnthropicMessages | null {
+	const parsed = anthropicMessagesSchema.safeParse(messages);
+	if (!parsed.success) {
+		return null;
+	}
+	const rejectsImages = /image|vision|media/i.test(errorText);
+	const rejectsDocuments =
+		/document|pdf|media|file/i.test(errorText) || !rejectsImages;
+	const shouldReplace = (block: { type: string }) =>
+		(rejectsDocuments && block.type === "document") ||
+		(rejectsImages && block.type === "image");
+	const hasMatching = imageAndDocumentBlocksOf(parsed.data).some(shouldReplace);
+	if (!hasMatching) {
+		return null;
+	}
+	return withTextInPlaceOfSelectedBlocks(parsed.data, shouldReplace, (block) =>
+		block.type === "image"
+			? HOST_UNSUPPORTED_IMAGE_TEXT
+			: HOST_UNSUPPORTED_DOCUMENT_TEXT,
+	);
+}
+
+// Replaces selected blocks (top level and inside `tool_result`) with text while keeping `cache_control`.
+function withTextInPlaceOfSelectedBlocks(
+	messages: AnthropicMessages,
+	shouldReplace: (block: { type: string }) => boolean,
+	textOf: (block: AnthropicInnerBlock) => string,
+): AnthropicMessages {
+	const textBlockFor = (block: AnthropicInnerBlock) => {
+		const cacheControl = cacheControlSchema.safeParse(block);
+		return {
+			type: "text",
+			text: textOf(block),
+			...(cacheControl.success
+				? { cache_control: cacheControl.data.cache_control }
+				: {}),
+		};
+	};
+	return messages.map((message) => {
+		if (!Array.isArray(message.content)) {
+			return message;
+		}
+		const content = message.content.map((block) => {
+			if (shouldReplace(block)) {
+				return textBlockFor(block);
+			}
+			if (Array.isArray(block.content) && block.content.some(shouldReplace)) {
+				return {
+					...block,
+					content: block.content.map((inner) =>
+						shouldReplace(inner) ? textBlockFor(inner) : inner,
+					),
+				};
+			}
+			return block;
+		});
+		return { ...message, content };
+	});
 }
 
 function zeroUsage(): LlmTokenUsage {

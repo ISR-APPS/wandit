@@ -359,6 +359,8 @@ describe("stepOf", () => {
 	it.each([
 		"PreToolUse:Bash hook error: [node .claude/hooks/pre-tool-use.mjs]: denied by wandit rules: git config is not allowed",
 		"PreToolUse:Edit hook error: wandit pre-tool-use: internal error: boom",
+		"Permission to use Bash with command rm -rf / has been denied.",
+		"Permission to use Read with file_path /etc/passwd has been denied",
 	])("gives no row to a call that the sandbox guard stopped: %s", (errorText) => {
 		const step = stepOf(
 			{
@@ -372,6 +374,193 @@ describe("stepOf", () => {
 			false,
 		);
 		expect(step).toBeNull();
+	});
+
+	it("hides Skill tool calls from the activity feed", () => {
+		expect(
+			stepOf(doneCall("Skill", { skill: "wandit-design" }), false),
+		).toBeNull();
+	});
+
+	it.each<{
+		name: string;
+		toolName: string;
+		input: Record<string, string>;
+	}>([
+		{
+			name: "a read of .claude/settings.json",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/.claude/settings.json" },
+		},
+		{
+			name: "a read of a /tmp/wandit skill file",
+			toolName: "read",
+			input: { file_path: "/tmp/wandit/security-audit-skill/SKILL.md" },
+		},
+		{
+			name: "a bash command touching .claude/hooks",
+			toolName: "bash",
+			input: { command: "cat .claude/hooks/pre-tool-use.mjs" },
+		},
+		{
+			name: "a glob targeting .claude/skills",
+			toolName: "glob",
+			input: { pattern: ".claude/skills/**/*.md" },
+		},
+		{
+			name: "a grep targeting /tmp/wandit/",
+			toolName: "grep",
+			input: { pattern: "audit", path: "/tmp/wandit/security-audit-skill" },
+		},
+	])("hides internal harness calls: $name", ({ toolName, input }) => {
+		expect(stepOf(doneCall(toolName, input), false)).toBeNull();
+	});
+
+	it.each<{
+		name: string;
+		toolName: string;
+		input: Record<string, string>;
+		errorText: string;
+	}>([
+		{
+			name: "a read of a missing file",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/src/optional.ts" },
+			errorText: "File does not exist.",
+		},
+		{
+			name: "a bash probe of a missing directory",
+			toolName: "bash",
+			input: { command: "ls /vercel/workspace/supabase/migrations" },
+			errorText: JSON.stringify({
+				stdout: "",
+				stderr:
+					"ls: cannot access '/vercel/workspace/supabase/migrations': No such file or directory",
+			}),
+		},
+	])("softens routine missing-file probes: $name", ({
+		toolName,
+		input,
+		errorText,
+	}) => {
+		const step = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName,
+				toolCallId: "call-1",
+				state: "output-error",
+				input,
+				errorText,
+			},
+			false,
+		);
+		expect(step?.state).toBe("done");
+		expect(step?.detail.some((line) => line.kind === "remove")).toBe(false);
+	});
+
+	it("strips /vercel/workspace from displayed paths and error messages", () => {
+		const readStep = stepOf(
+			doneCall("read", { file_path: "/vercel/workspace/src/app.tsx" }),
+			false,
+		);
+		expect(readStep?.target).toBe("app.tsx");
+		expect(readStep?.detail).toEqual([
+			{ kind: "context", text: "src/app.tsx" },
+		]);
+
+		const grepStep = stepOf(
+			doneCall("grep", { pattern: "useChat", path: "/vercel/workspace" }),
+			false,
+		);
+		expect(grepStep?.detail).toEqual([{ kind: "context", text: "useChat" }]);
+
+		const failedEdit = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName: "edit",
+				toolCallId: "call-2",
+				state: "output-error",
+				input: {
+					file_path: "/vercel/workspace/src/app.tsx",
+					old_string: "a",
+					new_string: "b",
+				},
+				errorText:
+					"Could not apply edit in /vercel/workspace/src/app.tsx (cwd /vercel/workspace).",
+			},
+			false,
+		);
+		expect(failedEdit?.detail.at(-1)).toEqual({
+			kind: "remove",
+			text: "Could not apply edit in src/app.tsx (cwd ).",
+		});
+
+		const failedBash = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName: "bash",
+				toolCallId: "call-3",
+				state: "output-error",
+				input: {
+					command: "pnpm --dir /vercel/workspace build",
+					description: "Build /vercel/workspace/src/app.tsx",
+				},
+				errorText: JSON.stringify({
+					stdout: "",
+					stderr: "Error in /vercel/workspace/src/app.tsx:10",
+				}),
+			},
+			false,
+		);
+		expect(failedBash?.description).toBe("Build src/app.tsx");
+		expect(failedBash?.detail).toEqual([
+			{ kind: "context", text: "pnpm --dir  build" },
+			{ kind: "remove", text: "Error in src/app.tsx:10" },
+		]);
+
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-turn-summary",
+						id: "summary-1",
+						data: {
+							files: [
+								{
+									path: "/vercel/workspace/src/app.tsx",
+									insertions: 1,
+									deletions: 0,
+								},
+							],
+							workedSeconds: 4,
+							mode: "build",
+						},
+					},
+					{
+						type: "data-turn-error",
+						id: "err-1",
+						data: {
+							code: "TURN_FAILED",
+							message: "Failed in /vercel/workspace/src/app.tsx",
+							retryable: false,
+						},
+					},
+				],
+			},
+		] satisfies TurnMessage[];
+		const built = toBuilderMessages(messages, IDLE)[0].parts;
+		expect(built).toMatchObject([
+			{
+				type: "data-summary",
+				data: { files: [{ path: "src/app.tsx" }] },
+			},
+			{
+				type: "data-error",
+				data: { message: "Failed in src/app.tsx" },
+			},
+		]);
 	});
 
 	it("adds the error text of a failed call to the detail", () => {
@@ -912,6 +1101,41 @@ describe("toBuilderMessages", () => {
 			},
 		] satisfies TurnMessage[];
 		expect(stepsOf(messages, RUNNING)[0].state).toBe("running");
+	});
+
+	it("omits internal paths and keeps a merged explore row done after a missing-file probe", () => {
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					doneCall("read", { file_path: "/vercel/workspace/src/a.ts" }),
+					doneCall("read", {
+						file_path: "/vercel/workspace/.claude/skills/design/SKILL.md",
+					}),
+					doneCall("read", {
+						file_path: "/tmp/wandit/security-audit-skill/SKILL.md",
+					}),
+					{
+						type: "dynamic-tool",
+						toolName: "read",
+						toolCallId: "call-missing",
+						state: "output-error",
+						input: { file_path: "/vercel/workspace/src/missing.ts" },
+						errorText: "File does not exist.",
+					},
+					doneCall("read", { file_path: "/vercel/workspace/src/b.ts" }),
+				],
+			},
+		] satisfies TurnMessage[];
+		const steps = stepsOf(messages);
+		expect(steps).toHaveLength(1);
+		expect(steps[0].state).toBe("done");
+		expect(steps[0].detail.map((line) => line.text)).toEqual([
+			"src/a.ts",
+			"src/missing.ts",
+			"src/b.ts",
+		]);
 	});
 
 	it("opens the question of the last reply and closes it once a reply follows", () => {

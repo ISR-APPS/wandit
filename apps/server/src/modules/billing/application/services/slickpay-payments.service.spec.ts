@@ -69,16 +69,16 @@ const TEAM_WORKSPACE: WorkspaceContext = {
 	roles: ["owner"],
 };
 
-// An open Starter pass row of the pool: 1 USD at 270.00 DZD per USD, 21 credits.
+// An open Starter pass row of the pool: 2 USD at 270.00 DZD per USD, 20 credits.
 function starterPassRow(
 	minutesOld: number,
 	overrides: Partial<SlickpayPaymentRow> = {},
 ): SlickpayPaymentRow {
 	return paymentRow({
-		amountDzd: 270,
-		amountUsdCents: 100,
+		amountDzd: 540,
+		amountUsdCents: 200,
 		createdAt: new Date(NOW.getTime() - minutesOld * MINUTE_MS),
-		credits: 2_100,
+		credits: 2_000,
 		id: OPEN_PAYMENT_ID,
 		paymentUrl: OPEN_PAYMENT_URL,
 		...overrides,
@@ -88,9 +88,9 @@ function starterPassRow(
 // An open card Starter pass checkout of the personal pool, with its Stripe session.
 function cardStarterAttempt(): BillingCheckoutAttemptRow {
 	return {
-		amountUsdCents: 100,
+		amountUsdCents: 200,
 		createdAt: new Date(NOW.getTime() - 10 * MINUTE_MS),
-		credits: 2_100,
+		credits: 2_000,
 		id: "55555555-5555-4555-8555-555555555555",
 		organizationId: null,
 		packId: null,
@@ -328,7 +328,7 @@ function createContext(options: ContextOptions = {}) {
 					(owner.type === "user"
 						? row.userId === owner.userId && row.organizationId === null
 						: row.organizationId === owner.organizationId) &&
-					row.amountUsdCents === 100 &&
+					row.amountUsdCents === 200 &&
 					(row.status === "created" ||
 						row.status === "pending" ||
 						row.status === "paid") &&
@@ -541,7 +541,7 @@ describe("SlickpayPaymentsService", () => {
 			});
 		});
 
-		it("sells the Starter pass at 1 USD in DZD for 21 credits when the pool needs it", async () => {
+		it("sells the Starter pass at 2 USD in DZD for 20 credits when the pool needs it", async () => {
 			const context = createContext();
 			context.ledger.starterPassRequired = true;
 
@@ -554,12 +554,12 @@ describe("SlickpayPaymentsService", () => {
 
 			// The fixture rate is 270.00 DZD per USD.
 			expect(context.slickpay.createInvoice).toHaveBeenCalledWith(
-				expect.objectContaining({ amountDzd: 270 }),
+				expect.objectContaining({ amountDzd: 540 }),
 			);
 			expect(context.rows.get(PAYMENT_ID)).toMatchObject({
-				amountDzd: 270,
-				amountUsdCents: 100,
-				credits: 2_100,
+				amountDzd: 540,
+				amountUsdCents: 200,
+				credits: 2_000,
 			});
 		});
 

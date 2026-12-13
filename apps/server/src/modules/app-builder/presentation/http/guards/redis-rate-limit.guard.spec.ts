@@ -3,8 +3,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionContext } from "@nestjs/common";
 import { HttpException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import * as Sentry from "@sentry/nestjs";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { describe, expect, it, vi } from "vitest";
+
+// Third-party SDK mock to count Sentry warnings without touching repo modules.
+vi.mock("@sentry/nestjs", () => ({
+	captureMessage: vi.fn(() => "event-id"),
+}));
 
 import type { MaybeAuthenticatedRequest } from "../../../../auth";
 import {
@@ -157,6 +163,37 @@ describe("RedisRateLimitGuard", () => {
 				contextFor(FakeController.prototype.create, request, response),
 			),
 		).resolves.toBe(true);
+	});
+
+	it("throttles Sentry warnings to at most once per 60 seconds on repeated Redis failures", async () => {
+		vi.useFakeTimers();
+		// Advance past any earlier test's throttle window.
+		vi.advanceTimersByTime(60_001);
+		const captureMessage = vi.mocked(Sentry.captureMessage);
+		captureMessage.mockClear();
+		try {
+			const { guard, request, response, store } = setup(1);
+			vi.mocked(store.hit).mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+			for (let i = 0; i < 5; i += 1) {
+				await expect(
+					guard.canActivate(
+						contextFor(FakeController.prototype.create, request, response),
+					),
+				).resolves.toBe(true);
+			}
+			expect(captureMessage).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(60_001);
+			await expect(
+				guard.canActivate(
+					contextFor(FakeController.prototype.create, request, response),
+				),
+			).resolves.toBe(true);
+			expect(captureMessage).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	// Row 1 fails when a denied user still counts on the shared IP key.

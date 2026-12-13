@@ -12,6 +12,7 @@ import {
 	buildAppThemeFile,
 } from "@wandit/contracts/v2/app-theme";
 import type { UIMessageChunk } from "ai";
+import sharp from "sharp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	FAKE_HARNESS_BOOTSTRAP_KEY,
@@ -1261,8 +1262,9 @@ describe("runBuilderTurn", () => {
 		world.harness.events = happyEvents();
 		world.turns.completeResult = completeWon;
 		if (settleTailFails) {
-			world.metering.settle = async () => {
-				throw new Error("settle failed");
+			// Throw after `complete` CAS wins (settlement already ran before `complete`).
+			world.deps.readBalance = async () => {
+				throw new Error("balance read failed");
 			};
 			world.turns.failResult = false;
 		}
@@ -1511,44 +1513,20 @@ describe("runBuilderTurn", () => {
 		expect(world.sessions.writes).toEqual(writes);
 	});
 
-	// In the second row, the reply reader throws on the unknown id. The next
-	// chunk write and the close reject, but the reader keeps the earlier parts.
-	it.each<{ name: string; events: HarnessStreamEvent[] }>([
-		{
-			name: "a harness error chunk",
-			events: [
-				...textChunks("Half of the app").map((chunk) => ({
-					chunk,
-					type: "part" as const,
-				})),
-				{
-					code: "harness_error",
-					message: "boom",
-					retryable: false,
-					type: "error",
-				},
-			],
-		},
-		{
-			name: "a text delta with an unknown id",
-			events: [
-				{ chunk: { id: "t1", type: "text-start" }, type: "part" },
-				{
-					chunk: { delta: "Half of the app", id: "t1", type: "text-delta" },
-					type: "part",
-				},
-				{
-					chunk: { delta: "lost", id: "t9", type: "text-delta" },
-					type: "part",
-				},
-				{ chunk: { id: "t1", type: "text-end" }, type: "part" },
-			],
-		},
-	])("stores the partial reply with the error part before the events after $name", async ({
-		events,
-	}) => {
+	it("stores the partial reply with the error part before the events after a harness error chunk", async () => {
 		const world = makeWorld();
-		world.harness.events = events;
+		world.harness.events = [
+			...textChunks("Half of the app").map((chunk) => ({
+				chunk,
+				type: "part" as const,
+			})),
+			{
+				code: "harness_error",
+				message: "boom",
+				retryable: false,
+				type: "error",
+			},
+		];
 		/** The stream event types that exist when each reply insert runs. */
 		const eventTypesAtInsert: string[][] = [];
 		const insert = world.deps.insertAssistantMessage;
@@ -1576,6 +1554,33 @@ describe("runBuilderTurn", () => {
 		]);
 		expect(eventTypesAtInsert[0]).not.toContain("error");
 		expect(eventTypesAtInsert[0]).not.toContain("done");
+	});
+
+	it("preserves prior parts and logs without aborting when a bad chunk errors chunkWriter", async () => {
+		const world = makeWorld();
+		world.harness.events = [
+			{ chunk: { id: "t1", type: "text-start" }, type: "part" },
+			{
+				chunk: { delta: "Half of the app", id: "t1", type: "text-delta" },
+				type: "part",
+			},
+			{
+				chunk: { delta: "lost", id: "t9", type: "text-delta" },
+				type: "part",
+			},
+			{ chunk: { id: "t1", type: "text-end" }, type: "part" },
+		];
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		expect(world.warnings).toContain("builder-turn.chunk-write-failed");
+		expect(world.turns.failCalls).toHaveLength(0);
+		expect(world.turns.completeCalls[0]?.input.status).toBe("succeeded");
+		expect(world.inserted[0]?.input.parts).toContainEqual(
+			expect.objectContaining({ text: "Half of the app", type: "text" }),
+		);
 	});
 
 	it("ends with the row status and no error when the fail CAS loses after complete, and settles again", async () => {
@@ -5616,6 +5621,308 @@ describe("runBuilderTurn", () => {
 			expect(
 				world.commits.map(({ paths, source }) => ({ paths, source })),
 			).toEqual(commits);
+		});
+	});
+
+	describe("production hardening", () => {
+		it("does not query currentTurnNumber per streamed chunk in writeEvent", async () => {
+			const world = makeWorld();
+			let fenceQueries = 0;
+			const origCurrentTurnNumber = world.turns.currentTurnNumber.bind(
+				world.turns,
+			);
+			world.turns.currentTurnNumber = async (id) => {
+				fenceQueries += 1;
+				return origCurrentTurnNumber(id);
+			};
+			world.harness.events = [
+				{ chunk: { id: "t1", type: "text-start" }, type: "part" },
+				...Array.from({ length: 120 }, () => ({
+					chunk: { delta: "x", id: "t1", type: "text-delta" as const },
+					type: "part" as const,
+				})),
+				{ chunk: { id: "t1", type: "text-end" }, type: "part" },
+			];
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(world.turns.completeCalls[0]?.input.status).toBe("succeeded");
+			// Only durable boundaries query Postgres (boot, stream, commit, insert, usage, complete, saveResumeState).
+			expect(fenceQueries).toBeLessThanOrEqual(10);
+		});
+
+		it("runs settleHoldFromRows before turns.complete", async () => {
+			const world = makeWorld();
+			world.harness.events = happyEvents();
+			const order: string[] = [];
+			const origSettle = world.metering.settle.bind(world.metering);
+			world.metering.settle = async (eventId, settlement) => {
+				order.push("settle");
+				return origSettle(eventId, settlement);
+			};
+			const origComplete = world.turns.complete.bind(world.turns);
+			world.turns.complete = async (id, patch) => {
+				order.push("complete");
+				return origComplete(id, patch);
+			};
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(order).toEqual(["settle", "complete"]);
+		});
+
+		it("skips refundHold in error cleanup when the turn row is already succeeded", async () => {
+			const world = makeWorld({ proxyRows: emptyProxySum() });
+			world.harness.events = happyEvents();
+			// First zero-spend settle succeeds before `complete`, then simulate a post-complete crash
+			// where the hold is somehow still reserved while the row is `succeeded`.
+			world.turns.failResult = false;
+			const origComplete = world.turns.complete.bind(world.turns);
+			world.turns.complete = async (id, patch) => {
+				const ok = await origComplete(id, patch);
+				world.turns.row = fakeTurnRow({ status: "succeeded" });
+				return ok;
+			};
+			world.deps.readBalance = async () => {
+				// Reset hold status to simulate a stale reserved read after complete succeeded.
+				world.metering.event = fakeHoldEvent("reserved");
+				throw new Error("post-success crash");
+			};
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			// Only the pre-complete zero-spend refund ran; the post-success failure path skipped refundHold.
+			expect(world.metering.refundCalls).toHaveLength(1);
+			expect(
+				world.warnings.some((message) =>
+					message.includes("already succeeded; skip refund"),
+				),
+			).toBe(true);
+		});
+
+		it("clamps remaining monthly cap into proxy capUsd", async () => {
+			// Per-turn cap 20_000 cc, pool 50_000 cc, monthly cap 10_000 cc with 9_500 cc spent -> 500 cc left.
+			// At $0.032/credit (32_000 micros), 500 cc = 5 credits = $0.16.
+			const world = makeWorld({
+				caps: fakeCapsRow(20_000, 10_000),
+				monthlySpend: 9_500 + HOLD_RESERVE_CREDITS,
+			});
+			world.harness.events = happyEvents();
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(world.minted[0]?.capUsd).toBeCloseTo(0.16);
+		});
+
+		it("fails immediately with hold_lost when acquireExecutionLease returns null", async () => {
+			const world = makeWorld({ proxyRows: emptyProxySum() });
+			world.metering.holdLost = true;
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(world.turns.failCalls).toHaveLength(1);
+			expect(world.turns.failCalls[0]?.failure.failureCode).toBe("hold_lost");
+			expect(world.sandboxes.createdCount).toBe(0);
+			expect(world.harness.streamCalls).toHaveLength(0);
+		});
+
+		it("truncates oversized (>256 KiB) tool output before chunkWriter and stream", async () => {
+			const world = makeWorld();
+			const hugeText = "Z".repeat(300_000);
+			world.harness.events = [
+				{
+					chunk: {
+						dynamic: true,
+						input: { command: "cat huge.log" },
+						toolCallId: "call-bash",
+						toolName: "Bash",
+						type: "tool-input-available",
+					},
+					type: "part",
+				},
+				{
+					chunk: {
+						dynamic: true,
+						output: hugeText,
+						toolCallId: "call-bash",
+						type: "tool-output-available",
+					},
+					type: "part",
+				},
+				...happyEvents(),
+			];
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			const streamed = world.stream
+				.eventsOf(TURN_ID)
+				.flatMap((event) => (event.type === "part" ? [event.data] : []));
+			expect(streamed).toContainEqual({
+				dynamic: true,
+				output: { bytes: expect.any(Number), omitted: true },
+				toolCallId: "call-bash",
+				type: "tool-output-available",
+			});
+			const storedToolPart = world.inserted[0]?.input.parts.find(
+				(part) => "toolCallId" in part && part.toolCallId === "call-bash",
+			);
+			expect(storedToolPart).toBeDefined();
+			const outputText =
+				storedToolPart !== undefined &&
+				"output" in storedToolPart &&
+				typeof storedToolPart.output === "string"
+					? storedToolPart.output
+					: "";
+			expect(outputText).toContain("[truncated,");
+			expect(outputText.length).toBeLessThan(hugeText.length);
+		});
+
+		it("finishes detach, settlement, and message insert before emitting done on failure", async () => {
+			const world = makeWorld();
+			world.harness.streamError = new Error("provider crashed");
+			const order: string[] = [];
+			const origDetach = world.harness.detach.bind(world.harness);
+			world.harness.detach = async (session) => {
+				order.push("detach");
+				return origDetach(session);
+			};
+			const origSettle = world.metering.settle.bind(world.metering);
+			world.metering.settle = async (eventId, settlement) => {
+				order.push("settle");
+				return origSettle(eventId, settlement);
+			};
+			const origInsert = world.deps.insertAssistantMessage;
+			world.deps.insertAssistantMessage = async (stored) => {
+				order.push("insert");
+				return origInsert(stored);
+			};
+			const origWrite = world.deps.writer.write.bind(world.deps.writer);
+			world.deps.writer.write = async (id, event) => {
+				if (event.type === "done") {
+					order.push("done");
+				}
+				return origWrite(id, event);
+			};
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(order).toEqual(["detach", "settle", "insert", "done"]);
+		});
+
+		it("keeps the prior waiting turn paused when startSession fails", async () => {
+			const world = makeWorld();
+			world.turns.waitingForUser = fakeTurnRow({
+				id: PAUSED_TURN_ID,
+				status: "waiting_for_answer",
+			});
+			world.harness.createSession = async () => {
+				throw new Error("session boot failed");
+			};
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput();
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			expect(world.turns.transitionCalls).toEqual([]);
+			expect(world.turns.failCalls).toHaveLength(1);
+		});
+
+		it("transcodes AVIF to PNG, extracts ask_user CSV text, and skips empty PDF .txt", async () => {
+			const world = makeWorld();
+			await world.sandboxes.getOrCreate(PROJECT_ID, WARM_SANDBOX_OPTIONS);
+			const avifBytes = await sharp({
+				create: {
+					background: { alpha: 1, b: 20, g: 100, r: 200 },
+					channels: 4,
+					height: 2,
+					width: 2,
+				},
+			})
+				.avif()
+				.toBuffer();
+			const avifUrl = UPLOAD_URL.replace("logo.png", "photo.avif");
+			const csvUrl = UPLOAD_URL.replace("logo.png", "items.csv");
+			const emptyPdfUrl = UPLOAD_URL.replace("logo.png", "scan.pdf");
+			// Minimal valid 1-page PDF with no text operators (simulates scanned/image-only PDF).
+			const emptyPdfBytes = new TextEncoder().encode(
+				"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF",
+			);
+			world.uploads.set(avifUrl, avifBytes);
+			world.uploads.set(csvUrl, new TextEncoder().encode("sku,qty\nA1,4"));
+			world.uploads.set(emptyPdfUrl, emptyPdfBytes);
+			world.sessions.row = pausedSessionRow([PENDING_ASK_USER]);
+			world.turns.row = fakeTurnRow({
+				spec: {
+					answers: [
+						{
+							action: "answered",
+							files: [
+								{ mediaType: "image/avif", url: avifUrl },
+								{ mediaType: "text/csv", url: csvUrl },
+							],
+							optionIds: [],
+							questionId: "question-1",
+							text: "",
+							toolCallId: "call-7",
+						},
+					],
+					attachments: [
+						{ mediaType: "image/avif", url: avifUrl },
+						{ mediaType: "application/pdf", url: emptyPdfUrl },
+					],
+					composer: null,
+					message: "Use these",
+				},
+			});
+			await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+			const { controller, input } = makeInput("host");
+
+			await runBuilderTurn(world.deps, input, controller.signal);
+
+			const sandbox = await world.sandboxes.getOrCreate(
+				PROJECT_ID,
+				WARM_SANDBOX_OPTIONS,
+			);
+			const folder = "/tmp/wandit/attachments/11111111";
+			// Composer AVIF transcoded to PNG (PNG magic header: 0x89 0x50 0x4E 0x47).
+			const composerPng = await sandbox.readFile(
+				`${folder}/0d1f2a3b-photo.png`,
+			);
+			expect([...(composerPng?.slice(0, 4) ?? [])]).toEqual([
+				0x89, 0x50, 0x4e, 0x47,
+			]);
+			// ask_user AVIF transcoded to PNG and ask_user CSV extracted to .txt.
+			const answerPng = await sandbox.readFile(
+				"/vercel/workspace/public/uploads/0d1f2a3b-photo.png",
+			);
+			expect([...(answerPng?.slice(0, 4) ?? [])]).toEqual([
+				0x89, 0x50, 0x4e, 0x47,
+			]);
+			const answerCsvText = await sandbox.readFile(
+				"/vercel/workspace/public/uploads/0d1f2a3b-items.csv.txt",
+			);
+			expect(new TextDecoder().decode(answerCsvText ?? undefined)).toBe(
+				"sku,qty\nA1,4",
+			);
+			// Empty/scanned PDF wrote no 0-byte .txt file and logged attachment-text-failed.
+			expect(
+				await sandbox.readFile(`${folder}/0d1f2a3b-scan.pdf.txt`),
+			).toBeNull();
+			expect(world.warnings).toContain("builder-turn.attachment-text-failed");
 		});
 	});
 });

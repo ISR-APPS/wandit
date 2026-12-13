@@ -47,6 +47,7 @@ import {
 	type WorkersForPlatformsApi,
 	WorkersForPlatformsError,
 } from "../modules/app-builder/infrastructure/cloudflare/workers-for-platforms.client";
+import { SAFE_GIT_CONFIG_ARGS } from "../modules/app-builder/infrastructure/git/sandbox-git";
 import type {
 	AppBackendRow,
 	AppBackendsRepository,
@@ -92,6 +93,9 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 const READ_BATCH_SIZE = 16;
 // The tail of a failed command that goes into the row for support.
 const STDERR_TAIL_LENGTH = 400;
+// Caps V8 heap at 2 GiB so install and Vite build trigger GC before the 4 GiB
+// sandbox OOM killer fires alongside the preview dev server.
+const BUILD_NODE_OPTIONS = "--max-old-space-size=2048";
 
 /** Payload of one `publish-app` run, plus the Trigger run id. */
 export type PublishAppInput = {
@@ -436,11 +440,19 @@ async function buildInSandbox(
 	);
 	const buildDir = `${BUILD_ROOT}/${row.id}`;
 	try {
+		// Security: sandbox code can write `.git/config` and hooks; SAFE_GIT_CONFIG_ARGS disables them.
 		await mustExec(
 			sandbox,
 			"build_failed",
 			"git",
-			["worktree", "add", "--detach", buildDir, row.commitSha],
+			[
+				...SAFE_GIT_CONFIG_ARGS,
+				"worktree",
+				"add",
+				"--detach",
+				buildDir,
+				row.commitSha,
+			],
 			{ cwd: sandbox.workspaceDir, timeoutMs: COMMAND_TIMEOUT_MS },
 		);
 		await mustExec(
@@ -448,11 +460,15 @@ async function buildInSandbox(
 			"build_failed",
 			"pnpm",
 			["install", "--frozen-lockfile", "--prefer-offline"],
-			{ cwd: buildDir, timeoutMs: INSTALL_TIMEOUT_MS },
+			{
+				cwd: buildDir,
+				env: { NODE_OPTIONS: BUILD_NODE_OPTIONS },
+				timeoutMs: INSTALL_TIMEOUT_MS,
+			},
 		);
 		await mustExec(sandbox, "build_failed", "pnpm", ["run", "build"], {
 			cwd: buildDir,
-			env: buildEnv,
+			env: { ...buildEnv, NODE_OPTIONS: BUILD_NODE_OPTIONS },
 			timeoutMs: BUILD_TIMEOUT_MS,
 		});
 		return await readOutput(sandbox, `${buildDir}/dist`);
@@ -460,10 +476,14 @@ async function buildInSandbox(
 		// Best effort: a left folder costs disk only, and the next sandbox
 		// rebuild drops /tmp.
 		const removed = await sandbox
-			.exec("git", ["worktree", "remove", "--force", buildDir], {
-				cwd: sandbox.workspaceDir,
-				timeoutMs: COMMAND_TIMEOUT_MS,
-			})
+			.exec(
+				"git",
+				[...SAFE_GIT_CONFIG_ARGS, "worktree", "remove", "--force", buildDir],
+				{
+					cwd: sandbox.workspaceDir,
+					timeoutMs: COMMAND_TIMEOUT_MS,
+				},
+			)
 			.catch((error: unknown) => ({
 				exitCode: -1,
 				stderr: getErrorMessage(error),

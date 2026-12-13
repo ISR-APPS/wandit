@@ -248,10 +248,10 @@ describe("createCaptureSiteTool", () => {
 		expect(writeFiles).not.toHaveBeenCalled();
 	});
 
-	// Vendor rule: the Firecrawl cost of both scrapes plus 20 percent. One unknown cost gives the hold.
+	// Vendor rule: the Firecrawl cost of both scrapes plus 30 percent. One unknown cost gives the hold.
 	it.each([
-		// 7,500 x 1.2 / 1,000 is 9 cc.
-		{ mobile: MOBILE_OK, costUsdMicros: 7_500, finalCredits: 9 },
+		// 7,500 x 1.3 / 1,000 rounds up to 10 cc.
+		{ mobile: MOBILE_OK, costUsdMicros: 7_500, finalCredits: 10 },
 		{
 			mobile: { ...MOBILE_OK, costUsdMicros: null },
 			costUsdMicros: null,
@@ -307,10 +307,10 @@ describe("createCaptureSiteTool", () => {
 			],
 		});
 		expect(metering.settle).toHaveBeenCalledTimes(1);
-		// The failed mobile scrape billed nothing, so only the desktop cost counts: 5,000 x 1.2 / 1,000 is 6 cc.
+		// The failed mobile scrape billed nothing, so only the desktop cost counts: 5,000 x 1.3 / 1,000 rounds up to 7 cc.
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
-			expect.objectContaining({ costUsdMicros: 5_000, finalCredits: 6 }),
+			expect.objectContaining({ costUsdMicros: 5_000, finalCredits: 7 }),
 		);
 		expect(metering.refund).not.toHaveBeenCalled();
 	});

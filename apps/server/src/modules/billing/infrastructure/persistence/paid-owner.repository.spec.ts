@@ -29,7 +29,7 @@ describe("paidOwnerCondition", () => {
 		expect(sql).toContain('"credit_ledger"."organization_id" is null');
 	});
 
-	it("needs a top-up of 100 credits or more, so the 1 USD Starter pass is not a paid owner", () => {
+	it("needs a top-up of 100 credits or more, so the 2 USD Starter pass is not a paid owner", () => {
 		const { params, sql } = render(userOwner("payer_1"));
 
 		const index = Number(

@@ -168,6 +168,39 @@ describe("checkDesktopMigrations", () => {
 		expect(next).toEqual([]);
 	});
 
+	it("terminates a runaway recursive CTE in a worker without blocking the main event loop", async () => {
+		// Frozen files run their SELECT checks on fresh install (run 3) without the WITH static refusal,
+		// so this actually executes an infinite recursive CTE inside sql.js.
+		const recursiveCte =
+			"SELECT (WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r) > 0;";
+		let ticks = 0;
+		const ticker = setInterval(() => {
+			ticks += 1;
+		}, 25);
+
+		try {
+			const findings = await checkDesktopMigrations(
+				[...builtFiles, { fileName: "0002_cte.sql", sql: recursiveCte }],
+				[
+					...released,
+					{ name: "cte", sha256: sha256OfMigration(recursiveCte), version: 2 },
+				],
+				500,
+			);
+
+			expect(findings).toEqual([
+				expect.objectContaining({
+					message: expect.stringContaining("The dry run stopped after 0.5 s"),
+					rule: "migration_dry_run_failed",
+				}),
+			]);
+			// Main event loop stayed responsive while sql.js ran the infinite CTE in the worker.
+			expect(ticks).toBeGreaterThanOrEqual(3);
+		} finally {
+			clearInterval(ticker);
+		}
+	});
+
 	it("does not run a call on a module that a timeout of another call dropped", async () => {
 		const copies = Array.from({ length: 12 }, (_, index) => `stock s${index}`);
 		// The stopped run keeps about 40 MB of temp rows in its module, because the timeout skips finally.

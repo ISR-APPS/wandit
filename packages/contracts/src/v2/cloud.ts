@@ -222,21 +222,185 @@ const WRITE_WORDS = new Set([
 	"nextval",
 ]);
 
-// Comments, escape strings (`E'it\'s'`), string literals, quoted
-// identifiers, and dollar-quoted strings (`$$`, `$fn1$`). Their text must not
-// count as keywords. A missed form would hide the SQL after it. A `$` or an
-// `E` inside a name (`x$a$y`, `type'`) opens no string: Postgres wants a
-// space or a symbol before a dollar quote.
-const SQL_NOISE =
-	/--[^\n]*|\/\*[\s\S]*?\*\/|(?<![\w$])[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(?<![\w$])\$([a-zA-Z_][a-zA-Z0-9_]*)?\$[\s\S]*?\$\1\$/g;
+// True when `code` is an ASCII identifier character (`[A-Za-z0-9_$]`).
+// Used to ensure `E'` or `$tag$` inside a name opens no string literal.
+function isSqlIdentCharCode(code: number): boolean {
+	return (
+		(code >= 0x30 && code <= 0x39) ||
+		(code >= 0x41 && code <= 0x5a) ||
+		(code >= 0x61 && code <= 0x7a) ||
+		code === 0x5f ||
+		code === 0x24
+	);
+}
+
+// True when `code` can start a Postgres dollar-quote tag (`[A-Za-z_]` or non-ASCII).
+function isDollarTagStartCode(code: number): boolean {
+	return (
+		(code >= 0x41 && code <= 0x5a) ||
+		(code >= 0x61 && code <= 0x7a) ||
+		code === 0x5f ||
+		code >= 0x80
+	);
+}
+
+// True when `code` can continue a Postgres dollar-quote tag (`[A-Za-z0-9_]` or non-ASCII).
+function isDollarTagContCode(code: number): boolean {
+	return isDollarTagStartCode(code) || (code >= 0x30 && code <= 0x39);
+}
+
+// Reads a Postgres dollar-quote tag (`$$` or `$tag$`) starting at `start`, or returns null.
+function readDollarTag(query: string, start: number): string | null {
+	const next = query.charCodeAt(start + 1);
+	if (Number.isNaN(next)) {
+		return null;
+	}
+	if (next === 0x24) {
+		return "$$";
+	}
+	if (!isDollarTagStartCode(next)) {
+		return null;
+	}
+	let end = start + 2;
+	while (end < query.length && isDollarTagContCode(query.charCodeAt(end))) {
+		end += 1;
+	}
+	return query.charCodeAt(end) === 0x24 ? query.slice(start, end + 1) : null;
+}
 
 /**
- * Replaces comments, string literals, quoted identifiers, and
- * dollar-quoted bodies with a space. `classifySql` and the migration check
- * `isDestructiveMigration` read keywords from the rest only.
+ * Replaces Postgres comments, string literals, quoted identifiers, and
+ * dollar-quoted bodies with a space in one linear pass. Handles nested
+ * block comments, escape strings (`E'...'`), and tagged dollar quotes so
+ * `classifySql`, `isDestructiveMigration`, and `hasTransactionControl`
+ * read real SQL keywords only.
  */
 export function stripSqlNoise(query: string): string {
-	return query.replace(SQL_NOISE, " ");
+	const out: string[] = [];
+	const len = query.length;
+	let i = 0;
+
+	while (i < len) {
+		const ch = query[i];
+		const next = query[i + 1];
+
+		// Line comment: `--` to end of line. Leave the newline to keep token separation.
+		if (ch === "-" && next === "-") {
+			i += 2;
+			while (i < len && query[i] !== "\n") {
+				i += 1;
+			}
+			out.push(" ");
+			continue;
+		}
+
+		// Security check: Postgres supports nested block comments (`/* /* */ */`).
+		// Track depth so an inner `*/` cannot end the outer comment early.
+		if (ch === "/" && next === "*") {
+			let depth = 1;
+			i += 2;
+			while (i < len && depth > 0) {
+				if (query[i] === "/" && query[i + 1] === "*") {
+					depth += 1;
+					i += 2;
+				} else if (query[i] === "*" && query[i + 1] === "/") {
+					depth -= 1;
+					i += 2;
+				} else {
+					i += 1;
+				}
+			}
+			out.push(" ");
+			continue;
+		}
+
+		// Postgres escape string (`E'...'` or `e'...'`) when not preceded by an identifier char.
+		if (
+			(ch === "e" || ch === "E") &&
+			next === "'" &&
+			(i === 0 || !isSqlIdentCharCode(query.charCodeAt(i - 1)))
+		) {
+			i += 2;
+			while (i < len) {
+				const cur = query[i];
+				if (cur === "\\") {
+					// Backslash escapes the next character (`\'`, `\\`, etc.).
+					i += 2;
+				} else if (cur === "'") {
+					if (query[i + 1] === "'") {
+						i += 2;
+					} else {
+						i += 1;
+						break;
+					}
+				} else {
+					i += 1;
+				}
+			}
+			out.push(" ");
+			continue;
+		}
+
+		// Standard single-quoted string (`'...'`) with `''` doubled-quote escapes.
+		if (ch === "'") {
+			i += 1;
+			while (i < len) {
+				if (query[i] === "'") {
+					if (query[i + 1] === "'") {
+						i += 2;
+					} else {
+						i += 1;
+						break;
+					}
+				} else {
+					i += 1;
+				}
+			}
+			out.push(" ");
+			continue;
+		}
+
+		// Double-quoted identifier (`"..."`) with `""` doubled-quote escapes.
+		if (ch === '"') {
+			i += 1;
+			while (i < len) {
+				if (query[i] === '"') {
+					if (query[i + 1] === '"') {
+						i += 2;
+					} else {
+						i += 1;
+						break;
+					}
+				} else {
+					i += 1;
+				}
+			}
+			out.push(" ");
+			continue;
+		}
+
+		// Dollar-quoted string (`$$...$$` or `$tag$...$tag$`) when not inside an identifier.
+		if (
+			ch === "$" &&
+			(i === 0 || !isSqlIdentCharCode(query.charCodeAt(i - 1)))
+		) {
+			const tag = readDollarTag(query, i);
+			if (tag !== null) {
+				const closeIndex = query.indexOf(tag, i + tag.length);
+				// An unclosed dollar quote consumes to EOF, matching the Postgres lexer.
+				i = closeIndex === -1 ? len : closeIndex + tag.length;
+				out.push(" ");
+				continue;
+			}
+		}
+
+		if (ch !== undefined) {
+			out.push(ch);
+		}
+		i += 1;
+	}
+
+	return out.join("");
 }
 
 /**

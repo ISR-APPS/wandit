@@ -107,17 +107,17 @@ describe("topupQuoteForUsd", () => {
 });
 
 describe("vendorCostToCentiCredits", () => {
-	// F2: cost plus 20 percent at 0.10 USD per credit, rounded up. The AI anchor or a 1 cc floor makes a row fail.
+	// Cost plus 30 percent at 0.10 USD per credit, rounded up. The AI anchor or a 1 cc floor makes a row fail.
 	it.each([
 		[0, 0],
 		[1, 1],
-		[833, 1],
-		[834, 2],
+		[769, 1],
+		[770, 2],
 		[8_334, 11],
-		[10_000, 12],
-		[17_000, 21],
-		[60_000, 72],
-		[1_000_000, 1200],
+		[10_000, 13],
+		[17_000, 23],
+		[60_000, 78],
+		[1_000_000, 1300],
 	])("%d USD micros cost %d centi-credits", (costUsdMicros, expected) => {
 		expect(vendorCostToCentiCredits(costUsdMicros)).toBe(expected);
 	});

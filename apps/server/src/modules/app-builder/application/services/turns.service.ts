@@ -53,7 +53,11 @@ import {
 } from "../../../credits/domain/credit-owner";
 import { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import { MeteringService } from "../../../metering/application/services/metering.service";
-import { harnessModelMultiplier } from "../../../metering/domain/harness-price-table";
+import {
+	HARNESS_PRICE_TABLE_VERSION,
+	harnessModelMultiplier,
+} from "../../../metering/domain/harness-price-table";
+import { usdMicrosToCentiCredits } from "../../../metering/domain/model-pricing";
 import {
 	AGENT_SESSION_RESERVE_CEILING_CREDITS,
 	AGENT_SESSION_RESERVE_FLOOR_CREDITS,
@@ -106,6 +110,7 @@ import {
 	BuilderTurnsRepository,
 	isUniqueViolation,
 } from "../../infrastructure/persistence/builder-turns.repository";
+import { LlmProxyRequestsRepository } from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import {
 	type LlmSpendCounterStore,
@@ -254,6 +259,9 @@ export class TurnsService {
 		/** The paid-owner rule of the create check: a payer that is not a paid owner runs only the standard models. */
 		@Inject(PaidOwnerRepository)
 		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		/** Reads `llm_proxy_requests` spend on force-cancel so spent tokens settle instead of refunding. */
+		@Inject(LlmProxyRequestsRepository)
+		private readonly proxyRows: Pick<LlmProxyRequestsRepository, "sumByTurn">,
 	) {
 		this.promoter = new TurnPromoter(this.turns, this.lock, this.starter);
 	}
@@ -394,9 +402,10 @@ export class TurnsService {
 				});
 			}
 		}
-		const isStandardModelsOnly = !(await this.paidOwners.isPaidOwner(
+		const isPaidOwner = await this.paidOwners.isPaidOwner(
 			subjectPayer(subject),
-		));
+		);
+		const isStandardModelsOnly = !isPaidOwner;
 		// A send with no model (the MCP `send_prompt` tool) runs on the lock.
 		// With no lock, a payer that is not a paid owner never falls to a premium V2_DEFAULT_MODEL.
 		const model = resolvePickableModel(
@@ -597,23 +606,27 @@ export class TurnsService {
 				});
 				// The Cloud tab "Try again" is behind a flag. So each new message also
 				// starts a failed or missing backend again. No wait: the turn starts now.
-				// LIMIT: a payer with no free backend slot runs the paid-owner read and the locked count on each message. Upgrade: skip a refused project.
-				void this.backends
-					.provisionBackend(projectId, {
-						// The turn route reads no country; null picks the default region.
-						countryCode: null,
-						// The payer decides the backend slot: the project owner columns.
-						...projectOwnerColumns(scope),
-					})
-					.catch((error: unknown) => {
-						// A payer with no free backend slot is a product rule, not a
-						// failure: `BackendsService` already logged it.
-						if (!(error instanceof BackendLimitReachedError)) {
-							this.logger.error(
-								`Backend provisioning failed for project ${projectId}: ${getErrorMessage(error)}`,
-							);
-						}
-					});
+				// Product rule: a free owner gets 0 backends. Skip before `BackendsService`
+				// takes the payer advisory lock. `BACKEND_LIMIT_OFF` keeps the staging bypass.
+				// LIMIT: a paid owner at their backend cap still runs the locked count on each message. Upgrade: skip a refused project.
+				if (isPaidOwner || this.v2Env.BACKEND_LIMIT_OFF === true) {
+					void this.backends
+						.provisionBackend(projectId, {
+							// The turn route reads no country; null picks the default region.
+							countryCode: null,
+							// The payer decides the backend slot: the project owner columns.
+							...projectOwnerColumns(scope),
+						})
+						.catch((error: unknown) => {
+							// A payer with no free backend slot is a product rule, not a
+							// failure: `BackendsService` already logged it.
+							if (!(error instanceof BackendLimitReachedError)) {
+								this.logger.error(
+									`Backend provisioning failed for project ${projectId}: ${getErrorMessage(error)}`,
+								);
+							}
+						});
+				}
 			} else {
 				// The create transaction already wrote the user message; only the
 				// turn link is missing.
@@ -736,7 +749,7 @@ export class TurnsService {
 					// submit a cancelled tool result on the next turn.
 					await this.sessions.clearResumeState(turn.chatId);
 				}
-				await this.refundHold(scope, turn.id);
+				await this.closeCanceledHold(scope, turn);
 				return { status: "canceled", turnId: turn.id };
 			}
 			// Lost a race (a promotion landed between read and CAS): answer
@@ -799,10 +812,10 @@ export class TurnsService {
 			await this.recordTurnAudit("turn.end", turn.userId, turn, null, {
 				status: "canceled",
 			});
-			// Product rule (D42): the run closes its hold before its wip commit. A hold that
-			// is still reserved here belongs to a run that did not close it within the wait:
-			// a dead run, or a live run with a slow settle tail. The platform pays its tokens.
-			await this.refundHold(scope, turn.id);
+			// Product rule: the run closes its hold before its wip commit. If the hold is
+			// still reserved here, sum `llm_proxy_requests` and settle real spend; refund
+			// only when zero tokens were spent and no unpriced gateway rows exist.
+			await this.closeCanceledHold(scope, turn);
 		}
 
 		await this.promoter
@@ -905,10 +918,10 @@ export class TurnsService {
 
 	/**
 	 * Called by the relay when a `done` event arrives: revokes the run's
-	 * proxy token, frees the project lock, and starts the next waiting
-	 * turn. The row must already read terminal — a `done` that races the
-	 * row write is covered by the task-end promote call, so this path just
-	 * skips.
+	 * proxy token and promotes the next waiting turn if the worker already
+	 * freed the project lock. Never releases the lock itself: the worker owns
+	 * lock release after sandbox cleanup finishes. The row must already read
+	 * terminal — a `done` that races the row write skips.
 	 */
 	async handleTurnEnded(projectId: string, turnId: string): Promise<void> {
 		const row = await this.turns.findById(turnId);
@@ -923,15 +936,20 @@ export class TurnsService {
 			await this.revokeRunToken(runIdOf(row.id, handle));
 		}
 
-		await this.promoter
-			.promoteNext(projectId, turnId)
-			.catch((error: unknown) => {
-				this.logger.warn(
-					`Turn promotion after done failed for ${projectId}: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
-				);
-			});
+		// Lock rule: the worker releases its project lock after cleanup finishes.
+		// Releasing it here lets the next turn race with sandbox cleanup.
+		try {
+			if ((await this.lock.holder(projectId)) === turnId) {
+				return;
+			}
+			await this.promoter.promoteNext(projectId);
+		} catch (error) {
+			this.logger.warn(
+				`Turn promotion after done failed for ${projectId}: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
 	}
 
 	/**
@@ -1086,10 +1104,12 @@ export class TurnsService {
 
 	/**
 	 * Undoes a failed `create` in reverse order: mark a written row failed
-	 * (frees the active slot), release the lock, refund the hold, then let a
-	 * waiting turn try for the freed slot. No step may mask the real error.
-	 * `holdEventId` is null under GENERATION_BILLING_MODE=off: no reserve
-	 * exists, so the refund step is skipped.
+	 * only while it is still `queued` or `waiting`, release the lock, refund
+	 * the hold, then let a waiting turn try for the freed slot. If a worker
+	 * already claimed the row (`running` or terminal), skip lock release and
+	 * refund so the live run keeps its resources. No step may mask the real
+	 * error. `holdEventId` is null under GENERATION_BILLING_MODE=off: no
+	 * reserve exists, so the refund step is skipped.
 	 */
 	private async compensateFailedCreate(
 		projectId: string,
@@ -1102,24 +1122,40 @@ export class TurnsService {
 		error: unknown,
 	): Promise<void> {
 		if (flags.rowCreated) {
-			await this.turns
-				.fail(turnId, {
-					error: error instanceof Error ? error.message : "Turn create failed",
-					failureCode: "create_failed",
-					failureKind: "internal",
-					failureProvider: null,
-					failureProviderMessage: null,
-					failureRequestId: null,
-					failureSource: "api",
-					sentryEventId: null,
-				})
-				.catch((failError: unknown) => {
-					this.logger.warn(
-						`Marking turn ${turnId} failed errored: ${
-							failError instanceof Error ? failError.message : String(failError)
-						}`,
-					);
-				});
+			// Narrow CAS: never kill a turn that a worker already claimed as `running`.
+			let failed = false;
+			try {
+				failed = await this.turns.transition(
+					turnId,
+					["queued", "waiting"],
+					"failed",
+					{
+						completedAt: new Date(),
+						error:
+							error instanceof Error ? error.message : "Turn create failed",
+						failureCode: "create_failed",
+						failureKind: "internal",
+						failureProvider: null,
+						failureProviderMessage: null,
+						failureRequestId: null,
+						failureSource: "api",
+						sentryEventId: null,
+					},
+				);
+			} catch (failError) {
+				this.logger.warn(
+					`Marking turn ${turnId} failed errored: ${
+						failError instanceof Error ? failError.message : String(failError)
+					}`,
+				);
+				return;
+			}
+			if (!failed) {
+				this.logger.warn(
+					`Turn ${turnId} already left queued/waiting; skipping create compensation`,
+				);
+				return;
+			}
 		}
 
 		const compensations: Array<Promise<unknown>> = [];
@@ -1234,13 +1270,16 @@ export class TurnsService {
 	}
 
 	/**
-	 * Refunds the still-reserved create hold; a settled one stays paid. A live run
-	 * settles its hold before its wip commit, so a reserved hold here belongs to a
-	 * turn that never ran or to a dead run (D42).
+	 * Closes the still-reserved create hold of a canceled turn; a settled hold
+	 * stays paid. Settles real LLM spend from `llm_proxy_requests` when tokens
+	 * were spent or unpriced gateway rows exist; refunds only on zero spend.
 	 */
-	private async refundHold(scope: ProjectScope, turnId: string): Promise<void> {
+	private async closeCanceledHold(
+		scope: ProjectScope,
+		turn: Pick<BuilderTurnRow, "harness" | "id" | "model">,
+	): Promise<void> {
 		const event = await this.metering.findByIdempotencyKey(
-			`builder-turn:${turnId}`,
+			`builder-turn:${turn.id}`,
 			meteringSubjectFrom(scope),
 		);
 		if (event?.status !== "reserved") {
@@ -1248,12 +1287,68 @@ export class TurnsService {
 		}
 
 		try {
+			const rows = await this.proxyRows.sumByTurn(turn.id);
+			// Product rule: never refund tokens the provider already billed.
+			if (rows.usdMicros > 0 || rows.unpricedGatewayRows > 0) {
+				const usdMicrosPerCredit =
+					this.metering.reconciliationUsdMicrosPerCredit(event);
+				const credits =
+					rows.usdMicros === 0
+						? 0
+						: usdMicrosToCentiCredits(rows.usdMicros, usdMicrosPerCredit);
+				const modelId = turn.model ?? rows.byModel[0]?.model ?? null;
+				await this.metering.settle(event.id, {
+					costUsdMicros: rows.usdMicros,
+					finalCredits: credits,
+					model: modelId,
+					pricing: "direct",
+					pricingSnapshot: {
+						modelId,
+						source: "llm_proxy_rows",
+						table: HARNESS_PRICE_TABLE_VERSION,
+						usdMicrosPerCredit,
+					},
+					provider:
+						modelId === null
+							? null
+							: (llmModelPrice(modelId)?.provider ?? null),
+					rawUsage: rows.byModel,
+					usage: {
+						cacheReadTokens: rows.cacheReadTokens,
+						cacheWriteTokens: rows.cacheWriteTokens,
+						inputTokens: rows.inputTokens,
+						outputTokens: rows.outputTokens,
+					},
+				});
+				if (turn.harness !== null) {
+					await this.turns
+						.recordUsage(turn.id, {
+							cacheReadTokens: rows.cacheReadTokens,
+							cacheWriteTokens: rows.cacheWriteTokens,
+							credits,
+							harness: turn.harness,
+							inputTokens: rows.inputTokens,
+							model: modelId,
+							outputTokens: rows.outputTokens,
+						})
+						.catch((usageError: unknown) => {
+							this.logger.warn(
+								`Recording canceled turn usage failed for ${turn.id}: ${
+									usageError instanceof Error
+										? usageError.message
+										: String(usageError)
+								}`,
+							);
+						});
+				}
+				return;
+			}
 			await this.metering.refund(event.id, "builder_turn_canceled");
 		} catch (error) {
-			// The task may have settled the hold between the read and the
-			// refund: the turn did real work, so the charge stands.
+			// The task may have settled the hold between the read and this
+			// close: the turn did real work, so the charge stands.
 			this.logger.warn(
-				`Turn hold refund failed for ${turnId}: ${
+				`Turn hold close failed for ${turn.id}: ${
 					error instanceof Error ? error.message : String(error)
 				}`,
 			);

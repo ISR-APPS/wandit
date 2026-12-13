@@ -13,6 +13,7 @@ import { appBuildStatusesThatMayMoveTo } from "../modules/app-builder/domain/app
 import type { PublishGate } from "../modules/app-builder/domain/ports/publish-gate";
 import { FakeWorkersForPlatformsClient } from "../modules/app-builder/infrastructure/cloudflare/fake-workers-for-platforms.client";
 import { WorkersForPlatformsError } from "../modules/app-builder/infrastructure/cloudflare/workers-for-platforms.client";
+import { SAFE_GIT_CONFIG_ARGS } from "../modules/app-builder/infrastructure/git/sandbox-git";
 import type { AppBackendRow } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
 import type {
 	AppBuildRow,
@@ -376,18 +377,20 @@ describe("runPublishApp from source", () => {
 			"uploading",
 			"published",
 		]);
-		// The build runs on the requested commit in its own worktree.
+		// The build runs on the requested commit in its own worktree with hooks/fsmonitor disabled.
+		const safeGit = SAFE_GIT_CONFIG_ARGS.join(" ");
 		const commands = sandboxes.calls
 			.filter((call) => call.method === "exec")
 			.map((call) => call.detail);
 		expect(commands[0]).toBe(
-			`git worktree add --detach /tmp/wandit-publish/${BUILD_ID} ${COMMIT_SHA}`,
+			`git ${safeGit} worktree add --detach /tmp/wandit-publish/${BUILD_ID} ${COMMIT_SHA}`,
 		);
 		expect(commands.at(-1)).toBe(
-			`git worktree remove --force /tmp/wandit-publish/${BUILD_ID}`,
+			`git ${safeGit} worktree remove --force /tmp/wandit-publish/${BUILD_ID}`,
 		);
-		// The build gets the public backend values only.
+		// The build gets the public backend values plus the V8 heap cap only.
 		expect(sandboxes.execOptions[2]?.env).toEqual({
+			NODE_OPTIONS: "--max-old-space-size=2048",
 			VITE_SUPABASE_ANON_KEY: "anon-key-1",
 			VITE_SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
 		});
@@ -596,8 +599,28 @@ describe("runPublishApp from source", () => {
 		expect(workers.calls).toEqual([]);
 		expect(
 			sandboxes.calls.filter((call) => call.method === "exec").at(-1)?.detail,
-		).toBe(`git worktree remove --force /tmp/wandit-publish/${BUILD_ID}`);
+		).toBe(
+			`git ${SAFE_GIT_CONFIG_ARGS.join(" ")} worktree remove --force /tmp/wandit-publish/${BUILD_ID}`,
+		);
 		expect(deps.captureException).toHaveBeenCalledOnce();
+	});
+
+	it("passes SAFE_GIT_CONFIG_ARGS to every git command during publish", async () => {
+		const { deps, sandboxes } = await setup();
+
+		await runPublishApp(deps, INPUT);
+
+		const gitCommands = sandboxes.calls
+			.filter(
+				(call) =>
+					call.method === "exec" && (call.detail ?? "").startsWith("git "),
+			)
+			.map((call) => call.detail ?? "");
+		expect(gitCommands.length).toBeGreaterThanOrEqual(2);
+		const prefix = `git ${SAFE_GIT_CONFIG_ARGS.join(" ")} `;
+		for (const command of gitCommands) {
+			expect(command.startsWith(prefix)).toBe(true);
+		}
 	});
 
 	it("refuses a symlink in the output", async () => {

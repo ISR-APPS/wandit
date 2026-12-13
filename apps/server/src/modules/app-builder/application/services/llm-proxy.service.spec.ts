@@ -2238,4 +2238,359 @@ describe("LlmProxyService", () => {
 		expect(inserted[0]?.outputTokens).toBe(7);
 		expect(inserted[0]?.usdMicros).toBeGreaterThan(0);
 	});
+
+	it("blocks model escalation on Anthropic turns while allowing pinned [1m] and Haiku helpers", async () => {
+		const { upstreamFetch, sent } = scriptedFetch([
+			() =>
+				new Response(
+					JSON.stringify({ usage: { input_tokens: 1, output_tokens: 1 } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+			() =>
+				new Response(
+					JSON.stringify({ usage: { input_tokens: 1, output_tokens: 1 } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+		]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+		};
+		const { inserted, service } = makeService(env, upstreamFetch);
+
+		// Escalation from Sonnet 5 to Opus 5.5 Fast must be blocked with 403.
+		const blockedReply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				authorization: token(env, { model: "anthropic/claude-sonnet-5" }),
+				body: Buffer.from(
+					JSON.stringify({
+						model: "anthropic/claude-opus-5.5-fast",
+						messages: [],
+					}),
+					"utf8",
+				),
+			}).input,
+			blockedReply,
+		);
+		expect(blockedReply.statusCode).toBe(403);
+		expect(JSON.parse(blockedReply.bodyText)).toMatchObject({
+			code: "V2_MODEL_DENIED",
+		});
+		expect(inserted[0]?.reason).toBe(
+			"turn_model:anthropic/claude-opus-5.5-fast",
+		);
+
+		// Pinned model with `[1m]` suffix is allowed.
+		const pinned1mReply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				authorization: token(env, { model: "anthropic/claude-sonnet-5" }),
+				body: Buffer.from(
+					JSON.stringify({
+						model: "anthropic/claude-sonnet-5[1m]",
+						messages: [],
+					}),
+					"utf8",
+				),
+			}).input,
+			pinned1mReply,
+		);
+		expect(pinned1mReply.statusCode).toBe(200);
+
+		// Internal Haiku helper is allowed on an Anthropic turn.
+		const helperReply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				authorization: token(env, { model: "anthropic/claude-sonnet-5" }),
+				body: Buffer.from(
+					JSON.stringify({
+						model: "claude-haiku-4-5-20251001",
+						messages: [],
+					}),
+					"utf8",
+				),
+			}).input,
+			helperReply,
+		);
+		expect(helperReply.statusCode).toBe(200);
+		expect(sent).toHaveLength(2);
+	});
+
+	it("rejects unbilled Anthropic server tools with 400 while allowing custom tools", async () => {
+		const { upstreamFetch, sent } = scriptedFetch([
+			() =>
+				new Response(
+					JSON.stringify({ usage: { input_tokens: 1, output_tokens: 1 } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+		]);
+		const env = makeEnv("https://api.anthropic.com");
+		const { inserted, service } = makeService(env, upstreamFetch);
+
+		const serverToolReply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				body: Buffer.from(
+					JSON.stringify({
+						model: "anthropic/claude-sonnet-5",
+						messages: [{ role: "user", content: "search" }],
+						tools: [{ type: "web_search_20250305", name: "web_search" }],
+					}),
+					"utf8",
+				),
+			}).input,
+			serverToolReply,
+		);
+		expect(serverToolReply.statusCode).toBe(400);
+		expect(JSON.parse(serverToolReply.bodyText)).toMatchObject({
+			code: "V2_SERVER_TOOL_DENIED",
+		});
+		expect(inserted[0]?.reason).toBe("server_tool:web_search_20250305");
+		expect(sent).toHaveLength(0);
+
+		// Standard custom tool passes through.
+		const customToolReply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				body: Buffer.from(
+					JSON.stringify({
+						model: "anthropic/claude-sonnet-5",
+						messages: [{ role: "user", content: "read" }],
+						tools: [
+							{
+								type: "custom",
+								name: "Read",
+								input_schema: { type: "object" },
+							},
+						],
+					}),
+					"utf8",
+				),
+			}).input,
+			customToolReply,
+		);
+		expect(customToolReply.statusCode).toBe(200);
+		expect(sent).toHaveLength(1);
+	});
+
+	it("records non-zero floor spend into Redis when client aborts after HTTP 200 with zero parsed usage", async () => {
+		const upstream = await startUpstream((_req, res) => {
+			res.writeHead(200, {
+				"content-type": "text/event-stream",
+				"x-generation-id": "gen_abort_floor",
+			});
+			// Gateway-style message_start with zero input tokens; client aborts before message_delta.
+			res.write(
+				'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}\n\n',
+			);
+		});
+		try {
+			const env = makeEnv(upstream.baseUrl);
+			const { counters, inserted, service } = makeService(env);
+			const reply = new FakeReply();
+			const { abort, input } = inbound(env, {
+				body: Buffer.from(
+					JSON.stringify({
+						model: "anthropic/claude-sonnet-5",
+						messages: [{ role: "user", content: "x".repeat(4_000) }],
+					}),
+					"utf8",
+				),
+			});
+			reply.onWrite = () => {
+				abort.abort();
+			};
+
+			await service.proxyAnthropic(input, reply);
+
+			expect(inserted[0]?.status).toBe("client_aborted");
+			expect(inserted[0]?.gatewayUsdMicros).toBeNull();
+			expect(inserted[0]?.upstreamRequestId).toBe("gen_abort_floor");
+			// Redis spend counter gets a conservative non-zero floor so aborting cannot bypass spend caps.
+			expect(await counters.readRunSpend("run_test")).toBeGreaterThan(0);
+		} finally {
+			await upstream.close();
+		}
+	});
+
+	it("rejects expired tokens past the 6-hour grace window even with a live chat binding", async () => {
+		const { upstreamFetch, sent } = scriptedFetch([]);
+		const env = makeEnv("https://api.anthropic.com");
+		const { counters, service } = makeService(env, upstreamFetch);
+		const chatId = "6f7c8287-138f-40ef-b7a9-4dfdfd3c3d25";
+		await counters.bindChat(chatId, { ...claimsInput, runId: "run_now" }, 3600);
+		// Minted 8 hours ago -> expired ~7 hours ago, past the 6-hour grace bound.
+		const staleIssuedAt = Math.floor(Date.now() / 1000) - 8 * 60 * 60;
+		const staleToken = mintLlmProxyToken(
+			{ ...claimsInput, chatId },
+			env,
+			staleIssuedAt,
+		);
+
+		const reply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, { authorization: `Bearer ${staleToken}` }).input,
+			reply,
+		);
+
+		expect(reply.statusCode).toBe(401);
+		expect(sent).toHaveLength(0);
+	});
+
+	it("skips imageDescriber.describe() on count_tokens for text-only host models", async () => {
+		const { described, describer } = fakeDescriber(
+			async () => BLUE_BUTTON_DESCRIPTION,
+		);
+		const { upstreamFetch, sent } = scriptedFetch([
+			() =>
+				new Response(JSON.stringify({ input_tokens: 42 }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+		]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+		};
+		const { service } = makeService(
+			env,
+			upstreamFetch,
+			Date.now,
+			[],
+			describer,
+		);
+		const reply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				endpoint: "count_tokens",
+				body: Buffer.from(
+					JSON.stringify({
+						model: "zai/glm-5.3",
+						messages: [
+							{
+								role: "user",
+								content: [
+									{
+										type: "image",
+										source: {
+											type: "base64",
+											media_type: "image/png",
+											data: Buffer.from("png").toString("base64"),
+										},
+									},
+								],
+							},
+						],
+					}),
+					"utf8",
+				),
+			}).input,
+			reply,
+		);
+
+		expect(reply.statusCode).toBe(200);
+		expect(described).toHaveLength(0);
+		expect(sent[0]?.body).toContain(
+			"[Image attachment omitted for token count.]",
+		);
+	});
+
+	it("retries once with text fallback notes when an upstream host returns 400 for unsupported media blocks", async () => {
+		const { upstreamFetch, sent } = scriptedFetch([
+			() =>
+				new Response(
+					JSON.stringify({
+						error: {
+							message: "This host does not accept image input or PDF document",
+						},
+					}),
+					{ status: 400, headers: { "content-type": "application/json" } },
+				),
+			() =>
+				new Response(
+					JSON.stringify({ usage: { input_tokens: 10, output_tokens: 5 } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+		]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+		};
+		const { inserted, service } = makeService(env, upstreamFetch);
+		const reply = new FakeReply();
+		await service.proxyAnthropic(
+			inbound(env, {
+				body: Buffer.from(
+					JSON.stringify({
+						model: "deepseek/deepseek-v4.1-flash-1017",
+						messages: [
+							{
+								role: "user",
+								content: [
+									{
+										type: "document",
+										source: {
+											type: "base64",
+											media_type: "application/pdf",
+											data: Buffer.from("pdf").toString("base64"),
+										},
+									},
+									{
+										type: "image",
+										source: {
+											type: "base64",
+											media_type: "image/png",
+											data: Buffer.from("png").toString("base64"),
+										},
+									},
+								],
+							},
+						],
+					}),
+					"utf8",
+				),
+			}).input,
+			reply,
+		);
+
+		expect(reply.statusCode).toBe(200);
+		expect(sent).toHaveLength(2);
+		expect(sent[1]?.body).toContain(
+			"[Document omitted: this upstream model host does not support document attachments.]",
+		);
+		expect(sent[1]?.body).toContain(
+			"[Image omitted: this upstream model host does not support image attachments.]",
+		);
+		expect(inserted).toHaveLength(1);
+		expect(inserted[0]?.status).toBe("ok");
+	});
+
+	it("scrubs raw upstream 402 error bodies into a clean 503 V2_UPSTREAM_UNAVAILABLE", async () => {
+		const { upstreamFetch } = scriptedFetch([
+			() =>
+				new Response(
+					JSON.stringify({
+						error: { message: "Insufficient balance on Vercel AI Gateway" },
+					}),
+					{ status: 402, headers: { "content-type": "application/json" } },
+				),
+		]);
+		const env: LlmProxyEnv = {
+			...makeEnv("https://ai-gateway.vercel.sh"),
+			AI_GATEWAY_API_KEY: "gateway-key",
+		};
+		const { inserted, service } = makeService(env, upstreamFetch);
+		const reply = new FakeReply();
+		await service.proxyAnthropic(inbound(env).input, reply);
+
+		expect(reply.statusCode).toBe(503);
+		expect(reply.bodyText).not.toContain("Vercel AI Gateway");
+		expect(reply.bodyText).not.toContain("Insufficient balance");
+		expect(JSON.parse(reply.bodyText)).toMatchObject({
+			code: "V2_UPSTREAM_UNAVAILABLE",
+		});
+		expect(inserted[0]?.status).toBe("upstream_error");
+		expect(inserted[0]?.reason).toBe("upstream_402");
+	});
 });

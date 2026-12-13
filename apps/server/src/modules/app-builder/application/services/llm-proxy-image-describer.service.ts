@@ -97,10 +97,15 @@ export class LlmProxyImageDescriber {
 		private readonly pricing: Pick<ModelPricingService, "quoteTokenUsage">,
 	) {}
 
-	/** The description of `image`. A model error or a timeout throws: the caller puts a fixed text instead. */
+	/**
+	 * The description of `image`. Combines any caller `abortSignal` with the
+	 * 30 s timeout so a cancelled proxy request aborts the describer call too.
+	 * A model error or a timeout throws: the caller puts a fixed text instead.
+	 */
 	async describe(
 		image: DescribedImage,
 		payer: DescriberPayer,
+		abortSignal?: AbortSignal,
 	): Promise<ImageDescription> {
 		const startedAt = Date.now();
 		// The gateway tags the call with the builder turn operation and the user.
@@ -109,8 +114,13 @@ export class LlmProxyImageDescriber {
 			organizationId: payer.organizationId,
 			userId: payer.userId,
 		};
+		const timeoutSignal = AbortSignal.timeout(IMAGE_DESCRIBER_TIMEOUT_MS);
+		const combinedSignal =
+			abortSignal === undefined
+				? timeoutSignal
+				: AbortSignal.any([abortSignal, timeoutSignal]);
 		const result = await generateText({
-			abortSignal: AbortSignal.timeout(IMAGE_DESCRIBER_TIMEOUT_MS),
+			abortSignal: combinedSignal,
 			maxOutputTokens: IMAGE_DESCRIBER_MAX_OUTPUT_TOKENS,
 			messages: [
 				{

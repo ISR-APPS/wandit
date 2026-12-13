@@ -16,21 +16,29 @@
  * top level, above this line, and a `let` would not exist yet then.
  */
 var liveQuery;
+/** Monotonic turn id across this bridge process; isolates late callbacks from newer turns. */
+var nextTurnId = 0;
 
 // biome-ignore lint/correctness/noUnusedVariables: the vendor bundle calls it after the splice.
 async function runTurn(start, turn) {
 	const key = queryKeyOf(start);
-	// A changed tool list, model, instruction, or env needs a new CLI process:
-	// the vendor SDK fixes them when the query starts.
+	// A changed tool list, model, instruction, resume id, or env needs a new CLI
+	// process: the vendor SDK fixes them when the query starts.
 	if (liveQuery != null && (liveQuery.closed || liveQuery.key !== key)) {
 		closeQuery(liveQuery);
 	}
+	const reused = liveQuery != null;
 	if (liveQuery == null) {
 		liveQuery = openQuery(start, key, turn.firstTurn);
 	} else {
 		liveQuery.input.push(userMessageOf(start.prompt));
 	}
-	await driveTurn(liveQuery, start, turn);
+	const outcome = await driveTurn(liveQuery, start, turn, reused);
+	// An idle CLI subprocess can exit between turns; reopen once when nothing streamed yet.
+	if (outcome === "reopen" && !turn.abortSignal.aborted) {
+		liveQuery = openQuery(start, key, false);
+		await driveTurn(liveQuery, start, turn, false);
+	}
 }
 
 /** The options a running query cannot change, as one comparable string. */
@@ -45,6 +53,7 @@ function queryKeyOf(start) {
 		model: start.model ?? null,
 		permissionMode: start.permissionMode ?? null,
 		responseFormat: start.responseFormat ?? null,
+		resumeSessionId: start.resumeSessionId ?? null,
 		skills: start.skills ?? null,
 		thinking: start.thinking ?? null,
 		tools: start.tools ?? null,
@@ -66,13 +75,14 @@ function createInputQueue() {
 	const pending = [];
 	const waiters = [];
 	let closed = false;
+	const close = () => {
+		closed = true;
+		while (waiters.length > 0) {
+			waiters.shift()({ done: true, value: undefined });
+		}
+	};
 	return {
-		close() {
-			closed = true;
-			while (waiters.length > 0) {
-				waiters.shift()({ done: true, value: undefined });
-			}
-		},
+		close,
 		iterable: {
 			[Symbol.asyncIterator]() {
 				return {
@@ -84,6 +94,10 @@ function createInputQueue() {
 							return Promise.resolve({ done: true, value: undefined });
 						}
 						return new Promise((resolve) => waiters.push(resolve));
+					},
+					return() {
+						close();
+						return Promise.resolve({ done: true, value: undefined });
 					},
 				};
 			},
@@ -118,12 +132,45 @@ function openQuery(start, key, firstTurn) {
 		key,
 		state: createClaudeStreamEventState(),
 		turn: null,
+		turnId: 0,
 	};
-	const emit = (event) => query.turn?.emit(event);
+	const emitForTurn = (expectedTurnId, event) => {
+		if (query.turn !== null && query.turnId === expectedTurnId) {
+			query.turn.emit(event);
+		}
+	};
+	const emit = (event) => {
+		if (query.turn !== null) {
+			query.turn.emit(event);
+		}
+	};
 	const currentTurn = {
-		requestToolApproval: (approvalId) =>
-			query.turn.requestToolApproval(approvalId),
-		requestToolResult: (request) => query.turn.requestToolResult(request),
+		requestToolApproval: (approvalId) => {
+			const activeTurn = query.turn;
+			const activeTurnId = query.turnId;
+			if (activeTurn === null) {
+				return Promise.resolve({ approved: false, reason: "No active turn" });
+			}
+			return Promise.resolve(activeTurn.requestToolApproval(approvalId)).then(
+				(decision) =>
+					query.turnId === activeTurnId && query.turn === activeTurn
+						? decision
+						: { approved: false, reason: "Turn ended" },
+			);
+		},
+		requestToolResult: (request) => {
+			const activeTurn = query.turn;
+			const activeTurnId = query.turnId;
+			if (activeTurn === null) {
+				return Promise.resolve({ isError: true, output: "No active turn" });
+			}
+			return Promise.resolve(activeTurn.requestToolResult(request)).then(
+				(result) =>
+					query.turnId === activeTurnId && query.turn === activeTurn
+						? result
+						: { isError: true, output: "Turn ended" },
+			);
+		},
 	};
 	const toolCallNames = {
 		set: (id, name) => query.state.nativeToolCallNames.set(id, name),
@@ -145,12 +192,22 @@ function openQuery(start, key, firstTurn) {
 					inputSchema: jsonSchemaToZodObject(tool.inputSchema),
 				},
 				async (toolInput, extra) => {
+					const activeTurn = query.turn;
+					const activeTurnId = query.turnId;
+					if (activeTurn === null) {
+						return {
+							content: [
+								{ text: JSON.stringify("No active turn"), type: "text" },
+							],
+							isError: true,
+						};
+					}
 					const metadataToolCallId = extra._meta?.["claudecode/toolUseId"];
 					const toolCallId =
 						typeof metadataToolCallId === "string"
 							? metadataToolCallId
 							: randomUUID3();
-					emit({
+					emitForTurn(activeTurnId, {
 						input: JSON.stringify(toolInput),
 						providerExecuted: false,
 						toolCallId,
@@ -159,7 +216,14 @@ function openQuery(start, key, firstTurn) {
 					});
 					const { output, isError } =
 						await currentTurn.requestToolResult(toolCallId);
-					emit({
+					// A late tool result from an older turn must never leak into the next turn.
+					if (query.turnId !== activeTurnId || query.turn !== activeTurn) {
+						return {
+							content: [{ text: JSON.stringify("Turn ended"), type: "text" }],
+							isError: true,
+						};
+					}
+					emitForTurn(activeTurnId, {
 						isError: !!isError,
 						result: output ?? null,
 						toolCallId,
@@ -185,7 +249,7 @@ function openQuery(start, key, firstTurn) {
 	const inactiveNativeTools = resolveInactiveNativeTools(
 		start.builtinToolFiltering,
 	);
-	const permissionOptions = createPermissionOptions({
+	const rawPermissionOptions = createPermissionOptions({
 		approvalRequestedToolUseIds: approvalIds,
 		emit,
 		finishApprovalStep: (approvalId) => {
@@ -196,11 +260,33 @@ function openQuery(start, key, firstTurn) {
 		start,
 		turn: currentTurn,
 	});
-	const questionPreToolUseHook = createQuestionPreToolUseHook({
+	const permissionOptions =
+		typeof rawPermissionOptions.canUseTool === "function"
+			? {
+					...rawPermissionOptions,
+					canUseTool: (toolName, toolInput, opts) => {
+						if (query.turn === null) {
+							return Promise.resolve({
+								behavior: "deny",
+								message: "No active turn",
+								toolUseID: opts?.toolUseID,
+							});
+						}
+						return rawPermissionOptions.canUseTool(toolName, toolInput, opts);
+					},
+				}
+			: rawPermissionOptions;
+	const rawQuestionPreToolUseHook = createQuestionPreToolUseHook({
 		emit,
 		nativeToolCallNames: toolCallNames,
 		turn: currentTurn,
 	});
+	const questionPreToolUseHook = async (hookInput, toolUseID) => {
+		if (query.turn === null) {
+			return {};
+		}
+		return rawQuestionPreToolUseHook(hookInput, toolUseID);
+	};
 	const resumeId = start.resumeSessionId ?? lastClaudeSessionId;
 	query.q = claudeSdk.query({
 		options: {
@@ -230,7 +316,10 @@ function openQuery(start, key, firstTurn) {
 					{
 						hooks: [
 							async (hookInput) => {
-								if (typeof hookInput?.compact_summary === "string") {
+								if (
+									query.turn !== null &&
+									typeof hookInput?.compact_summary === "string"
+								) {
 									query.compaction.onSummary(hookInput.compact_summary);
 								}
 								return {};
@@ -284,21 +373,25 @@ function closeQuery(query) {
 /**
  * Streams the messages of one turn until its `result`, then emits `finish`
  * and leaves the query open. An error or an ended CLI closes the query.
+ * Returns `"reopen"` when a reused query ended before emitting any event.
  */
-async function driveTurn(query, start, turn) {
+async function driveTurn(query, start, turn, allowReopen) {
+	const turnId = ++nextTurnId;
 	query.turn = turn;
+	query.turnId = turnId;
 	query.state = createClaudeStreamEventState();
-	const emit = (event) => turn.emit(event);
-	let hardAbortTimer;
-	// Esc semantics: the interrupt ends this turn and keeps the conversation.
-	// The hard stop closes the CLI when the interrupt does not settle.
+	let emittedAny = false;
+	const emit = (event) => {
+		if (query.turnId !== turnId || query.turn !== turn) {
+			return;
+		}
+		emittedAny = true;
+		turn.emit(event);
+	};
+	query.compaction = createCompactionLatch((event) => emit(event));
+	// Close the live query cleanly on host abort so the next turn starts a fresh CLI.
 	const onHostAbort = () => {
-		// 5 s: the same hard-stop fallback as the vendor driver.
-		hardAbortTimer = setTimeout(() => closeQuery(query), 5e3);
-		hardAbortTimer.unref?.();
-		void Promise.resolve()
-			.then(() => query.q.interrupt())
-			.catch(() => closeQuery(query));
+		closeQuery(query);
 	};
 	if (turn.abortSignal.aborted) {
 		onHostAbort();
@@ -307,8 +400,19 @@ async function driveTurn(query, start, turn) {
 	}
 	// The fork does not support steering messages; a reject tells the host.
 	void (async () => {
-		for await (const message of turn.experimental_userMessages) {
-			message.reject(new Error("The persistent bridge does not steer turns."));
+		try {
+			if (turn.experimental_userMessages) {
+				for await (const message of turn.experimental_userMessages) {
+					message.reject(
+						new Error("The persistent bridge does not steer turns."),
+					);
+				}
+			}
+		} catch (error) {
+			// Keep the bridge process alive if the message stream closes with an error.
+			process.stderr.write(
+				`[harness:claude-code:warn] user message loop failed: ${error?.message ?? error}\n`,
+			);
 		}
 	})();
 	let failure;
@@ -338,6 +442,10 @@ async function driveTurn(query, start, turn) {
 		for (;;) {
 			const next = await query.iterator.next();
 			if (next.done) {
+				if (allowReopen && !emittedAny && !turn.abortSignal.aborted) {
+					closeQuery(query);
+					return "reopen";
+				}
 				fail(
 					query.state.observedTerminalError ?? "Claude Code ended the session",
 				);
@@ -413,16 +521,16 @@ async function driveTurn(query, start, turn) {
 		}
 		return;
 	} finally {
-		if (hardAbortTimer !== void 0) {
-			clearTimeout(hardAbortTimer);
-		}
 		turn.abortSignal.removeEventListener("abort", onHostAbort);
-		if (query.turn === turn) {
+		if (query.turnId === turnId) {
 			query.turn = null;
 		}
 	}
+	if (turn.abortSignal.aborted) {
+		return;
+	}
 	const context = await readContext(query);
-	emit({
+	turn.emit({
 		finishReason: { raw: "stop", unified: "stop" },
 		totalUsage: turnUsage ?? query.state.stepUsage ?? defaultUsage(),
 		type: "finish",
@@ -451,19 +559,38 @@ async function driveTurn(query, start, turn) {
  * Undefined when the CLI fails or does not answer in time.
  */
 async function readContext(query) {
+	if (query.closed || typeof query.q?.getContextUsage !== "function") {
+		return void 0;
+	}
 	let timer;
+	let timedOut = false;
 	try {
+		const usagePromise = Promise.resolve()
+			.then(() => query.q.getContextUsage({ detail: "summary" }))
+			.catch((error) => {
+				// The notice is a hint; a rejection after timeout must never crash the bridge.
+				process.stderr.write(
+					`[harness:claude-code:warn] context usage read failed: ${error?.message ?? error}\n`,
+				);
+				return void 0;
+			});
 		const usage = await Promise.race([
-			query.q.getContextUsage({ detail: "summary" }),
+			usagePromise,
 			// 2 s: the CLI answers in milliseconds. A stuck CLI must not hold the turn end.
 			new Promise((resolve) => {
-				timer = setTimeout(resolve, 2e3);
+				timer = setTimeout(() => {
+					timedOut = true;
+					resolve(void 0);
+				}, 2e3);
+				timer.unref?.();
 			}),
 		]);
 		if (usage === void 0) {
-			process.stderr.write(
-				"[harness:claude-code:warn] context usage read timed out\n",
-			);
+			if (timedOut) {
+				process.stderr.write(
+					"[harness:claude-code:warn] context usage read timed out\n",
+				);
+			}
 			return void 0;
 		}
 		// The host parses both fields; an absent threshold means no notice.
@@ -471,12 +598,6 @@ async function readContext(query) {
 			compactAtTokens: usage.autoCompactThreshold,
 			tokens: usage.totalTokens,
 		};
-	} catch (error) {
-		// The notice is a hint; the turn still ends normally.
-		process.stderr.write(
-			`[harness:claude-code:warn] context usage read failed: ${error?.message ?? error}\n`,
-		);
-		return void 0;
 	} finally {
 		clearTimeout(timer);
 	}

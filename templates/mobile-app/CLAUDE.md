@@ -662,10 +662,11 @@ Deno.serve(async (request) => {
 - Never give `anon` a `using (true)` policy, except on a table of public content.
 - Never give `anon` an insert, update, or delete policy on a public form table.
   Visitors write through the RPC of the public form contract.
-- A migration that can destroy data answers `needs_approval`: drop, truncate,
-  delete, update, merge, a column type change, or a statement that opens with
-  `do`, `call`, `select`, `with`, `explain`, or `values`.
-- Then call `apply_destructive_migration` with the same input, only when the brief needs it.
+- Destructive SQL (`DROP TABLE`, `TRUNCATE`, `DELETE`, `DROP COLUMN`) is blocked by
+  platform safeguards.
+- When asked to remove a table or column, retire it from the app code instead (stop
+  reading and writing it) and explain to the user that they can drop it manually in
+  the Database tab if needed.
 - After each migration, call `get_advisors`.
 - Fix every `error` finding with a new migration before the turn ends.
 - Then call `get_advisors` again. Report the `warn` findings to the user in one line.

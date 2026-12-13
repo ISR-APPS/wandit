@@ -38,7 +38,7 @@ describe("appHostingDayCost", () => {
 				requestsUsdMicros: 300_000,
 				cpuUsdMicros: 100_000,
 				costUsdMicros: 400_658,
-				credits: 481,
+				credits: 521,
 			},
 		},
 		{
@@ -54,12 +54,12 @@ describe("appHostingDayCost", () => {
 		{
 			name: "a live app with 2 custom hostnames",
 			usage: { customHostnames: 2 },
-			cost: { hostnamesUsdMicros: 6_576, costUsdMicros: 7_234, credits: 9 },
+			cost: { hostnamesUsdMicros: 6_576, costUsdMicros: 7_234, credits: 10 },
 		},
 		{
 			name: "400M requests",
 			usage: { isLive: false, requests: 400_000_000 },
-			cost: { uncappedCredits: 144_000, credits: APP_HOSTING_DAY_CEILING_CC },
+			cost: { uncappedCredits: 156_000, credits: APP_HOSTING_DAY_CEILING_CC },
 		},
 	])("bills $name", ({ usage, cost }) => {
 		expect(appHostingDayCost({ ...NO_USAGE, ...usage })).toMatchObject(cost);

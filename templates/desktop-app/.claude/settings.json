@@ -90,7 +90,7 @@
 	"hooks": {
 		"PreToolUse": [
 			{
-				"matcher": "*",
+				"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit",
 				"hooks": [
 					{
 						"type": "command",

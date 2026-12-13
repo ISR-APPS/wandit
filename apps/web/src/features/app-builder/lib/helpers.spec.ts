@@ -457,7 +457,7 @@ describe("baseModelIdOf and fastModelOf", () => {
 
 describe("hasThinkingControl", () => {
 	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
-	const HIGH = "zai/glm-5.3";
+	const HIGH = "openai/gpt-6.1-terra";
 	const models = [
 		priceRow(STANDARD),
 		priceRow(`${STANDARD}-fast`),

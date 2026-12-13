@@ -40,41 +40,69 @@ export const BUILDER_MAX_CLONE_COMPARES_PER_TURN = 8;
 
 // The image types that `agent-browser screenshot` can write.
 const SCREENSHOT_EXTENSION = /\.(?:jpe?g|png)$/;
-// 20 MB. A full-page JPEG of a long page has some MB. The task process holds each file in memory.
-const SCREENSHOT_MAX_BYTES = 20 * 1024 * 1024;
-// 6 reads at a time: the 24 bands of a mobile capture take 4 rounds, and the sandbox API gets no burst.
-const BAND_READS_AT_ONCE = 6;
+// 20 MiB combined cap across capture.json, the clone screenshot, and all source bands.
+// Keeps task RAM bounded and prevents OOM when diffing long captures.
+const MAX_TOTAL_COMPARE_BYTES = 20 * 1024 * 1024;
+// 10 s cap on the sandbox `stat` preflight command.
+const STAT_TIMEOUT_MS = 10_000;
+// 30 s cap on image decoding and diffing so a malformed image cannot stall the turn.
+const DIFF_TIMEOUT_MS = 30_000;
 
-// Security check: `readFile` loads the full file into the task process. A huge file, or a device
-// such as /dev/zero behind a symlink, stops the worker. So the tool checks each file before the read.
-// True when each path that exists is a regular file of at most SCREENSHOT_MAX_BYTES.
-// A missing path prints no line: `readFile` then returns null, and the caller answers for it.
-async function isEachFileSmall(
+// Security check: `readFile` loads the full file into the task process. A symlink
+// to a device (such as /dev/zero), a FIFO, or oversized files would exhaust RAM.
+// Runs `stat` without `-L` so symlinks report as "symbolic link" and are rejected.
+// Returns total bytes of existing regular files when within `remainingBytes`, or null on failure.
+async function measureRegularFiles(
 	sandbox: SandboxHandle,
 	paths: string[],
-): Promise<boolean> {
-	// `-L` follows a symlink, as `readFile` does. "%F|%s" prints the file kind and the size in bytes.
-	const result = await sandbox.exec("stat", [
-		"-L",
-		"-c",
-		"%F|%s",
-		"--",
-		...paths,
-	]);
+	remainingBytes: number,
+): Promise<number | null> {
+	// No `-L`: symlinks must not be followed. "%F|%s" prints file kind and byte size.
+	const result = await sandbox.exec("stat", ["-c", "%F|%s", "--", ...paths], {
+		timeoutMs: STAT_TIMEOUT_MS,
+	});
 	// Exit 1 means only that a path is missing. A higher code means stat did not run.
 	if (result.exitCode > 1) {
-		return false;
+		return null;
 	}
-	return result.stdout
+	let totalBytes = 0;
+	for (const line of result.stdout
 		.split("\n")
-		.filter((line) => line !== "")
-		.every((line) => {
-			const [kind, size] = line.split("|");
-			return (
-				(kind === "regular file" || kind === "regular empty file") &&
-				Number(size) <= SCREENSHOT_MAX_BYTES
-			);
-		});
+		.filter((entry) => entry !== "")) {
+		const [kind, sizeText] = line.split("|");
+		const size = Number(sizeText);
+		if (
+			(kind !== "regular file" && kind !== "regular empty file") ||
+			!Number.isFinite(size) ||
+			size < 0
+		) {
+			return null;
+		}
+		totalBytes += size;
+		if (totalBytes > remainingBytes) {
+			return null;
+		}
+	}
+	return totalBytes;
+}
+
+// Races `work` against a timer and clears the timer on settle so no handle leaks.
+async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			work,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => {
+					reject(new Error(`Operation timed out after ${timeoutMs} ms`));
+				}, timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+		}
+	}
 }
 
 // Reads `capture.json` of one capture folder. Null means no capture: the file is absent or is not a manifest.
@@ -167,14 +195,14 @@ export function createCompareCloneTool(
 				`${captureDir}/${viewport}/${cloneFileNumberOf(band)}.jpg`;
 
 			try {
-				if (
-					!(await isEachFileSmall(context.sandbox, [
-						`${captureDir}/capture.json`,
-						clonePath,
-					]))
-				) {
+				const initialBytes = await measureRegularFiles(
+					context.sandbox,
+					[`${captureDir}/capture.json`, clonePath],
+					MAX_TOTAL_COMPARE_BYTES,
+				);
+				if (initialBytes === null) {
 					return fail(
-						"The screenshot or capture.json is above 20 MB or is not a file. Save the screenshot as a JPEG of quality 80.",
+						"The screenshot or capture.json is above 20 MB or is not a regular file. Save the screenshot as a JPEG of quality 80.",
 					);
 				}
 				const manifest = await readCaptureManifest(context.sandbox, captureDir);
@@ -189,50 +217,62 @@ export function createCompareCloneTool(
 					);
 				}
 
+				const sourcePaths = Array.from(
+					{ length: source.bandCount },
+					(_, index) => sourcePathOf(index + 1),
+				);
+				// Security check: verify combined size across screenshot and all bands before reading them into RAM.
+				const bandBytes = await measureRegularFiles(
+					context.sandbox,
+					sourcePaths,
+					MAX_TOTAL_COMPARE_BYTES - initialBytes,
+				);
+				if (bandBytes === null) {
+					return fail(
+						"The capture bands and screenshot exceed 20 MB total or contain a non-regular file. Call capture_site again.",
+					);
+				}
+
 				const cloneScreenshot = await context.sandbox.readFile(clonePath);
 				if (cloneScreenshot === null) {
 					return fail(
 						`No file at ${clonePath}. Save the screenshot there first.`,
 					);
 				}
-
-				const sourcePaths = Array.from(
-					{ length: source.bandCount },
-					(_, index) => sourcePathOf(index + 1),
-				);
-				// The agent can replace a band file, so the bands get the same check.
-				if (!(await isEachFileSmall(context.sandbox, sourcePaths))) {
+				let totalReadBytes = cloneScreenshot.byteLength;
+				if (totalReadBytes > MAX_TOTAL_COMPARE_BYTES) {
 					return fail(
-						"A band file of the capture is above 20 MB or is not a file. Call capture_site again.",
+						"The screenshot is above 20 MB. Save the screenshot as a JPEG of quality 80.",
 					);
 				}
+
+				// Read bands sequentially and track actual bytes to avoid parallel RAM spikes or TOCTOU growth.
 				const sourceBands: Uint8Array[] = [];
-				for (
-					let start = 0;
-					start < sourcePaths.length;
-					start += BAND_READS_AT_ONCE
-				) {
-					const bandFiles = await Promise.all(
-						sourcePaths
-							.slice(start, start + BAND_READS_AT_ONCE)
-							.map((path) => context.sandbox.readFile(path)),
-					);
-					for (const bandFile of bandFiles) {
-						// The agent can delete a file of the capture folder.
-						if (bandFile === null) {
-							return fail(
-								"A band file of the capture is missing. Call capture_site again.",
-							);
-						}
-						sourceBands.push(bandFile);
+				for (const path of sourcePaths) {
+					const bandFile = await context.sandbox.readFile(path);
+					// The agent can delete a file of the capture folder.
+					if (bandFile === null) {
+						return fail(
+							"A band file of the capture is missing. Call capture_site again.",
+						);
 					}
+					totalReadBytes += bandFile.byteLength;
+					if (totalReadBytes > MAX_TOTAL_COMPARE_BYTES) {
+						return fail(
+							"The capture bands and screenshot exceed 20 MB total. Call capture_site again.",
+						);
+					}
+					sourceBands.push(bandFile);
 				}
 
 				let diff: Awaited<ReturnType<typeof diffCloneBands>>;
 				try {
-					diff = await diffCloneBands(sourceBands, cloneScreenshot, viewport);
+					diff = await withTimeout(
+						diffCloneBands(sourceBands, cloneScreenshot, viewport),
+						DIFF_TIMEOUT_MS,
+					);
 				} catch (error) {
-					// sharp throws on a file that is not an image. The agent wrote the file, so the agent hears it.
+					// sharp throws on a file that is not an image, or timeout fires on a stalled decode.
 					deps.logger.warn("host-tool.compare_clone.unreadable-image", {
 						message: getErrorMessage(error),
 						turnId: context.turnId,

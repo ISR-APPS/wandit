@@ -27,6 +27,12 @@ import type {
 const STREAM_TTL_SECONDS = 60 * 60;
 // The field of each stream entry; the value is one event as JSON.
 const EVENT_FIELD = "event";
+// Approximate entry cap on each turn event stream so a long turn stays bounded in Redis.
+const STREAM_MAX_LEN = "2000";
+// Cap queued appends waiting on Redis; non-terminal events drop when full to bound memory.
+const MAX_PENDING_WRITES = 500;
+// Valid Redis Stream cursor (`<ms>-<seq>` or `<ms>`). Rejects `$` and invalid input.
+const STREAM_CURSOR_PATTERN = /^\d+(?:-\d+)?$/;
 // 5 s per blocking read: the reader checks its abort signal between reads.
 const READ_BLOCK_MS = 5_000;
 // 500 entries per XREAD. A long turn replays in pages, so one reopen never
@@ -47,6 +53,9 @@ export function turnEventsKey(turnId: string): string {
 export type TurnEventsWriteChain = {
 	xadd(
 		key: string,
+		maxlen: "MAXLEN",
+		approx: "~",
+		limit: string,
 		id: "*",
 		field: string,
 		value: string,
@@ -67,6 +76,8 @@ export class RedisTurnEventWriter implements TurnEventWriter {
 	private readonly logger = new Logger(RedisTurnEventWriter.name);
 	private sequence: number;
 	private tail: Promise<void> = Promise.resolve();
+	// LIMIT: 500 queued appends per writer; non-terminal events drop when full. Upgrade: backpressure the harness loop.
+	private pendingWrites = 0;
 	private isClosed = false;
 
 	constructor(
@@ -87,6 +98,13 @@ export class RedisTurnEventWriter implements TurnEventWriter {
 			this.logger.warn(`Dropping ${event.type} for turn ${turnId}: closed`);
 			return;
 		}
+		// Keep `done` even under backpressure so the browser stream closes promptly.
+		if (this.pendingWrites >= MAX_PENDING_WRITES && event.type !== "done") {
+			this.logger.warn(
+				`Dropping ${event.type} for turn ${turnId}: write queue full`,
+			);
+			return;
+		}
 		this.sequence += 1;
 		const stamped: TurnStreamEvent = {
 			...event,
@@ -94,11 +112,20 @@ export class RedisTurnEventWriter implements TurnEventWriter {
 			id: String(this.sequence),
 		};
 		const key = turnEventsKey(turnId);
+		this.pendingWrites += 1;
 		this.tail = this.tail.then(async () => {
 			try {
 				await this.redis
 					.multi()
-					.xadd(key, "*", EVENT_FIELD, JSON.stringify(stamped))
+					.xadd(
+						key,
+						"MAXLEN",
+						"~",
+						STREAM_MAX_LEN,
+						"*",
+						EVENT_FIELD,
+						JSON.stringify(stamped),
+					)
 					.expire(key, STREAM_TTL_SECONDS)
 					.exec();
 			} catch (error) {
@@ -109,6 +136,8 @@ export class RedisTurnEventWriter implements TurnEventWriter {
 						error instanceof Error ? error.message : String(error)
 					}`,
 				);
+			} finally {
+				this.pendingWrites -= 1;
 			}
 		});
 	}
@@ -146,8 +175,8 @@ function createReadClient(): TurnEventsReadClient {
 
 /**
  * `TurnEventReader` for host-run turns; the id is the turn id. It replays
- * the stream from the start, then follows it live. It ends after 60 s
- * without an event, after a `done` event, or when the signal aborts.
+ * from `fromCursor` (or `"0"` when absent or invalid), then follows live.
+ * It ends after 60 s without an event, after a `done` event, or on abort.
  */
 @Injectable()
 export class RedisTurnEventReader implements TurnEventReader {
@@ -161,9 +190,14 @@ export class RedisTurnEventReader implements TurnEventReader {
 	async *read(
 		turnId: string,
 		signal: AbortSignal,
+		/** Optional Redis Stream cursor (`<ms>-<seq>`) to resume after; falls back to `"0"` when invalid. */
+		fromCursor?: string,
 	): AsyncIterable<TurnStreamEvent> {
 		let client = this.createClient();
-		let cursor = "0";
+		let cursor =
+			fromCursor !== undefined && STREAM_CURSOR_PATTERN.test(fromCursor)
+				? fromCursor
+				: "0";
 		let idleSince = Date.now();
 		try {
 			while (!signal.aborted && Date.now() - idleSince < READ_IDLE_LIMIT_MS) {

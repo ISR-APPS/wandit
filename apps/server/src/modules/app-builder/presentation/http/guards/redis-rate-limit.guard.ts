@@ -223,6 +223,27 @@ const RATE_LIMIT_MAX_RETRIES_PER_REQUEST = 2;
 // A hung or unreachable Redis throws after this wait, so the guard fails
 // open fast. Same value as the Better Auth rate-limit store.
 const RATE_LIMIT_COMMAND_TIMEOUT_MS = 500;
+// 60 s between Sentry warnings on Redis failures so an outage does not flood quota.
+const SENTRY_FAILURE_THROTTLE_MS = 60_000;
+let lastSentryFailureAt = Number.NEGATIVE_INFINITY;
+
+// Throttle: reports at most one Sentry warning per 60 s per process during a Redis outage.
+function captureRedisFailureWarning(
+	message: string,
+	bucket: string,
+	error: unknown,
+): void {
+	const now = Date.now();
+	if (now - lastSentryFailureAt < SENTRY_FAILURE_THROTTLE_MS) {
+		return;
+	}
+	lastSentryFailureAt = now;
+	Sentry.captureMessage(message, {
+		extra: { error: getErrorMessage(error) },
+		level: "warning",
+		tags: { bucket },
+	});
+}
 
 /**
  * The Redis side of `RateLimitStore`. One lazy ioredis connection for each
@@ -316,13 +337,11 @@ export async function findRateLimitDenial(
 		// its stream closes, so the user can hold one extra stream for each
 		// Redis error until the count floors at 0. Upgrade: fail closed for
 		// `open` mode.
-		// LIMIT: one Sentry event per request while Redis is down. Upgrade:
-		// one warning per minute per process.
-		Sentry.captureMessage("Rate limit store failed; request allowed", {
-			extra: { error: getErrorMessage(error) },
-			level: "warning",
-			tags: { bucket: options.key },
-		});
+		captureRedisFailureWarning(
+			"Rate limit store failed; request allowed",
+			options.key,
+			error,
+		);
 		return null;
 	}
 }
@@ -365,11 +384,11 @@ export async function reserveRateBudget(
 	} catch (error) {
 		// Fail open: a Redis outage must not stop uploads or MCP changes.
 		// LIMIT: a Redis outage lets every request through. Upgrade: fail closed for byte budgets.
-		Sentry.captureMessage("Rate budget store failed; request allowed", {
-			extra: { error: getErrorMessage(error) },
-			level: "warning",
-			tags: { bucket: budget.key },
-		});
+		captureRedisFailureWarning(
+			"Rate budget store failed; request allowed",
+			budget.key,
+			error,
+		);
 		return true;
 	}
 }
@@ -435,11 +454,11 @@ export class RedisRateLimitGuard implements CanActivate {
 			try {
 				await this.store.release(rateLimitKey(options.key, userId));
 			} catch (error) {
-				Sentry.captureMessage("Rate limit slot release failed", {
-					extra: { error: getErrorMessage(error) },
-					level: "warning",
-					tags: { bucket: options.key },
-				});
+				captureRedisFailureWarning(
+					"Rate limit slot release failed",
+					options.key,
+					error,
+				);
 			}
 		}
 

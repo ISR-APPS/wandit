@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { ServiceUnavailableException } from "@nestjs/common";
 import { APIError, type NetworkPolicy } from "@vercel/sandbox";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +17,8 @@ import { FakeSandboxSessionsRepository } from "../persistence/fake-sandbox-sessi
 import { GLOBAL_ALLOWED_HOSTS, SANDBOX_DENIED_RANGES } from "./network-policy";
 import type { TemplateInit } from "./template-init";
 import {
+	buildDevServerLoopScript,
+	MAX_LIVE_SANDBOX_CACHE,
 	type VercelGetOrCreateParams,
 	type VercelGetParams,
 	type VercelListSnapshotsParams,
@@ -216,6 +219,7 @@ class FakeVercelSandbox implements VercelSandboxInstance {
 }
 
 class FakeVercelSdk implements VercelSandboxSdk {
+	readonly getCalls: VercelGetParams[] = [];
 	readonly getOrCreateCalls: VercelGetOrCreateParams[] = [];
 	readonly instances = new Map<string, FakeVercelSandbox>();
 	private readonly gone = new Set<string>();
@@ -250,6 +254,7 @@ class FakeVercelSdk implements VercelSandboxSdk {
 	}
 
 	get(params: VercelGetParams): Promise<VercelSandboxInstance> {
+		this.getCalls.push(params);
 		const instance = params.name ? this.instances.get(params.name) : undefined;
 		if (!instance || (params.name && this.gone.has(params.name))) {
 			return Promise.reject(
@@ -810,8 +815,15 @@ describe("VercelSandboxProvider template snapshot boot", () => {
 			expect(templateInit.applied).toEqual([]);
 			expect(logger.warn).toHaveBeenCalledWith(
 				"sandbox.lifecycle.boot-retry",
-				expect.objectContaining({ delayMs: "2000", status: String(status) }),
+				expect.objectContaining({ status: String(status) }),
 			);
+			const retryCall = logger.warn.mock.calls.find(
+				(call) => call[0] === "sandbox.lifecycle.boot-retry",
+			);
+			const delayMs = Number(retryCall?.[1]?.delayMs);
+			// +/- 25% jitter around the 2000 ms base wait.
+			expect(delayMs).toBeGreaterThanOrEqual(1500);
+			expect(delayMs).toBeLessThanOrEqual(2500);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1803,5 +1815,58 @@ describe("VercelSandboxProvider egress policy", () => {
 				deniedRanges: ["10.0.0.0/8"],
 			}),
 		).rejects.toThrow(/empty allowedHosts/);
+	});
+
+	it("strips LLM proxy auth tokens from the bootServices dev server env while keeping them on sandbox create", async () => {
+		const { provider, sdk } = setup();
+
+		await provider.getOrCreate("p1", {
+			...OPTIONS,
+			env: {
+				...OPTIONS.env,
+				ANTHROPIC_CUSTOM_HEADERS: "X-Wandit-Run: run-1",
+			},
+		});
+
+		const createEnv = sdk.getOrCreateCalls[0]?.env ?? {};
+		expect(createEnv.ANTHROPIC_AUTH_TOKEN).toBe("run-token");
+
+		const devCommand = sdk.instances
+			.get("p1")
+			?.commands.find(
+				(command) =>
+					command.detached === true && command.args?.[1]?.includes("pnpm dev"),
+			);
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+		expect(devCommand?.env?.ANTHROPIC_API_KEY).toBe("");
+		expect(devCommand?.env?.WANDIT_PREVIEW_HOST).toBe("p1-3000.vercel.run");
+	});
+
+	it("evicts the oldest live sandbox handle past MAX_LIVE_SANDBOX_CACHE", async () => {
+		const { provider, sdk } = setup();
+
+		for (let i = 0; i <= MAX_LIVE_SANDBOX_CACHE; i += 1) {
+			await provider.getOrCreate(`p-${i}`, OPTIONS);
+		}
+		sdk.getCalls.length = 0;
+
+		// p-0 was evicted from the LRU cache, so stop must look it up via sdk.get.
+		await provider.stop("p-0");
+		expect(sdk.getCalls.map((call) => call.name)).toEqual(["p-0"]);
+
+		// The newest project stayed cached, so stop does not call sdk.get.
+		sdk.getCalls.length = 0;
+		await provider.stop(`p-${MAX_LIVE_SANDBOX_CACHE}`);
+		expect(sdk.getCalls).toEqual([]);
+	});
+
+	it("generates a syntactically valid bash dev-server loop with flock and crash cap", () => {
+		const script = buildDevServerLoopScript("pnpm run dev");
+		const check = spawnSync("bash", ["-n", "-c", script], { timeout: 5_000 });
+		expect(check.status).toBe(0);
+		expect(script).toContain("flock");
+		expect(script).toContain("pnpm run dev");
 	});
 });

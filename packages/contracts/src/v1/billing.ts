@@ -159,8 +159,11 @@ export const TOPUP_MAX_AMOUNT_USD = 1000;
 /** Base rate of pricing v8: whole credits for 1 USD, before the bonus. Same for personal and team wallets. */
 export const TOPUP_CREDITS_PER_USD = 10;
 
-/** Markup on the real cost of each vendor that is not an LLM, in percent. Founder rule F2 of 2026-11-22. */
-export const VENDOR_MARKUP_PERCENT = 20;
+/**
+ * Markup on the real cost of each vendor that is not an LLM, in percent.
+ * Covers the +15% volume bonus and Stripe card fees so vendor pass-through stays profitable.
+ */
+export const VENDOR_MARKUP_PERCENT = 30;
 
 /**
  * Converts the real cost of one vendor call, in USD micros, to centi-credits: cost plus VENDOR_MARKUP_PERCENT.
@@ -182,19 +185,18 @@ export function vendorCostToCentiCredits(costUsdMicros: number): number {
 }
 
 /**
- * Price of the Starter pass, in whole USD. It is below TOPUP_MIN_AMOUNT_USD on purpose.
+ * Price of the Starter pass, in whole USD. It stays below TOPUP_MIN_AMOUNT_USD on purpose.
  * Credits: STARTER_PASS_CREDITS. DZD price: dzdPriceFor(STARTER_PASS_USD, rate).
  * Only card (Stripe) and SlickPay sell it. Cash on delivery never does.
  */
-export const STARTER_PASS_USD = 1;
+export const STARTER_PASS_USD = 2;
 
 /**
- * Whole credits of one Starter pass (founder rule 2026-11-22), not the TOPUP_CREDITS_PER_USD rate.
- * 21 credits are about 0.735 USD of AI cost at 0.035 USD per credit. The card net of 1 USD is about 0.67 USD,
- * so a fully used pass loses about 0.06 USD (0.735 - 0.671). The founder accepts it.
- * The pass does not make a paid owner: that needs a subscription or one top-up of TOPUP_MIN_AMOUNT_USD or more.
+ * Whole credits of one Starter pass at the base rate (TOPUP_CREDITS_PER_USD).
+ * 20 credits cost about 0.70 USD in AI spend against about 1.62 USD card net.
+ * The pass does not make a paid owner: that needs a subscription or a top-up of TOPUP_MIN_AMOUNT_USD or more.
  */
-export const STARTER_PASS_CREDITS = 21;
+export const STARTER_PASS_CREDITS = STARTER_PASS_USD * TOPUP_CREDITS_PER_USD;
 
 /**
  * Text models that a pool that is not a paid owner can run (founder rule 2026-11-22).

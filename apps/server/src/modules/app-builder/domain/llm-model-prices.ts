@@ -27,65 +27,113 @@ const TOKENS_PER_MTOK = 1_000_000n;
  */
 export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 	{
+		// Above 200,000 prompt tokens, Anthropic bills 2x input/cache and 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-sonnet-5",
 		inputUsdPerMTok: 2,
 		outputUsdPerMTok: 10,
 		cacheReadUsdPerMTok: 0.2,
 		cacheWriteUsdPerMTok: 4,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 4,
+			outputUsdPerMTok: 15,
+			cacheReadUsdPerMTok: 0.4,
+			cacheWriteUsdPerMTok: 8,
+		},
 	},
 	{
 		// The builder default since 2026-09-25 (Zack). Vercel AI Gateway list
 		// prices read that day. Cache write is the 1-hour rate, 2x input.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5.5",
 		inputUsdPerMTok: 4,
 		outputUsdPerMTok: 20,
 		cacheReadUsdPerMTok: 0.2,
 		cacheWriteUsdPerMTok: 8,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 8,
+			outputUsdPerMTok: 30,
+			cacheReadUsdPerMTok: 0.4,
+			cacheWriteUsdPerMTok: 16,
+		},
 	},
 	{
 		// Vercel AI Gateway list prices read 2026-10-06: 2x the Opus 5.5 rates.
 		// The gateway lists the 5-minute cache write ($10). This row uses the
 		// 1-hour rate, 2x input, like the Opus 5.5 row.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5.5-fast",
 		inputUsdPerMTok: 8,
 		outputUsdPerMTok: 40,
 		cacheReadUsdPerMTok: 0.4,
 		cacheWriteUsdPerMTok: 16,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 16,
+			outputUsdPerMTok: 60,
+			cacheReadUsdPerMTok: 0.8,
+			cacheWriteUsdPerMTok: 32,
+		},
 	},
 	{
 		// ESTIMATE: WANDIT-151 measures the real Opus rate before billing on it.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5",
 		inputUsdPerMTok: 5,
 		outputUsdPerMTok: 25,
 		cacheReadUsdPerMTok: 0.5,
 		cacheWriteUsdPerMTok: 10,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 10,
+			outputUsdPerMTok: 37.5,
+			cacheReadUsdPerMTok: 1,
+			cacheWriteUsdPerMTok: 20,
+		},
 	},
 	{
 		// Gateway list prices read 2026-11-03: 2x the Opus 5 rates. Anthropic
 		// is the only host. Its `/endpoints` row shows the Opus 5 rates, so
 		// this row uses the higher list rates. Cache write is the 1-hour rate,
 		// 2x input, like the Opus 5.5 rows.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5-fast",
 		inputUsdPerMTok: 10,
 		outputUsdPerMTok: 50,
 		cacheReadUsdPerMTok: 1,
 		cacheWriteUsdPerMTok: 20,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 20,
+			outputUsdPerMTok: 75,
+			cacheReadUsdPerMTok: 2,
+			cacheWriteUsdPerMTok: 40,
+		},
 	},
 	{
 		// Gateway list prices read 2026-11-03, the same on Anthropic, Bedrock,
 		// and Vertex. The gateway lists the 5-minute cache write ($12.50).
 		// This row uses the 1-hour rate, 2x input, like the Opus 5.5 rows.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-fable-5.1",
 		inputUsdPerMTok: 10,
 		outputUsdPerMTok: 50,
 		cacheReadUsdPerMTok: 0.25,
 		cacheWriteUsdPerMTok: 20,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 20,
+			outputUsdPerMTok: 75,
+			cacheReadUsdPerMTok: 0.5,
+			cacheWriteUsdPerMTok: 40,
+		},
 	},
 	{
 		// Paper Instruments list prices read 2026-10-17 (docs billing page).
@@ -258,14 +306,72 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 	},
 	{
 		// ESTIMATE: WANDIT-151 measures the real Haiku rate before billing on it.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-haiku-4-5",
 		inputUsdPerMTok: 1,
 		outputUsdPerMTok: 5,
 		cacheReadUsdPerMTok: 0.1,
 		cacheWriteUsdPerMTok: 2,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 2,
+			outputUsdPerMTok: 7.5,
+			cacheReadUsdPerMTok: 0.2,
+			cacheWriteUsdPerMTok: 4,
+		},
 	},
 ];
+
+// Suffix that Claude Code appends to request a 1M context window.
+const ONE_MILLION_CONTEXT_SUFFIX = "[1m]";
+
+// Threshold for 1M-context eligibility in `modelSupports1mContext`.
+const ONE_MILLION_CONTEXT_TOKENS = 1_000_000;
+
+/**
+ * Context window size in tokens per allow-listed model id.
+ * Every row supports 1M tokens except `anthropic/claude-haiku-4-5` (200K).
+ */
+export const LLM_MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
+	["anthropic/claude-sonnet-5", 1_000_000],
+	["anthropic/claude-opus-5.5", 1_000_000],
+	["anthropic/claude-opus-5.5-fast", 1_000_000],
+	["anthropic/claude-opus-5", 1_000_000],
+	["anthropic/claude-opus-5-fast", 1_000_000],
+	["anthropic/claude-fable-5.1", 1_000_000],
+	["paperinstruments/ultramarine-1-flash", 1_000_000],
+	["deepseek/deepseek-v4.1-flash-1017", 1_000_000],
+	["deepseek/deepseek-v4.1-flash-1017-fast", 1_000_000],
+	["zai/glm-5.3", 1_000_000],
+	["zai/glm-5.3-fast", 1_000_000],
+	["zai/glm-5.3-flash", 1_000_000],
+	["google/gemini-4-argon", 1_000_000],
+	["google/gemini-4-hydrogen", 1_000_000],
+	["google/gemini-4-neon", 1_000_000],
+	["openai/gpt-6.1-terra", 1_000_000],
+	["openai/gpt-6.1-terra-fast", 1_000_000],
+	["anthropic/claude-haiku-5.5", 1_000_000],
+	["anthropic/claude-haiku-4-5", 200_000],
+]);
+
+// Strips a trailing `[1m]` suffix when present.
+function strip1mSuffix(modelId: string): string {
+	return modelId.endsWith(ONE_MILLION_CONTEXT_SUFFIX)
+		? modelId.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length)
+		: modelId;
+}
+
+/**
+ * True when `modelId` (with or without a `[1m]` suffix) has a context window
+ * of at least 1,000,000 tokens. Unknown models return false.
+ */
+export function modelSupports1mContext(modelId: string): boolean {
+	const windowTokens = LLM_MODEL_CONTEXT_WINDOWS.get(strip1mSuffix(modelId));
+	return (
+		windowTokens !== undefined && windowTokens >= ONE_MILLION_CONTEXT_TOKENS
+	);
+}
 
 // Converts a dollars-per-MTok field into micros-per-MTok without float
 // error; exact for any price with at most 6 decimals.
@@ -295,7 +401,8 @@ export function baseModelIdOf(modelId: string): string {
 
 /**
  * Cost of one request in USD micros, integer math throughout. Rounds the
- * total up so a partial million-token unit never underbills. A prompt above
+ * total up so a partial million-token unit never underbills. Accepts a `[1m]`
+ * suffix when the model supports 1M context. A prompt above
  * `longContext.aboveTokens` bills every token at the long-context rates.
  * On an `anthropic` row, `usage.cacheWrite5mTokens` bill at 1.25x input.
  * Returns null when the model has no price row — the caller still writes the usage row.
@@ -304,7 +411,12 @@ export function priceUsdMicros(
 	modelId: string,
 	usage: LlmTokenUsage,
 ): number | null {
-	const price = llmModelPrice(modelId);
+	const stripped = strip1mSuffix(modelId);
+	const price =
+		llmModelPrice(modelId) ??
+		(stripped !== modelId && modelSupports1mContext(stripped)
+			? llmModelPrice(stripped)
+			: undefined);
 	if (price === undefined) {
 		return null;
 	}

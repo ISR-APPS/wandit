@@ -317,7 +317,7 @@ function pickStorageKey(prefix: string, projectId: string | null): string {
 	return `${prefix}${projectId ?? "new"}`;
 }
 
-// The Vercel AI Gateway names every Fast variant `<base id>-fast`, for example `zai/glm-5.3-fast`.
+// The Vercel AI Gateway names every Fast variant `<base id>-fast`, for example `openai/gpt-6.1-terra-fast`.
 const FAST_MODEL_ID_SUFFIX = "-fast";
 
 /**
@@ -366,7 +366,7 @@ export type BuilderTier = {
  */
 export const BUILDER_TIERS: readonly BuilderTier[] = [
 	{ id: "standard", modelId: STANDARD_MODEL_IDS[0] },
-	{ id: "high", modelId: "zai/glm-5.3" },
+	{ id: "high", modelId: "openai/gpt-6.1-terra" },
 	{ id: "max", modelId: "google/gemini-4-neon" },
 	{ id: "nuclear", modelId: "anthropic/claude-opus-5.5" },
 ];

@@ -195,6 +195,51 @@ describe("createCompareCloneTool", () => {
 		);
 	});
 
+	it("runs stat without -L and refuses a symlink before calling readFile", async () => {
+		const { compare, provider, sandbox } = await setup();
+		await writeCaptureAndScreenshot(sandbox, await pageImage(true));
+		provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: "regular file|1000\nsymbolic link|20\n",
+		});
+
+		const output = await compare(INPUT);
+
+		expect(output).toMatchObject({ status: "failed" });
+		const statCall = provider.calls.find((call) => call.method === "exec");
+		expect(statCall?.detail).not.toContain("-L");
+		expect(provider.calls.filter((call) => call.method === "readFile")).toEqual(
+			[],
+		);
+	});
+
+	it("refuses when combined screenshot and band bytes exceed 20 MiB before reading bands", async () => {
+		const { compare, provider, sandbox } = await setup();
+		await writeCaptureAndScreenshot(sandbox, await pageImage(true));
+		// 12 MiB screenshot + 10 MiB across two bands = 22 MiB > 20 MiB cap.
+		provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: `regular file|1000\nregular file|${12 * 1024 * 1024}\n`,
+		});
+		provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: `regular file|${5 * 1024 * 1024}\nregular file|${5 * 1024 * 1024}\n`,
+		});
+
+		const output = await compare(INPUT);
+
+		expect(output).toMatchObject({ status: "failed" });
+		// Only capture.json was read; neither screenshot nor any band was loaded into RAM.
+		expect(
+			provider.calls
+				.filter((call) => call.method === "readFile")
+				.map((call) => call.detail),
+		).toEqual([`${CAPTURE_DIR}/capture.json`]);
+	});
+
 	it("refuses call 9 of one turn", async () => {
 		const { compare, provider } = await setup();
 		// The capture folder is empty, so stat prints no line and exits 1.

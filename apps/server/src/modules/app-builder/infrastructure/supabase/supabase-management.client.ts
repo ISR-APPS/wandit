@@ -60,6 +60,27 @@ import {
 export const SUPABASE_MANAGEMENT_BASE_URL = "https://api.supabase.com/v1";
 
 /**
+ * Live Supabase statuses where Postgres is paused, inactive, or scaled to zero.
+ * `backend-hosting-meter.ts` checks this before `runQuery` so metering never wakes an idle project.
+ */
+export const INACTIVE_SUPABASE_PROJECT_STATUSES: ReadonlySet<string> = new Set([
+	"INACTIVE",
+	"PAUSED",
+	"PAUSING",
+	"GOING_DOWN",
+	"REMOVED",
+	"INIT_FAILED",
+]);
+
+/**
+ * True when a live Supabase project status indicates Postgres is not running
+ * (paused, inactive, scaled to zero, going down, or removed).
+ */
+export function isSupabaseProjectInactive(status: string): boolean {
+	return INACTIVE_SUPABASE_PROJECT_STATUSES.has(status);
+}
+
+/**
  * Nest token of the interactive client the Cloud routes use. The module
  * factory answers null when `SUPABASE_PLATFORM_TOKEN` is unset.
  */

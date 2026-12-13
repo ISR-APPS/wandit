@@ -108,6 +108,21 @@ type FrameHost = Extract<PreviewHost, { kind: "frame" }>;
 const lastSeenWriteMs = new Map<string, number>();
 /** 60 s between two `preview:last-seen` writes of the same project. */
 const LAST_SEEN_INTERVAL_MS = 60_000;
+/** 15 s. How long one isolate caches PreviewFrame claims to avoid a DO RPC per asset request. */
+const FRAME_CLAIMS_CACHE_TTL_MS = 15_000;
+/** Upper bound on cached frame claims per isolate. */
+const FRAME_CLAIMS_CACHE_MAX_ENTRIES = 500;
+
+type FrameClaimsCacheEntry = {
+	/** Verified claims stored in the PreviewFrame Durable Object. */
+	claims: PreviewTokenClaims;
+	/** Unix ms after which the isolate must re-read the Durable Object. */
+	expiresAt: number;
+};
+
+// Cache: avoids a billable PreviewFrame DO lookup on every iframe asset request.
+// LIMIT: per isolate, at most 500 frames and 15 s staleness. Upgrade: none needed, tokens live 15 min.
+const frameClaimsCache = new Map<string, FrameClaimsCacheEntry>();
 
 const handler = {
 	async fetch(
@@ -366,8 +381,7 @@ async function serveFrame(
 			tooManyRequests(env),
 		);
 	}
-	// LIMIT: one Durable Object call per frame request, a few ms near the user. Upgrade: keep the claims in the isolate until their exp.
-	const row = await env.PREVIEW_FRAME.getByName(host.frameId).claims();
+	const row = await readFrameClaims(env, host.frameId);
 	// The alarm deletes expired claims late; the exp check is exact.
 	if (row === null || row.exp <= nowSeconds()) {
 		// No claims, so no run id for the metric.
@@ -441,11 +455,49 @@ async function openFrame(
 		return result(ids, "rate_limited", tooManyRequests(env));
 	}
 	await env.PREVIEW_FRAME.getByName(host.frameId).open(claims);
+	// Drop any cached claims so the next read observes the newest token stored by the DO.
+	frameClaimsCache.delete(host.frameId);
 	return result(
 		ids,
 		"redirect",
 		redirectWithoutToken(url, env.FRAME_ANCESTORS),
 	);
+}
+
+/**
+ * Reads frame claims from a 15 s bounded isolate cache before hitting the
+ * `PreviewFrame` Durable Object. Never caches null or expired claims.
+ */
+async function readFrameClaims(
+	env: Env,
+	frameId: string,
+): Promise<PreviewTokenClaims | null> {
+	const now = Date.now();
+	const cached = frameClaimsCache.get(frameId);
+	if (cached !== undefined) {
+		if (cached.expiresAt > now && cached.claims.exp > nowSeconds()) {
+			// Refresh LRU order on a live hit.
+			frameClaimsCache.delete(frameId);
+			frameClaimsCache.set(frameId, cached);
+			return cached.claims;
+		}
+		frameClaimsCache.delete(frameId);
+	}
+	const row = await env.PREVIEW_FRAME.getByName(frameId).claims();
+	if (row !== null && row.exp > nowSeconds()) {
+		frameClaimsCache.delete(frameId);
+		if (frameClaimsCache.size >= FRAME_CLAIMS_CACHE_MAX_ENTRIES) {
+			const oldest = frameClaimsCache.keys().next();
+			if (!oldest.done) {
+				frameClaimsCache.delete(oldest.value);
+			}
+		}
+		frameClaimsCache.set(frameId, {
+			claims: row,
+			expiresAt: Math.min(now + FRAME_CLAIMS_CACHE_TTL_MS, row.exp * 1000),
+		});
+	}
+	return row;
 }
 
 /**

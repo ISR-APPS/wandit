@@ -22,7 +22,7 @@ export const sandboxIdleSweepTask = schedules.task({
 	ttl: "4m",
 	run: async (_payload, { ctx }) => {
 		const db = createDb({ idleTimeoutMillis: 10_000, max: 1 });
-		const runtime = createSandboxIdleSweepRuntime(db);
+		const runtime = createSandboxIdleSweepRuntime(db, ctx.environment.type);
 		try {
 			const result = await runtime.sweep();
 			logger.info("Sandbox idle sweep completed", {
@@ -31,8 +31,8 @@ export const sandboxIdleSweepTask = schedules.task({
 			});
 			return result;
 		} finally {
-			// The turn lock holds a Redis client; close it next to the pool.
-			await runtime.turnLock.onModuleDestroy();
+			// Release both Redis clients (turn lock and Supabase rate limiter) next to the pool.
+			await runtime.close();
 			await db.$client.end();
 		}
 	},

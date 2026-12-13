@@ -92,6 +92,58 @@ describe("createAnthropicSseUsageParser", () => {
 		expect(parser.usage().outputTokens).toBe(9);
 	});
 
+	it("normalizes CRLF frames including a split CRLF across chunks", () => {
+		const parser = createAnthropicSseUsageParser();
+		const crlfStream = CANNED_STREAM.replaceAll("\n", "\r\n");
+		// Split right between `\r` and `\n` of the first frame terminator.
+		const splitIndex = crlfStream.indexOf("\r\n\r\n") + 1;
+		parser.feed(crlfStream.slice(0, splitIndex));
+		parser.feed(crlfStream.slice(splitIndex));
+
+		expect(parser.usage()).toEqual({
+			inputTokens: 120,
+			outputTokens: 17,
+			cacheReadTokens: 30,
+			cacheWriteTokens: 40,
+			cacheWrite5mTokens: 0,
+		});
+		expect(parser.streamEnd().sawMessageStop).toBe(true);
+	});
+
+	it("parses a trailing buffered frame at EOF when flush() is called", () => {
+		const parser = createAnthropicSseUsageParser();
+		parser.feed(
+			'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":50}}}\n\n',
+		);
+		// Trailing frame without `\n\n` before EOF.
+		parser.feed(
+			'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":23}}',
+		);
+
+		expect(parser.usage().outputTokens).toBe(0);
+		parser.flush();
+		expect(parser.usage()).toEqual({
+			inputTokens: 50,
+			outputTokens: 23,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			cacheWrite5mTokens: 0,
+		});
+	});
+
+	it("preserves prior outputTokens when a later message_delta omits output_tokens", () => {
+		const parser = createAnthropicSseUsageParser();
+		parser.feed(
+			'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":42}}\n\n',
+		);
+		parser.feed(
+			'event: message_delta\ndata: {"type":"message_delta","usage":{"input_tokens":100}}\n\n',
+		);
+
+		expect(parser.usage().inputTokens).toBe(100);
+		expect(parser.usage().outputTokens).toBe(42);
+	});
+
 	it("rebuilds thinking, text and tool_use blocks from a stream cut into 7-char chunks", () => {
 		const stream = [
 			'{"type":"message_start","message":{"id":"msg_2","model":"deepseek/deepseek-v4.1-flash","usage":{"input_tokens":5}}}',

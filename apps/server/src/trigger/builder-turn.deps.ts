@@ -1,17 +1,21 @@
 /**
  * Builds the real `BuilderTurnDeps`: the repositories on a fresh pool, the
- * sandbox provider, the harness, the host tools (with the Exa search, and the Firecrawl page reader, site capture, and page cache), metering, the thumbnail
- * scheduler, the security scan reads and writes, and the Redis clients. The `builder-turn` task imports this
- * file lazily for one turn; the harness host builds it once for all its
- * turns. `close` ends every client.
+ * sandbox provider, the harness, the host tools, metering, the thumbnail
+ * scheduler, security scan reads/writes, and one shared Redis client.
+ * `builder-turn.task.ts` and `harness-host/main.ts` call it; `close` ends every client.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { cachedWebPageSchema } from "@wandit/contracts";
 import { createDb } from "@wandit/db";
 import { env } from "@wandit/env/server";
+import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/node";
+import Redis from "ioredis";
+import { z } from "zod";
 
 import { fetchPublicBytes } from "../infrastructure/http/public-fetch";
+import { createRedisConnectionOptions } from "../infrastructure/redis/redis-connection";
 import {
 	contentTypeFor,
 	getObjectBytes,
@@ -27,9 +31,11 @@ import { ProjectSecretsService } from "../modules/app-builder/application/servic
 import { TurnPromoter } from "../modules/app-builder/application/services/turn-promotion";
 import type { BuilderHarness } from "../modules/app-builder/domain/ports/builder-harness";
 import type { SandboxFile } from "../modules/app-builder/domain/ports/sandbox-provider";
+import type { TurnLock } from "../modules/app-builder/domain/ports/turn-lock";
 import type {
 	CaptureSitePage,
 	FetchWebPage,
+	WebPage,
 } from "../modules/app-builder/domain/ports/web-pages";
 import { searchExa } from "../modules/app-builder/infrastructure/exa/exa-search.client";
 import {
@@ -55,8 +61,11 @@ import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure
 import { SecurityScansRepository } from "../modules/app-builder/infrastructure/persistence/security-scans.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
 import { LlmSpendCounters } from "../modules/app-builder/infrastructure/redis/llm-spend-counters";
-import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
-import { RedisWebPageCache } from "../modules/app-builder/infrastructure/redis/redis-web-page-cache";
+import { turnLockRedis } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
+import {
+	WEB_PAGE_CACHE_TTL_SEC,
+	webPageCacheKeyOf,
+} from "../modules/app-builder/infrastructure/redis/redis-web-page-cache";
 import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import { llmProxyBaseUrl } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
 import {
@@ -64,10 +73,11 @@ import {
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
 import { SupabaseManagementClient } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
-import { RedisSupabaseRateLimiter } from "../modules/app-builder/infrastructure/supabase/supabase-rate-limiter";
+import type { SupabaseRateLimiter } from "../modules/app-builder/infrastructure/supabase/supabase-rate-limiter";
 import { TriggerGithubSyncScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-github-sync-scheduler";
 import { TriggerThumbnailCaptureScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-thumbnail-capture-scheduler";
 import { TriggerTurnTaskStarter } from "../modules/app-builder/infrastructure/trigger/trigger-turn-task-starter";
+import { PaidOwnerRepository } from "../modules/billing/infrastructure/persistence/paid-owner.repository";
 import { StarterPassesRepository } from "../modules/billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsService } from "../modules/credits/application/services/credits.service";
 import { subjectPayer } from "../modules/credits/domain/credit-owner";
@@ -140,6 +150,117 @@ export type BuilderTurnDepsOptions = {
 	poolSize?: number;
 };
 
+// Shared Redis command limits: match RedisTurnLock, LlmSpendCounters, and RedisWebPageCache.
+const SHARED_REDIS_COMMAND_TIMEOUT_MS = 8_000;
+const SHARED_REDIS_MAX_RETRIES_PER_REQUEST = 2;
+// Fixed one-minute window for Supabase Management API buckets.
+const SUPABASE_RATE_WINDOW_MS = 60_000;
+// Lua: increment bucket and set 60 s TTL on first hit; return PTTL when over limit, else 0.
+const SUPABASE_RATE_TAKE_SCRIPT = `
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+if count > tonumber(ARGV[2]) then
+	return redis.call("PTTL", KEYS[1])
+end
+return 0
+`;
+
+/** Builds a `TurnLock` backed by the run's shared Redis client without owning its lifecycle. */
+function createSharedTurnLock(redis: Redis): TurnLock {
+	return {
+		async acquire(projectId, turnId, ttlMs) {
+			const result = await redis.set(
+				turnLockRedis.key(projectId),
+				turnId,
+				"PX",
+				ttlMs,
+				"NX",
+			);
+			return result === "OK";
+		},
+		async refresh(projectId, turnId, ttlMs) {
+			const result = await redis.eval(
+				turnLockRedis.refreshScript,
+				1,
+				turnLockRedis.key(projectId),
+				turnId,
+				ttlMs,
+			);
+			return result === 1;
+		},
+		async release(projectId, turnId) {
+			const result = await redis.eval(
+				turnLockRedis.releaseScript,
+				1,
+				turnLockRedis.key(projectId),
+				turnId,
+			);
+			return result === 1;
+		},
+		holder(projectId) {
+			return redis.get(turnLockRedis.key(projectId));
+		},
+	};
+}
+
+/** Builds a `SupabaseRateLimiter` backed by the run's shared Redis client. */
+function createSharedSupabaseRateLimiter(redis: Redis): SupabaseRateLimiter {
+	return {
+		async take(bucket, limitPerMinute) {
+			const result = await redis.eval(
+				SUPABASE_RATE_TAKE_SCRIPT,
+				1,
+				bucket,
+				String(SUPABASE_RATE_WINDOW_MS),
+				String(limitPerMinute),
+			);
+			return z.number().parse(result);
+		},
+	};
+}
+
+/** Builds a `web_fetch` page cache backed by the run's shared Redis client. */
+function createSharedWebPageCache(
+	redis: Redis,
+	logger: Pick<Console, "warn">,
+): {
+	get: (url: string) => Promise<WebPage | null>;
+	set: (url: string, page: WebPage) => Promise<void>;
+} {
+	return {
+		async get(url) {
+			try {
+				const value = await redis.get(webPageCacheKeyOf(url));
+				return value === null
+					? null
+					: cachedWebPageSchema.parse(JSON.parse(value));
+			} catch (error) {
+				// The tool reads the page from the provider instead. The message holds no page address.
+				logger.warn("web-page-cache.get-failed", {
+					message: getErrorMessage(error),
+				});
+				return null;
+			}
+		},
+		async set(url, page) {
+			try {
+				await redis.set(
+					webPageCacheKeyOf(url),
+					JSON.stringify(page),
+					"EX",
+					WEB_PAGE_CACHE_TTL_SEC,
+				);
+			} catch (error) {
+				logger.warn("web-page-cache.set-failed", {
+					message: getErrorMessage(error),
+				});
+			}
+		},
+	};
+}
+
 /** The real dependencies; `logger` is the log sink of the calling process. */
 export async function createBuilderTurnDeps(
 	logger: BuilderTurnLogger,
@@ -151,15 +272,28 @@ export async function createBuilderTurnDeps(
 		idleTimeoutMillis: 10_000,
 		max: options.poolSize ?? 1,
 	});
-	const turnLock = new RedisTurnLock();
-	const counters = new LlmSpendCounters();
+	// One Redis connection serves lock, spend counters, rate limiter, and page cache for the run.
+	const sharedRedis = new Redis(
+		createRedisConnectionOptions(env.REDIS_URL, {
+			commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
+			lazyConnect: true,
+			maxRetriesPerRequest: SHARED_REDIS_MAX_RETRIES_PER_REQUEST,
+		}),
+	);
+	sharedRedis.on("error", (error: unknown) => {
+		logger.warn("builder-turn.redis-error", {
+			message: getErrorMessage(error),
+		});
+	});
+	const turnLock = createSharedTurnLock(sharedRedis);
+	const counters = new LlmSpendCounters(sharedRedis);
 	const supabaseToken = env.SUPABASE_PLATFORM_TOKEN;
 	const supabaseOrganizationSlug = env.SUPABASE_PLATFORM_ORG_ID;
 	// Without the platform env no client exists, and every backend tool
 	// answers `failed` "SUPABASE_PLATFORM_TOKEN is not set".
 	const supabaseRateLimiter =
 		supabaseToken && supabaseOrganizationSlug
-			? new RedisSupabaseRateLimiter()
+			? createSharedSupabaseRateLimiter(sharedRedis)
 			: null;
 	// Without the Exa key the turns get no `web_search` tool and no other search.
 	const exaApiKey = env.EXA_API_KEY;
@@ -182,14 +316,23 @@ export async function createBuilderTurnDeps(
 							url,
 							abortSignal,
 						)) satisfies FetchWebPage,
-					pageCache: new RedisWebPageCache(logger),
+					pageCache: createSharedWebPageCache(sharedRedis, logger),
 				};
+	let closed = false;
 	const close = async () => {
-		// Each holds a Redis client; close them next to the pool (A6).
-		await counters.onModuleDestroy();
-		await turnLock.onModuleDestroy();
-		await supabaseRateLimiter?.onModuleDestroy();
-		await webPages?.pageCache.close();
+		if (closed) {
+			return;
+		}
+		closed = true;
+		// Quit the single shared Redis client once, then always end the Postgres pool.
+		try {
+			await sharedRedis.quit();
+		} catch (error) {
+			logger.warn("builder-turn.redis-quit-failed", {
+				message: getErrorMessage(error),
+			});
+			sharedRedis.disconnect();
+		}
 		await db.$client.end();
 	};
 	try {
@@ -323,6 +466,9 @@ export async function createBuilderTurnDeps(
 			// Holds are added back and checkpoint debits are not (D5).
 			readBalance: async (subject) =>
 				(await credits.getSettledBalance(subjectPayer(subject))).settledBalance,
+			// Starter-only pools lose Exa/Firecrawl web tools to stop credit arbitrage.
+			readIsPaidOwner: (subject) =>
+				new PaidOwnerRepository(db).isPaidOwner(subjectPayer(subject)),
 			// `ProductSettingsService.get` caches 30 s; the tick reads it.
 			readV2Enabled: async () => (await settings.get()).v2BuilderEnabled,
 			readDisabledModels: async () => (await settings.get()).v2DisabledModels,

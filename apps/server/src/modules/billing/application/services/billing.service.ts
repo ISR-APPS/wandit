@@ -21,6 +21,7 @@ import {
 	centiCreditsToCredits,
 	creditsToCentiCredits,
 	isManualSubscription,
+	isNewSubscriptionPlan,
 	PERSISTED_TOPUP_PACKS,
 	persistedTopupPackIdSchema,
 	priceLookupKey,
@@ -159,9 +160,15 @@ export class BillingService {
 		};
 	}
 
+	/**
+	 * Legacy plan catalog for cached web bundles (GET /api/v1/billing/plans).
+	 * Excludes `"starter"` so old web schemas never fail on the retention-only plan id.
+	 */
 	plans(): BillingPlansResponse {
+		// Product rule (WANDIT-WEB-K): cached legacy web bundles reject `"starter"`.
+		const legacyPlans = billingPlanIds.filter(isNewSubscriptionPlan);
 		return {
-			plans: billingPlanIds.map((plan) => ({
+			plans: legacyPlans.map((plan) => ({
 				basePer100Usd: BILLING_CATALOG.plans[plan].basePer100Usd,
 				features: BILLING_CATALOG.plans[plan].features,
 				id: plan,
@@ -285,7 +292,7 @@ export class BillingService {
 					throw new BillingCheckoutPendingError();
 				}
 
-				// The $1 price is only for a pool that cannot spend yet. Others buy a normal top-up.
+				// The $2 price is only for a pool that cannot spend yet. Others buy a normal top-up.
 				// The owner lock also serializes the pass grant of a webhook, so the check sees it.
 				if (
 					isStarterPass &&

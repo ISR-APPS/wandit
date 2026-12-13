@@ -353,9 +353,8 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
   A row exists: ask the user if that email is their account.
 - After sign-in, every account sees the error card "The app did not open" (`appAccess.checkError`): run `run_sql` with `select to_regclass('public.app_access')`.
   It answers null: apply the full text of `supabase/migrations/0000_base.sql` with `apply_migration`. Use the name `base_schema`.
-  The tool answers `needs_approval`, because the file gives a row to each account with a confirmed email.
-  Then call `apply_destructive_migration` with the same input. The oldest of these accounts becomes the owner.
-  Each other account waits for the owner. Tell the user to load the app again.
+  If the platform blocks a statement in it, stop and tell the user that the base access schema must be restored from the Database tab.
+  Otherwise the oldest confirmed account becomes the owner, each other account waits for the owner, and you tell the user to load the app again.
 - The wrong account is the owner: first check with `run_sql` that the user has a row in `public.app_access`.
   No row: change nothing. The user first signs up in the app, and types the email code if the app asks for it.
   Then count the business rows of the wrong account with `run_sql`.
@@ -623,10 +622,11 @@ grant execute on function public.submit_order(text, text, int, text) to anon, au
 - Never give `anon` a `using (true)` policy, except on a table of public content.
 - Never give `anon` an insert, update, or delete policy on a public form table.
   Visitors write through the RPC of the public form contract.
-- A migration that can destroy data answers `needs_approval`: drop, truncate,
-  delete, update, merge, a column type change, or a statement that opens with
-  `do`, `call`, `select`, `with`, `explain`, or `values`.
-- Then call `apply_destructive_migration` with the same input, only when the brief needs it.
+- Destructive SQL (`DROP TABLE`, `TRUNCATE`, `DELETE`, `DROP COLUMN`) is blocked by
+  platform safeguards.
+- When asked to remove a table or column, retire it from the app code instead (stop
+  reading and writing it) and explain to the user that they can drop it manually in
+  the Database tab if needed.
 - After each migration, call `get_advisors`.
 - Fix every `error` finding with a new migration before the turn ends.
 - Then call `get_advisors` again. Report the `warn` findings to the user in one line.

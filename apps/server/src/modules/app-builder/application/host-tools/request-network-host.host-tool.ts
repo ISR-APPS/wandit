@@ -1,9 +1,9 @@
 /**
  * The `request_network_host` host tool of the builder turn (WANDIT-180).
  * `BuilderHostToolRegistry` builds it once per turn with `user-approval`, so
- * the user approves before it runs. On approval one transaction stores the
- * host on the project, writes an audit row, and applies the host to the
- * live sandbox last. It runs in the task process, never in the sandbox.
+ * the user approves before it runs. On approval one short DB transaction stores
+ * the host and audit row, then applies the host to the live sandbox with a
+ * timeout so no DB connection stays open across external vendor API I/O.
  */
 import {
 	type RequestNetworkHostToolInput,
@@ -19,6 +19,32 @@ import {
 	isSupabaseHost,
 	isValidNetworkHost,
 } from "../../infrastructure/sandbox/network-policy";
+
+// 15 s cap on the external Vercel Sandbox API call so a hung network request never stalls the turn.
+const ALLOW_HOST_TIMEOUT_MS = 15_000;
+
+// Races `sandbox.allowHost` against a timeout and clears the timer on settle.
+async function allowHostWithTimeout(
+	allowHost: (host: string) => Promise<void>,
+	host: string,
+	timeoutMs: number,
+): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			allowHost(host),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => {
+					reject(new Error(`allowHost timed out after ${timeoutMs} ms`));
+				}, timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+		}
+	}
+}
 
 /** What the registry hands the network-host tool factory. */
 export type RequestNetworkHostHostToolDeps = {
@@ -80,8 +106,8 @@ export function createRequestNetworkHostTool(
 				};
 			}
 			try {
-				// One transaction: a failed step leaves no stored host and no
-				// audit row. The live allow has no undo, so it runs last.
+				// Commit the DB transaction BEFORE calling the external Vercel Sandbox
+				// API so the single pool connection is never held open across vendor I/O.
 				await deps.networkHosts.transaction(async (tx) => {
 					await deps.networkHosts.appendHost(context.projectId, normalized, tx);
 					await deps.audit.insert(
@@ -96,23 +122,55 @@ export function createRequestNetworkHostTool(
 						},
 						tx,
 					);
-					// LIMIT: until this vendor call ends, the transaction locks the
-					// projects row. It also holds one pool connection. A Trigger task
-					// has only one, so its other writes wait. Upgrade: commit first,
-					// apply live after, and undo both rows when the live call fails.
-					// LIMIT: a failed commit after this call leaves the host live
-					// until the sandbox stops, with no stored host and no audit
-					// row. Upgrade: a remove call on the harness session policy.
-					await context.sandbox.allowHost(normalized);
 				});
-				return { host: normalized, status: "allowed" };
 			} catch (error) {
-				// The transaction rolled back, so the next start does not allow
-				// the host either. The agent hears that it is not reachable.
+				// The DB transaction rolled back, so nothing was stored or applied.
 				deps.logger.warn("host-tool.request_network_host.failed", {
 					message: error instanceof Error ? error.message : String(error),
 					projectId: context.projectId,
 				});
+				return { reason: "could not apply the host", status: "denied" };
+			}
+
+			try {
+				await allowHostWithTimeout(
+					(hostToAllow) => context.sandbox.allowHost(hostToAllow),
+					normalized,
+					ALLOW_HOST_TIMEOUT_MS,
+				);
+				return { host: normalized, status: "allowed" };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				deps.logger.warn("host-tool.request_network_host.live-allow-failed", {
+					host: normalized,
+					message,
+					projectId: context.projectId,
+				});
+				// LIMIT: ProjectNetworkHostsRepository has no removeHost method yet, so
+				// a failed live allow leaves the host stored for the next sandbox start.
+				// Upgrade: add removeHost to ProjectNetworkHostsRepository and remove it here.
+				try {
+					await deps.audit.insert({
+						action: "network.host_allow_failed",
+						actorUserId: context.actorUserId,
+						metadata: { error: message, host: normalized, reason },
+						organizationId: context.organizationId,
+						projectId: context.projectId,
+						targetId: context.projectId,
+						targetType: "project",
+					});
+				} catch (auditError) {
+					deps.logger.warn(
+						"host-tool.request_network_host.compensate-audit-failed",
+						{
+							message:
+								auditError instanceof Error
+									? auditError.message
+									: String(auditError),
+							projectId: context.projectId,
+						},
+					);
+				}
 				return { reason: "could not apply the host", status: "denied" };
 			}
 		},

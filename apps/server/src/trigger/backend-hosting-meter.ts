@@ -29,9 +29,10 @@ import type {
 	AppBackendsRepository,
 	BackendLifecycleRow,
 } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
-import type {
-	BackendRef,
-	SupabaseManagementClient,
+import {
+	type BackendRef,
+	isSupabaseProjectInactive,
+	type SupabaseManagementClient,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
 import type { MeteringService } from "../modules/metering/application/services/metering.service";
 
@@ -71,10 +72,10 @@ const FUNCTION_CALLS_SQL =
 export type BackendHostingMeterDeps = {
 	/** Moves the hosting cursor after each debit. */
 	backends: Pick<AppBackendsRepository, "advanceHostingCursor">;
-	/** The worker Management API client: the usage reads of a running backend. */
+	/** The worker Management API client: status and usage reads of a running backend. */
 	client: Pick<
 		SupabaseManagementClient,
-		"listFunctions" | "queryLogs" | "runQuery"
+		"getProject" | "listFunctions" | "queryLogs" | "runQuery"
 	>;
 	/** Writes the usage event and the debit of each window. */
 	metering: Pick<MeteringService, "recordPostpaidUsage">;
@@ -106,10 +107,12 @@ type DatabaseUsage = { storageBytes: number; activeUsers: number };
 
 // The usage reads of one call that every window of the call shares.
 type CallUsage = {
-	/** Storage bytes and month-to-date auth users; null when the SQL read failed. */
+	/** Storage bytes and month-to-date auth users; null when the SQL read was skipped or failed. */
 	database: DatabaseUsage | null;
-	/** True when the project has an Edge Function; null when the list read failed. */
+	/** True when the project has an Edge Function; null when skipped or failed. */
 	hasFunctions: boolean | null;
+	/** True when the live Supabase project is paused, inactive, or scaled to zero. */
+	inactive: boolean;
 };
 
 // No reads for a closing window.
@@ -208,36 +211,42 @@ async function billBackendHosting(
 		}
 		let usage = COMPUTE_ONLY;
 		let mauAfter: { month: string; billed: number } | null = null;
+		let billableMinutes = window.minutes;
 		if (closeTime === null) {
 			callUsage ??= await readCallUsage(deps, scope);
-			const users = callUsage.database?.activeUsers ?? null;
-			usage = {
-				functionCalls: await countFunctionCalls(
-					deps,
-					scope,
-					window,
-					callUsage.hasFunctions,
-				),
-				newAuthUsers: users === null ? null : newAuthUsers(mau, month, users),
-				storageBytes: callUsage.database?.storageBytes ?? null,
-			};
-			// The billed count never goes down: a lower read bills 0 new users.
-			// With no billed month, the read is the baseline (see `newAuthUsers`).
-			mauAfter =
-				users === null
-					? null
-					: {
-							billed: Math.max(
-								users,
-								mau.mauMonth === month ? mau.mauBilled : 0,
-							),
-							month,
-						};
+			if (callUsage.inactive) {
+				// Scale-to-zero protection: never bill compute for an inactive or paused project.
+				billableMinutes = 0;
+			} else {
+				const users = callUsage.database?.activeUsers ?? null;
+				usage = {
+					functionCalls: await countFunctionCalls(
+						deps,
+						scope,
+						window,
+						callUsage.hasFunctions,
+					),
+					newAuthUsers: users === null ? null : newAuthUsers(mau, month, users),
+					storageBytes: callUsage.database?.storageBytes ?? null,
+				};
+				// The billed count never goes down: a lower read bills 0 new users.
+				// With no billed month, the read is the baseline (see `newAuthUsers`).
+				mauAfter =
+					users === null
+						? null
+						: {
+								billed: Math.max(
+									users,
+									mau.mauMonth === month ? mau.mauBilled : 0,
+								),
+								month,
+							};
+			}
 		}
-		const cost = hostingCostUsdMicros(window.minutes, usage);
+		const cost = hostingCostUsdMicros(billableMinutes, usage);
 		const credits = vendorCostToCentiCredits(cost.totalUsdMicros);
-		// `recordPostpaidUsage` refuses 0 credits. Only an empty window (a close
-		// time before the cursor) costs 0, and it only clears the cursor.
+		// `recordPostpaidUsage` refuses 0 credits. An empty window or an inactive
+		// scaled-to-zero period costs 0 and only advances the cursor.
 		if (credits > 0) {
 			const windowStart = window.start.toISOString();
 			const { replayed } = await deps.metering.recordPostpaidUsage(
@@ -256,7 +265,7 @@ async function billBackendHosting(
 						rateUsdMicrosPerUnit: BACKEND_COMPUTE_USD_MICROS_PER_MINUTE,
 						transport: "supabase",
 						unitKind: "backend_minute",
-						units: window.minutes,
+						units: billableMinutes,
 					},
 					idempotencyKey: backendHostingKey(row.ref, window.start),
 					model: "nano",
@@ -268,7 +277,7 @@ async function billBackendHosting(
 						functionCalls: usage.functionCalls,
 						functionsUsdMicros: cost.functionsUsdMicros,
 						markupPercent: VENDOR_MARKUP_PERCENT,
-						minutes: window.minutes,
+						minutes: billableMinutes,
 						newAuthUsers: usage.newAuthUsers,
 						operation: "backend_hosting",
 						storageBytes: usage.storageBytes,
@@ -307,11 +316,27 @@ async function billBackendHosting(
 	return { cursor, events };
 }
 
-// The usage SQL row and the function list, read once per call.
+// Checks live project status before reading usage so USAGE_SQL never wakes a scaled-to-zero project.
 async function readCallUsage(
 	deps: BackendHostingMeterDeps,
 	scope: BackendRef,
 ): Promise<CallUsage> {
+	const status = await readOrNull(deps, scope, "status", async () => {
+		const project = await deps.client.getProject(scope);
+		return project.status;
+	});
+	// If status is unreadable, skip USAGE_SQL so metering never wakes a paused project.
+	if (status === null) {
+		return { database: null, hasFunctions: null, inactive: false };
+	}
+	if (isSupabaseProjectInactive(status)) {
+		deps.logger.info("backend.hosting.project-inactive", {
+			projectId: scope.projectId,
+			ref: scope.ref,
+			status,
+		});
+		return { database: null, hasFunctions: null, inactive: true };
+	}
 	const database = await readOrNull(deps, scope, "database", async () => {
 		const [usageRow] = await deps.client.runQuery(scope, {
 			readOnly: true,
@@ -333,7 +358,7 @@ async function readCallUsage(
 		"functions",
 		async () => (await deps.client.listFunctions(scope)).length > 0,
 	);
-	return { database, hasFunctions };
+	return { database, hasFunctions, inactive: false };
 }
 
 // The Edge Function calls of one window. A project with no function skips
@@ -362,11 +387,13 @@ async function countFunctionCalls(
 
 // A failed usage read logs and gives null, so the window still bills compute.
 // LIMIT: a failed usage read bills compute only; the function calls of that window are never billed. Upgrade: a usage cursor per backend.
-async function readOrNull<TValue extends DatabaseUsage | number | boolean>(
+async function readOrNull<
+	TValue extends DatabaseUsage | number | boolean | string,
+>(
 	deps: BackendHostingMeterDeps,
 	scope: BackendRef,
 	/** Which read failed, for the warn line. */
-	usage: "database" | "functions" | "logs",
+	usage: "database" | "functions" | "logs" | "status",
 	read: () => Promise<TValue>,
 ): Promise<TValue | null> {
 	try {

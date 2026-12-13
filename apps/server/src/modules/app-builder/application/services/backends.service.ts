@@ -5,9 +5,9 @@
  * The Cloud route `POST backend` also calls it.
  * `TurnsService.create` calls it for each new chat message.
  * Both provision a missing row or a failed (`error`) row again.
- * It checks the paid-owner backend limit (D3, pricing v8 section 6), writes the
- * `app_backends` row through `AppBackendsRepository`, and hands off to the
- * `provision-backend` task through `ProvisionBackendTaskStarter`.
+ * It checks the payer backend limit (`PaidOwnerRepository`, `StarterPassesRepository`,
+ * `CreditsService`), writes the `app_backends` row through `AppBackendsRepository`,
+ * and hands off to the `provision-backend` task through `ProvisionBackendTaskStarter`.
  * Picks the region with pickSupabaseRegion from the request country code.
  */
 import { randomUUID } from "node:crypto";
@@ -16,6 +16,8 @@ import { type SupabaseRegion, supabaseRegionSchema } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 
 import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
+import { CreditsService } from "../../../credits/application/services/credits.service";
 import { subjectPayer } from "../../../credits/domain/credit-owner";
 import {
 	assertBackendEntitlement,
@@ -58,6 +60,12 @@ export class BackendsService {
 		/** Reads the template of the project: a desktop app gets no backend. */
 		@Inject(TurnProjectRepository)
 		private readonly projects: Pick<TurnProjectRepository, "findForTurn">,
+		/** Checks whether a non-paid payer holds a live Starter pass for 1 backend slot. */
+		@Inject(StarterPassesRepository)
+		private readonly starterPasses: Pick<StarterPassesRepository, "findLive">,
+		/** Reads the settled balance in centi-credits to scale a paid owner's backend slots. */
+		@Inject(CreditsService)
+		private readonly credits: Pick<CreditsService, "getSettledBalance">,
 	) {}
 
 	/**
@@ -104,17 +112,22 @@ export class BackendsService {
 			return existing;
 		}
 
-		// Product rule (spec section 6): a free owner gets no backend, a paid owner
-		// gets 1 (personal) or 10 (team). The payer is the org of an org project, else the user.
-		// LIMIT: a refund between the read and the lock can pass one create. Upgrade: read isPaidOwner inside writeCreatingWithinLimit.
+		// Product rule: a free owner gets 0 backends, a Starter pass holder gets 1,
+		// and a paid owner scales slots by settled balance (1 per 10 credits, 1..50).
+		// LIMIT: a refund or spend between the read and the lock can pass one create. Upgrade: read paid state and balance inside writeCreatingWithinLimit.
 		const payer = subjectPayer({
 			actorUserId: input.userId,
 			organizationId: input.organizationId,
 		});
-		const limit = backendLimitFor(
-			await this.paidOwners.isPaidOwner(payer),
-			payer,
-		);
+		const isPaidOwner = await this.paidOwners.isPaidOwner(payer);
+		const limit = isPaidOwner
+			? backendLimitFor(true, payer, {
+					settledCentiCredits: (await this.credits.getSettledBalance(payer))
+						.settledBalance,
+				})
+			: backendLimitFor(false, payer, {
+					hasStarterPass: (await this.starterPasses.findLive(payer)) !== null,
+				});
 
 		let region: SupabaseRegion = pickSupabaseRegion(input.countryCode);
 		const regionOverride = this.v2Env.SUPABASE_PLATFORM_REGION;

@@ -216,4 +216,32 @@ describe("LlmProxyRequestsRepository", () => {
 
 		expect(await repository.firstRequestStartedAtMs("turn_none")).toBeNull();
 	});
+
+	it("lists up to 500 unpriced gateway rows by default and respects a caller-supplied limit", async () => {
+		const { execute, repository } = setup();
+		execute.mockResolvedValue({
+			rows: [
+				{
+					model: "anthropic/claude-sonnet-5",
+					generation_id: "gen_1",
+					usd_micros: "0",
+				},
+			],
+		});
+
+		const rows = await repository.listUnpricedGatewayRows("turn_1");
+		expect(rows).toEqual([
+			{
+				model: "anthropic/claude-sonnet-5",
+				generationId: "gen_1",
+				usdMicros: 0,
+			},
+		]);
+		const defaultCompiled = compile(execute.mock.calls[0]?.[0]);
+		expect(defaultCompiled.params).toEqual(["turn_1", 500]);
+
+		await repository.listUnpricedGatewayRows("turn_1", 250);
+		const customCompiled = compile(execute.mock.calls[1]?.[0]);
+		expect(customCompiled.params).toEqual(["turn_1", 250]);
+	});
 });
