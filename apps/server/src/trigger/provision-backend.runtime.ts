@@ -58,11 +58,11 @@ import { AuditEventsRepository } from "../modules/app-builder/infrastructure/per
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { syncBackendEnvFile } from "../modules/app-builder/infrastructure/sandbox/sandbox-env";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	type BackendRef,
 	type ConfirmationEmailSender,
@@ -747,11 +747,11 @@ export function createProvisionBackendRuntime(db: TriggerDatabase): {
 	const auditEvents = new AuditEventsRepository(db);
 	// The `.env` write only calls `findRunning`, which never restores a repo
 	// or applies a template, like the idle sweep.
-	const sandboxes = new VercelSandboxProvider(
-		new SandboxSessionsRepository(db),
-		new LoggingRepoRestorer(),
-		new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-	);
+	const sandboxes = createSandboxProvider({
+		repoRestorer: new LoggingRepoRestorer(),
+		sessions: new SandboxSessionsRepository(db),
+		templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+	});
 	return {
 		run: (input) =>
 			runProvisionBackend(

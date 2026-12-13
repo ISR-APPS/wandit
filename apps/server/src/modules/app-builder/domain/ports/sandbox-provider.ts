@@ -199,7 +199,7 @@ export type SandboxReader = Pick<
  * a second call for a live project returns the same handle.
  */
 export interface SandboxProvider {
-	readonly providerId: "vercel" | "fake";
+	readonly providerId: "vercel" | "boat" | "fake";
 	getOrCreate(
 		projectId: string,
 		options: SandboxCreateOptions,
@@ -233,6 +233,22 @@ export interface SandboxProvider {
 	 * `SandboxForkNotSupportedError`.
 	 */
 	fork(projectId: string): Promise<SandboxHandle>;
+}
+
+/**
+ * Pre-warms template snapshots for new project sandboxes.
+ * The `template-snapshot` cron calls it; each vendor provider implements it.
+ */
+export interface TemplateSnapshotProvider {
+	ensureTemplateSnapshot(
+		template: { framework: string; templateVersion: string },
+		harness: {
+			/** `BuilderHarness.bootstrapKey`; hashed into the snapshot name. */
+			key: string;
+			/** `BuilderHarness.prepareSandbox`; installs the harness into the snapshot. */
+			prepare: (sandbox: SandboxHandle) => Promise<void>;
+		},
+	): Promise<"exists" | "built">;
 }
 
 /**

@@ -63,3 +63,4 @@ minimumReleaseAgeExclude:
   - '@better-auth/telemetry@1.7.16'
   - better-auth@1.7.16
   - better-call@1.4.5
+  - '@boatdev/sdk@1.17.0'

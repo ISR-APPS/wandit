@@ -750,6 +750,13 @@
       "when": 1795346540640,
       "tag": "0106_billing-go-live",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797150000000,
+      "tag": "0107_sandbox-sessions-preview-auth-token",
+      "breakpoints": true
     }
   ]
 }
