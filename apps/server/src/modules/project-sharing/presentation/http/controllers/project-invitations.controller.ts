@@ -26,8 +26,7 @@ import { OrganizationsEnabledGuard } from "../../../../settings";
 import { ProjectInvitationsService } from "../../../application/services/project-invitations.service";
 import { ProjectInvitationInvalidError } from "../../../domain/errors/project-sharing.errors";
 
-// No V2BuilderEnabledGuard on purpose: an invitee often lacks the rollout flag,
-// and these routes read only the caller's own invitations.
+// No V2BuilderEnabledGuard on purpose: these routes read only the caller's own invitations.
 /** Routes under `/api/v2/project-invitations`. A malformed id answers 404 like an unknown one. */
 @Controller("v2/project-invitations")
 export class ProjectInvitationsController {

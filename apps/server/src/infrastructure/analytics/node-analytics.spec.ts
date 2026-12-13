@@ -4,8 +4,8 @@ import { createNodeAnalytics } from "@wandit/analytics/node";
 import { describe, expect, it } from "vitest";
 
 describe("createNodeAnalytics isFeatureEnabled", () => {
-	// V2BuilderEnabledGuard opens V2 to every user on `undefined`. With a key,
-	// a missing flag or a failed call must answer false, so the gate stays closed.
+	// With a key, a missing flag or a failed call must answer false, not
+	// undefined, so callers can tell "off" from "no key".
 	it.each([
 		{
 			cause: "the flag does not exist",

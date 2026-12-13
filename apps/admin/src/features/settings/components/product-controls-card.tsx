@@ -175,11 +175,11 @@ const TOGGLE_DETAILS: Record<BooleanSettingKey, ToggleDetails> = {
 	v2BuilderEnabled: {
 		label: "V2 app builder",
 		description:
-			"Open the V2 app builder (web apps on a sandbox) to users who also carry the PostHog flag v2-builder.",
+			"Open the V2 app builder (web apps on a sandbox) to every user.",
 		consequence: (nextValue) =>
 			nextValue
-				? "Users whose PostHog flag v2-builder is on will reach the V2 app builder routes. Everyone else still gets the V1 page builder."
-				: "The V2 app builder routes will deny every user regardless of the PostHog flag. Existing V2 projects keep their data but their turns stop.",
+				? "Every user will reach the V2 app builder routes and create V2 apps."
+				: "The V2 app builder routes will deny every user. Existing V2 projects keep their data but their turns stop.",
 	},
 	userReferralsEnabled: {
 		label: "User referrals",

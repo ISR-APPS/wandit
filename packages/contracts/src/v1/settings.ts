@@ -43,8 +43,7 @@ export const productSettingsSchema = z.object({
 	// Fraud gate. On: a pool with no live Starter pass cannot spend credits. Off by default.
 	// The server grants a pass to every pool that already paid when it goes from off to on.
 	starterPassRequired: z.boolean(),
-	// Opens the V2 app builder to users who also carry the PostHog flag
-	// `v2-builder`.
+	// Opens the V2 app builder to every user.
 	v2BuilderEnabled: z.boolean(),
 	// Model ids of the server price table that ops turn off during a provider incident.
 	// `GET /api/v2/models` hides them. A turn create and the LLM proxy refuse them.
@@ -96,8 +95,7 @@ export const publicSettingsSchema = productSettingsSchema
 		manualPaymentsEnabled: true,
 		// No reader since pricing v8. Kept because cached web bundles parse it.
 		manualGraceDays: true,
-		// Public: the web resolves the V2 builder switch together with the
-		// PostHog flag `v2-builder`.
+		// Public: the web opens the V2 app builder when this switch is on.
 		v2BuilderEnabled: true,
 		// Public: the web shows the referral card, the page, and the claim only when this is on.
 		// The public value is true only when the admin switch and the Starter pass gate are both on.
