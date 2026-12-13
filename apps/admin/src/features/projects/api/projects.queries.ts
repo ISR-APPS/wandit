@@ -1,8 +1,13 @@
+/**
+ * TanStack Query keys and hooks of the admin projects feature.
+ * The project pages and cards call the hooks. The hooks call projects.services.ts.
+ */
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import type { ListAdminProjectVersionsParams } from "./projects.dto";
 import {
 	getAdminProject,
+	getAdminProjectInfrastructure,
 	getAdminProjectVersionHtml,
 	listAdminProjectVersions,
 } from "./projects.services";
@@ -19,6 +24,8 @@ export const adminProjectKeys = {
 		] as const,
 	versionHtml: (projectId: string, versionId: string) =>
 		[...adminProjectKeys.versions(projectId), versionId, "html"] as const,
+	infrastructure: (projectId: string) =>
+		[...adminProjectKeys.detail(projectId), "infrastructure"] as const,
 };
 
 export function useAdminProjectQuery(projectId: string | undefined) {
@@ -57,5 +64,13 @@ export function useAdminProjectVersionHtmlQuery({
 			getAdminProjectVersionHtml(projectId as string, versionId as string),
 		enabled: enabled && Boolean(projectId && versionId),
 		staleTime: Number.POSITIVE_INFINITY,
+	});
+}
+
+/** The vendor resources of one project. The project page renders its card only for a role with costs:read. */
+export function useAdminProjectInfrastructureQuery(projectId: string) {
+	return useQuery({
+		queryKey: adminProjectKeys.infrastructure(projectId),
+		queryFn: () => getAdminProjectInfrastructure(projectId),
 	});
 }

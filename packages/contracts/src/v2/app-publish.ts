@@ -241,7 +241,7 @@ export const appLiveSchema = z.object({
 /** TypeScript live app. */
 export type AppLive = z.infer<typeof appLiveSchema>;
 
-/** Why and since when staff suspended the app (WANDIT-181). */
+/** Why and since when staff or the `app-hosting` meter suspended the app (WANDIT-181). */
 export const appSuspensionSchema = z.object({
 	reasonCode: z.enum(suspendedReasonCodes),
 	suspendedAt: isoDateTimeSchema,
@@ -264,7 +264,7 @@ export const appPublishStatusSchema = z.object({
 	latestBuild: appBuildSchema.nullable(),
 	/** The newest app deployments, newest first, at most `APP_PUBLISH_HISTORY_LIMIT`. */
 	history: z.array(appDeploymentSchema),
-	/** Set while staff suspend the app. Publish and rollback then answer 403 `PROJECT_SUSPENDED`. */
+	/** Set while staff or the hosting meter suspend the app. Publish and rollback then answer 403 `PROJECT_SUSPENDED`. */
 	suspension: appSuspensionSchema.nullable(),
 	/**
 	 * True when the viewer may "Publish anyway": the newest attempt is

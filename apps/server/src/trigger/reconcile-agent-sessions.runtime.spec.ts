@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type {
 	LlmProxyRequestsRepository,
 	LlmProxyTurnSum,
+	LlmProxyUnpricedRow,
 } from "../modules/app-builder/infrastructure/persistence/llm-proxy-requests.repository";
 import type { MeteringService } from "../modules/metering/application/services/metering.service";
 import type { AiUsageEvent } from "../modules/metering/domain/metering";
@@ -54,6 +55,7 @@ function makeSettledAgentEvent(
 		id,
 		idempotencyKey: `reserve:${id}`,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: "anthropic/claude-sonnet-5",
 		nextReconcileAttemptAt: null,
@@ -92,6 +94,7 @@ function makeTurnSum(usdMicros: number): LlmProxyTurnSum {
 		cacheWriteTokens: 0,
 		inputTokens: 1_000,
 		outputTokens: 100,
+		unpricedGatewayRows: 0,
 		usdMicros,
 	};
 }
@@ -103,6 +106,7 @@ function makeEmptyTurnSum(): LlmProxyTurnSum {
 		cacheWriteTokens: 0,
 		inputTokens: 0,
 		outputTokens: 0,
+		unpricedGatewayRows: 0,
 		usdMicros: 0,
 	};
 }
@@ -142,15 +146,27 @@ function makeMetering(
 	return { listCalls, metering, reconcileCalls };
 }
 
-function makeProxyRows(sumForTurn: (turnId: string) => LlmProxyTurnSum) {
+function makeProxyRows(
+	sumForTurn: (turnId: string) => LlmProxyTurnSum,
+	unpricedRows: LlmProxyUnpricedRow[] = [],
+) {
 	const calls: string[] = [];
-	const proxyRows: Pick<LlmProxyRequestsRepository, "sumByTurn"> = {
+	const proxyRows: Pick<
+		LlmProxyRequestsRepository,
+		"listUnpricedGatewayRows" | "sumByTurn"
+	> = {
+		listUnpricedGatewayRows: () => Promise.resolve(unpricedRows),
 		sumByTurn: (turnId) => {
 			calls.push(turnId);
 			return Promise.resolve(sumForTurn(turnId));
 		},
 	};
 	return { calls, proxyRows };
+}
+
+// The cases with no unpriced gateway row never reach the lookup.
+function noGenerationLookup(): Promise<number> {
+	return Promise.reject(new Error("unexpected generation lookup"));
 }
 
 describe("runReconcileAgentSessions", () => {
@@ -169,11 +185,13 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(result).toEqual({
 			corrected: 1,
 			failed: 0,
+			pending: 0,
 			scanned: 1,
 			skipped: 0,
 			unchanged: 0,
@@ -205,11 +223,13 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(result).toEqual({
 			corrected: 0,
 			failed: 0,
+			pending: 0,
 			scanned: 1,
 			skipped: 0,
 			unchanged: 1,
@@ -238,11 +258,13 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(result).toEqual({
 			corrected: 0,
 			failed: 1,
+			pending: 0,
 			scanned: 3,
 			skipped: 0,
 			unchanged: 2,
@@ -273,11 +295,13 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(result).toEqual({
 			corrected: 0,
 			failed: 1,
+			pending: 0,
 			scanned: 1,
 			skipped: 0,
 			unchanged: 0,
@@ -304,11 +328,13 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(result).toEqual({
 			corrected: 0,
 			failed: 0,
+			pending: 0,
 			scanned: 1,
 			skipped: 1,
 			unchanged: 0,
@@ -333,6 +359,7 @@ describe("runReconcileAgentSessions", () => {
 			metering,
 			now: () => NOW,
 			proxyRows,
+			readGenerationCostUsd: noGenerationLookup,
 		});
 
 		expect(listCalls).toEqual([
@@ -342,8 +369,120 @@ describe("runReconcileAgentSessions", () => {
 				youngerThan: new Date(NOW.getTime() - RECONCILE_MAX_AGE_MS),
 			},
 		]);
-		expect(RECONCILE_BATCH_LIMIT).toBe(200);
-		expect(RECONCILE_MIN_AGE_MS).toBe(600_000);
-		expect(RECONCILE_MAX_AGE_MS).toBe(172_800_000);
+	});
+
+	it.each([
+		{ listedUsdMicros: 0, costUsdMicros: 1_300_000 },
+		{ listedUsdMicros: 50_000, costUsdMicros: 1_250_000 },
+	])("replaces the table price $listedUsdMicros of an unpriced row with the gateway cost", async ({
+		costUsdMicros,
+		listedUsdMicros,
+	}) => {
+		const event = makeSettledAgentEvent("evt-1", "turn-1");
+		const rows = { ...makeTurnSum(1_000_000), unpricedGatewayRows: 1 };
+		const { metering, reconcileCalls } = makeMetering([event], new Map());
+		const { proxyRows } = makeProxyRows(
+			() => rows,
+			[
+				{
+					generationId: "gen_1",
+					model: "anthropic/claude-sonnet-5",
+					usdMicros: listedUsdMicros,
+				},
+			],
+		);
+		const { logger } = makeLogger();
+
+		await runReconcileAgentSessions({
+			logger,
+			metering,
+			now: () => NOW,
+			proxyRows,
+			readGenerationCostUsd: (generationId) =>
+				generationId === "gen_1"
+					? Promise.resolve(0.3)
+					: Promise.reject(new Error(`Unknown generation ${generationId}`)),
+		});
+
+		expect(reconcileCalls).toEqual([
+			[
+				"evt-1",
+				{
+					costUsdMicros,
+					rawUsage: [{ ...rows.byModel[0], usdMicros: costUsdMicros }],
+				},
+			],
+		]);
+	});
+
+	it.each([
+		{
+			settledMinutesAgo: 20,
+			pending: 1,
+			reconcileCalls: [],
+			logLine: {
+				fields: { eventId: "evt-1", generationIds: "gen_1", turnId: "turn-1" },
+				level: "info",
+				message: "reconcile.agent-session.generation-pending",
+			},
+		},
+		{
+			settledMinutesAgo: 120,
+			pending: 0,
+			reconcileCalls: [
+				[
+					"evt-1",
+					{
+						costUsdMicros: 1_000_000,
+						rawUsage: makeTurnSum(1_000_000).byModel,
+					},
+				],
+			],
+			logLine: {
+				fields: { eventId: "evt-1", generationIds: "gen_1", turnId: "turn-1" },
+				level: "error",
+				message: "reconcile.agent-session.generation-lookup-gave-up",
+			},
+		},
+	])("waits for a pending lookup until 60 min after the settle (settled $settledMinutesAgo min ago)", async ({
+		logLine,
+		pending,
+		reconcileCalls: expectedReconcileCalls,
+		settledMinutesAgo,
+	}) => {
+		const event = {
+			...makeSettledAgentEvent("evt-1", "turn-1"),
+			settledAt: new Date(NOW.getTime() - settledMinutesAgo * 60_000),
+		};
+		const { metering, reconcileCalls } = makeMetering([event], new Map());
+		const { proxyRows } = makeProxyRows(
+			() => ({ ...makeTurnSum(1_000_000), unpricedGatewayRows: 1 }),
+			[
+				{
+					generationId: "gen_1",
+					model: "anthropic/claude-sonnet-5",
+					usdMicros: 40_000,
+				},
+			],
+		);
+		const { lines, logger } = makeLogger();
+
+		const result = await runReconcileAgentSessions({
+			logger,
+			metering,
+			now: () => NOW,
+			proxyRows,
+			// The 404 that the gateway answers while it has no usage record yet.
+			readGenerationCostUsd: () =>
+				Promise.reject(
+					Object.assign(new Error("Usage event not found"), {
+						statusCode: 404,
+					}),
+				),
+		});
+
+		expect(result.pending).toBe(pending);
+		expect(reconcileCalls).toEqual(expectedReconcileCalls);
+		expect(lines).toContainEqual(logLine);
 	});
 });

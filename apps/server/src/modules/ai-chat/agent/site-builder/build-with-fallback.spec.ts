@@ -50,6 +50,7 @@ type RunParams = Parameters<typeof runSiteBuildWithFallback>[0];
 function createHarness(options: {
 	abortSignal?: AbortSignal;
 	classifyFailure?: RunParams["classifyFailure"];
+	isFallbackAllowed?: boolean;
 	model?: string;
 	pageKind?: RunParams["pageKind"];
 	runBuild: RunParams["runBuild"];
@@ -67,6 +68,7 @@ function createHarness(options: {
 		abortSignal: options.abortSignal ?? new AbortController().signal,
 		brief: BRIEF,
 		classifyFailure,
+		isFallbackAllowed: options.isFallbackAllowed ?? true,
 		model: options.model ?? PRIMARY_MODEL,
 		nextAssetNamespace: () => {
 			namespaceIndex += 1;
@@ -222,6 +224,27 @@ describe("runSiteBuildWithFallback", () => {
 				failureCode: "provider_error",
 				normalized: providerFailure,
 			}),
+			runBuild: async (run) => {
+				tried.push(run);
+				throw failure;
+			},
+		});
+
+		await expect(runSiteBuildWithFallback(params)).rejects.toBe(failure);
+		expect(tried.map((run) => run.model)).toEqual([PRIMARY_MODEL]);
+		expect(events).toEqual([]);
+		expect(fallbacks).toEqual([]);
+	});
+
+	it("does not retry a transient failure when fallback is not allowed", async () => {
+		const failure = new Error("provider overloaded");
+		const tried: FallbackBuildRun[] = [];
+		const { events, fallbacks, params } = createHarness({
+			classifyFailure: () => ({
+				failureCode: "provider_overloaded",
+				normalized: NORMALIZED_FAILURE,
+			}),
+			isFallbackAllowed: false,
 			runBuild: async (run) => {
 				tried.push(run);
 				throw failure;

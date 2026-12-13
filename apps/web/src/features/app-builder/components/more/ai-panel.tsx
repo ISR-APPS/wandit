@@ -1,6 +1,7 @@
 /**
  * AI panel of the More view: the app AI gateway of the project. It shows the
- * On or Off state, the credits and the calls of this month, and the models.
+ * On or Off state, the credits and the calls of this month, the monthly
+ * budget, and the models by kind. The owner changes the budget in the Settings panel.
  * It turns the gateway on, rotates the key, or turns it off, each after a
  * confirm dialog. The panel never shows the key. Rendered by more-view.tsx
  * inside PanelShell. Reads appAiStatusQuery; writes through useChangeAppAiKey.
@@ -37,6 +38,7 @@ import { appAiStatusQuery } from "../../api/app-ai.queries";
 import { CLOUD_DATE_TIME_FORMAT } from "../../lib/constants";
 import {
 	PANEL_CARD_CLASS,
+	PANEL_FIELD_LABEL_CLASS,
 	PANEL_PRIMARY_BUTTON_CLASS,
 	PANEL_SECONDARY_BUTTON_CLASS,
 	PanelChip,
@@ -47,14 +49,27 @@ import {
 const MUTED_TEXT_CLASS =
 	"font-sans text-[14px] text-night/60 leading-relaxed dark:text-foreground/60";
 
+/** Media kinds of `mediaModels`, in the order of the model card. */
+const MEDIA_KINDS = ["image", "video", "speech", "transcription"] as const;
+
+/** One titled chip list of the model card. */
+type ModelGroup = {
+	/** Key of the group title under `appBuilder.ai.modelGroups`. */
+	kind: "chat" | (typeof MEDIA_KINDS)[number];
+	/** Model ids of the gateway route for this kind. */
+	models: readonly string[];
+	/** Id that gets the Default chip. Undefined when the list is empty. */
+	defaultModel: string | undefined;
+};
+
 /** Props of AiPanel. more-view.tsx passes them. */
 export type AiPanelProps = {
 	projectId: string;
-	/** True while the More view is on screen. The status read waits for it. */
+	/** True while this panel is on screen: the More view is open and the code screen does not cover it. The status read waits for it. */
 	isActive: boolean;
 };
 
-/** The gateway card with its actions, then the model card. */
+/** The gateway card with its actions, then the model card with one chip list for each kind. */
 export function AiPanel({ projectId, isActive }: AiPanelProps) {
 	const { t, locale } = useTranslation();
 	const status = useQuery(appAiStatusQuery(projectId, isActive));
@@ -72,12 +87,29 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 				text={getApiErrorMessage(status.error)}
 			/>
 		) : (
-			<Skeleton className="h-[260px] rounded-[20px]" />
+			<Skeleton className="h-[260px] rounded-[20px] bg-night/[0.06] dark:bg-white/[0.07]" />
 		);
 	}
 
-	const { enabled, keyUpdatedAt, monthCredits, monthRequests, defaultModel } =
-		status.data;
+	const {
+		enabled,
+		keyUpdatedAt,
+		monthCredits,
+		monthRequests,
+		monthCapCredits,
+		defaultModel,
+		models,
+		mediaModels,
+	} = status.data;
+	// The API puts the default media model of each kind first in its list.
+	const modelGroups: ModelGroup[] = [
+		{ kind: "chat", models, defaultModel },
+		...MEDIA_KINDS.map((kind) => ({
+			kind,
+			models: mediaModels[kind],
+			defaultModel: mediaModels[kind][0],
+		})),
+	];
 	// The API counts centi-credits; the credit formatters take whole credits.
 	const credits = centiCreditsToCredits(monthCredits);
 	const usage = [
@@ -88,6 +120,10 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 		{
 			label: t("appBuilder.ai.monthRequests"),
 			value: formatNumber(monthRequests, locale),
+		},
+		{
+			label: t("appBuilder.ai.monthBudget"),
+			value: formatCreditAmount(centiCreditsToCredits(monthCapCredits), locale),
 		},
 	];
 
@@ -132,7 +168,7 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.keySafety")}</p>
 					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.noCredits")}</p>
 				</div>
-				<dl className="grid gap-3 sm:grid-cols-2">
+				<dl className="grid gap-3 sm:grid-cols-3">
 					{usage.map((item) => (
 						<div
 							key={item.label}
@@ -141,12 +177,13 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 							<dt className="font-sans text-[12px] text-night/55 dark:text-foreground/55">
 								{item.label}
 							</dt>
-							<dd className="mt-0.5 font-grotesk font-semibold text-[18px] text-night tabular-nums dark:text-foreground">
+							<dd className="mt-0.5 font-grotesk font-medium text-[18px] text-night tabular-nums dark:text-foreground">
 								{item.value}
 							</dd>
 						</div>
 					))}
 				</dl>
+				<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.budgetHint")}</p>
 				{enabled && keyUpdatedAt !== null ? (
 					<p className="font-sans text-[13px] text-night/50 dark:text-foreground/50">
 						{t("appBuilder.ai.keyUpdated", {
@@ -170,21 +207,30 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 					{t("appBuilder.ai.models")}
 				</h2>
 				<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.modelsHint")}</p>
-				<ul className="flex flex-wrap gap-2">
-					{status.data.models.map((model) => (
-						<li key={model}>
-							<PanelChip tone={model === defaultModel ? "ember" : "neutral"}>
-								{/* A model id reads left to right, also in Arabic. */}
-								<span dir="ltr" className="font-mono">
-									{model}
-								</span>
-								{model === defaultModel ? (
-									<span>· {t("appBuilder.ai.defaultModel")}</span>
-								) : null}
-							</PanelChip>
-						</li>
-					))}
-				</ul>
+				{modelGroups.map((group) => (
+					<div key={group.kind} className="flex flex-col gap-2">
+						<h3 className={PANEL_FIELD_LABEL_CLASS}>
+							{t(`appBuilder.ai.modelGroups.${group.kind}`)}
+						</h3>
+						<ul className="flex flex-wrap gap-2">
+							{group.models.map((model) => (
+								<li key={model}>
+									<PanelChip
+										tone={model === group.defaultModel ? "ember" : "neutral"}
+									>
+										{/* A model id reads left to right, also in Arabic. */}
+										<span dir="ltr" className="font-mono">
+											{model}
+										</span>
+										{model === group.defaultModel ? (
+											<span>· {t("appBuilder.ai.defaultModel")}</span>
+										) : null}
+									</PanelChip>
+								</li>
+							))}
+						</ul>
+					</div>
+				))}
 			</section>
 			<AlertDialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
 				<AlertDialogContent>

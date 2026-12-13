@@ -37,6 +37,7 @@ export type BuildCreditHoldInput = {
 		| "findByIdempotencyKeyAnyPayer"
 		| "heartbeatExecutionLease"
 		| "refund"
+		| "refundWithProviderCost"
 		| "releaseExecutionLease"
 		| "settle"
 	>;
@@ -71,8 +72,15 @@ export type BuildCreditHold = {
 	lease: () => Promise<"leased" | "no_hold" | "not_reserved" | "hold_mismatch">;
 	/** Renews the lease. Throws when the hold left `reserved`: no unpaid build. */
 	heartbeat: () => Promise<void>;
-	/** Refunds a still-reserved hold. A failure only logs: the stale-hold sweep refunds it later. */
-	refund: (reason: BuildHoldRefundReason) => Promise<void>;
+	/**
+	 * Refunds a still-reserved hold. `providerCostUsdMicros` is what the vendor billed for the
+	 * run, or null when it is unknown; the event keeps it for the admin. A failure only logs:
+	 * the stale-hold sweep refunds the hold later.
+	 */
+	refund: (
+		reason: BuildHoldRefundReason,
+		providerCostUsdMicros?: number | null,
+	) => Promise<void>;
 	/** Settles a still-reserved hold. A failure throws: the caller logs it and captures it. */
 	settle: (settlement: MeteringSettlement) => Promise<void>;
 	/** Ends the lease of this run. Never throws: the service logs its own failure. */
@@ -195,13 +203,24 @@ export function createBuildCreditHold(
 			}
 		},
 
-		refund: async (reason) => {
+		refund: async (reason, providerCostUsdMicros = null) => {
 			if (holdId === null) {
 				return;
 			}
 			try {
 				const hold = await findReservedHold("refund");
-				if (hold !== null) {
+				if (hold === null) {
+					return;
+				}
+				// The vendor billed the run. The user pays nothing, and the event keeps
+				// the cost, so the admin sees the spend (founder rule F6).
+				if (providerCostUsdMicros !== null && providerCostUsdMicros > 0) {
+					await metering.refundWithProviderCost(
+						hold.id,
+						providerCostUsdMicros,
+						reason,
+					);
+				} else {
 					await metering.refund(hold.id, reason);
 				}
 			} catch (error) {

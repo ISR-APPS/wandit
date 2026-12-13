@@ -11,7 +11,8 @@ import { Sentry } from "@wandit/observability/nestjs";
 
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { chatGatewayFetch } from "../ai-chat/agent/gateway-fetch";
-import { SubscriptionsRepository } from "../billing/infrastructure/persistence/subscriptions.repository";
+import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
+import { StarterPassesRepository } from "../billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsModule } from "../credits/credits.module";
 import { DomainsModule } from "../domains/domains.module";
 import { GenerationModule } from "../generation/generation.module";
@@ -20,8 +21,11 @@ import { ProjectsModule } from "../projects/projects.module";
 import { SettingsModule } from "../settings";
 import { SitesModule } from "../sites/sites.module";
 import { WorkspacesModule } from "../workspaces/workspaces.module";
+import { AppAiAdmission } from "./application/services/app-ai-admission";
 import { AppAiGatewayService } from "./application/services/app-ai-gateway.service";
 import { AppAiKeysService } from "./application/services/app-ai-keys.service";
+import { AppAiMediaService } from "./application/services/app-ai-media.service";
+import { AppAiVideoService } from "./application/services/app-ai-video.service";
 import { AppProjectsService } from "./application/services/app-projects.service";
 import { AppThemeService } from "./application/services/app-theme.service";
 import { AppThemeDesignService } from "./application/services/app-theme-design.service";
@@ -42,6 +46,7 @@ import {
 	LLM_PROXY_FETCH,
 	LlmProxyService,
 } from "./application/services/llm-proxy.service";
+import { LlmProxyImageDescriber } from "./application/services/llm-proxy-image-describer.service";
 import { McpChangesService } from "./application/services/mcp-changes.service";
 import { MobileBuildsService } from "./application/services/mobile-builds.service";
 import { PreviewTokenService } from "./application/services/preview-token.service";
@@ -107,18 +112,21 @@ import { ProjectCostCapsRepository } from "./infrastructure/persistence/project-
 import { ProjectGithubLinksRepository } from "./infrastructure/persistence/project-github-links.repository";
 import { ProjectSecretsRepository } from "./infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "./infrastructure/persistence/sandbox-sessions.repository";
+import { SecurityScansRepository } from "./infrastructure/persistence/security-scans.repository";
 import { TurnProjectRepository } from "./infrastructure/persistence/turn-project.repository";
 import { PreviewProxyClient } from "./infrastructure/preview-proxy/preview-proxy.client";
 import { LlmSpendCounters } from "./infrastructure/redis/llm-spend-counters";
+import { RedisBlockTextCache } from "./infrastructure/redis/redis-block-text-cache";
 import { RedisDeviceSessionLock } from "./infrastructure/redis/redis-device-session-lock";
 import { RedisTurnEventReader } from "./infrastructure/redis/redis-turn-events";
 import { RedisTurnLock } from "./infrastructure/redis/redis-turn-lock";
+import { createSandboxProvider } from "./infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 	TEMPLATE_INIT,
+	type TemplateInit,
 } from "./infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "./infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	SUPABASE_MANAGEMENT_CLIENT,
 	SupabaseManagementClient,
@@ -128,6 +136,7 @@ import {
 	type SupabaseRateLimiter,
 } from "./infrastructure/supabase/supabase-rate-limiter";
 import { TemplateVersionService } from "./infrastructure/template/template-version.service";
+import { TriggerApplyStarterTemplateTaskStarter } from "./infrastructure/trigger/trigger-apply-starter-template-task-starter";
 import { TriggerDesktopBuildTaskStarter } from "./infrastructure/trigger/trigger-desktop-build-task-starter";
 import { TriggerGithubSyncScheduler } from "./infrastructure/trigger/trigger-github-sync-scheduler";
 import { TriggerMobileBuildTaskStarter } from "./infrastructure/trigger/trigger-mobile-build-task-starter";
@@ -157,6 +166,7 @@ import { PreviewTokenController } from "./presentation/http/controllers/preview-
 import { ProjectSecretsController } from "./presentation/http/controllers/project-secrets.controller";
 import { PublishController } from "./presentation/http/controllers/publish.controller";
 import { SandboxController } from "./presentation/http/controllers/sandbox.controller";
+import { SecurityScansController } from "./presentation/http/controllers/security-scans.controller";
 import { SharedProjectsController } from "./presentation/http/controllers/shared-projects.controller";
 import { ThemeController } from "./presentation/http/controllers/theme.controller";
 import { TurnsController } from "./presentation/http/controllers/turns.controller";
@@ -224,6 +234,7 @@ export function createCloudSupabaseClient(
 		ProjectSecretsController,
 		PublishController,
 		SandboxController,
+		SecurityScansController,
 		SharedProjectsController,
 		ThemeController,
 		TurnsController,
@@ -249,8 +260,11 @@ export function createCloudSupabaseClient(
 		WorkspacesModule,
 	],
 	providers: [
+		AppAiAdmission,
 		AppAiGatewayService,
 		AppAiKeysService,
+		AppAiMediaService,
+		AppAiVideoService,
 		AppBackendsRepository,
 		AppCommitsRepository,
 		AppProjectsService,
@@ -272,6 +286,7 @@ export function createCloudSupabaseClient(
 		GithubAppClient,
 		GithubConnectionsRepository,
 		GithubProjectService,
+		LlmProxyImageDescriber,
 		LlmProxyRequestsRepository,
 		LlmProxyService,
 		LlmSpendCounters,
@@ -288,14 +303,19 @@ export function createCloudSupabaseClient(
 		ProjectSecretsRepository,
 		ProjectSecretsService,
 		PublishService,
+		RedisBlockTextCache,
 		RedisRateLimitGuard,
 		RedisSupabaseRateLimiter,
 		SandboxSessionsRepository,
 		SandboxWakeService,
-		// BillingModule keeps this private; DATABASE from DatabaseModule is
-		// all it needs (the turn model allow-list reads the plan).
-		SubscriptionsRepository,
+		SecurityScansRepository,
+		// BillingModule keeps these private; DATABASE from DatabaseModule is
+		// all they need (the backend limit and the device minutes read them).
+		PaidOwnerRepository,
+		StarterPassesRepository,
 		TemplateVersionService,
+		// `AppProjectsService` queues the starter template apply through it.
+		TriggerApplyStarterTemplateTaskStarter,
 		TriggerSyncBackendAuthUrlsTaskStarter,
 		// The sandbox start of a restore and a wake reads the egress hosts here.
 		TurnProjectRepository,
@@ -336,7 +356,8 @@ export function createCloudSupabaseClient(
 				new TriggerGithubSyncScheduler(links, Sentry.logger),
 			inject: [ProjectGithubLinksRepository],
 		},
-		// The same code.storage store reads one committed file for the theme GET.
+		// The same code.storage store reads committed code: theme.json for the theme GET,
+		// and the tree and the files for the Code view routes.
 		{ provide: GIT_FILE_READER, useExisting: GIT_STORE },
 		// Null without both Langfuse keys: the LLM proxy then traces nothing.
 		{ provide: LangfuseExporter, useFactory: langfuseExporterFromEnv },
@@ -359,7 +380,22 @@ export function createCloudSupabaseClient(
 		{ provide: RATE_LIMIT_STORE, useClass: RedisRateLimitStore },
 		// WANDIT-171: the code.storage restorer replaces the logging placeholder.
 		{ provide: REPO_RESTORER, useClass: CodeStorageRepoRestorer },
-		{ provide: SANDBOX_PROVIDER, useClass: VercelSandboxProvider },
+		{
+			inject: [SandboxSessionsRepository, REPO_RESTORER, TEMPLATE_INIT, V2_ENV],
+			provide: SANDBOX_PROVIDER,
+			useFactory: (
+				sessions: SandboxSessionsRepository,
+				repoRestorer: CodeStorageRepoRestorer,
+				templateInit: TemplateInit,
+				envSource: typeof env,
+			) =>
+				createSandboxProvider({
+					envSource,
+					repoRestorer,
+					sessions,
+					templateInit,
+				}),
+		},
 		{
 			provide: SUPABASE_MANAGEMENT_CLIENT,
 			useFactory: createCloudSupabaseClient,

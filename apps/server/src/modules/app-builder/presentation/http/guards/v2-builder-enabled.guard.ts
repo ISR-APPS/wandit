@@ -24,6 +24,8 @@ const V2_BUILDER_FLAG = "v2-builder";
 // Product rule: the flag answer is per user and changes rarely. One request
 // burst per user costs one PostHog call, not one call per route hit.
 const FLAG_CACHE_TTL_MS = 60_000;
+// Upper bound on cached per-user flag answers in one API process.
+const MAX_CACHE_ENTRIES = 10_000;
 
 type FlagCacheEntry = {
 	/** Resolved flag answer; `undefined` means analytics has no key. */
@@ -40,6 +42,8 @@ type FlagCacheEntry = {
 export class V2BuilderEnabledGuard implements CanActivate {
 	private readonly logger = new Logger(V2BuilderEnabledGuard.name);
 	private readonly flagCache = new Map<string, FlagCacheEntry>();
+	// Coalesces concurrent PostHog flag lookups for the same user into one request.
+	private readonly inFlight = new Map<string, Promise<boolean | undefined>>();
 	private analyticsUnavailableLogged = false;
 
 	constructor(
@@ -81,19 +85,35 @@ export class V2BuilderEnabledGuard implements CanActivate {
 	}
 
 	/**
-	 * Resolves the `v2-builder` flag for one user with a 60 s cache.
-	 * Returns `undefined` when analytics is disabled — the product setting
-	 * alone decides then. Returns `false` on a PostHog failure.
+	 * Resolves the `v2-builder` flag for one user with a 60 s cache and in-flight
+	 * coalescing. Returns `undefined` when analytics is disabled — the product
+	 * setting alone decides then. Serves a stale cached answer on a transient
+	 * PostHog error, or returns `false` when no cached answer exists.
 	 */
 	private async resolveFlag(userId: string): Promise<boolean | undefined> {
 		const now = Date.now();
-		this.pruneCache(now);
-
 		const cached = this.flagCache.get(userId);
 		if (cached && cached.expiresAt > now) {
 			return cached.enabled;
 		}
 
+		// Coalesce concurrent requests for the same user into one PostHog lookup.
+		const pending = this.inFlight.get(userId);
+		if (pending) {
+			return pending;
+		}
+
+		const lookup = this.fetchFlag(userId, cached).finally(() => {
+			this.inFlight.delete(userId);
+		});
+		this.inFlight.set(userId, lookup);
+		return lookup;
+	}
+
+	private async fetchFlag(
+		userId: string,
+		stale: FlagCacheEntry | undefined,
+	): Promise<boolean | undefined> {
 		try {
 			const enabled = await this.analytics.isFeatureEnabled(
 				V2_BUILDER_FLAG,
@@ -102,10 +122,18 @@ export class V2BuilderEnabledGuard implements CanActivate {
 			if (enabled === undefined) {
 				this.warnOnceAnalyticsMissing();
 			}
-			this.cacheFlag(userId, enabled, now);
+			this.cacheFlag(userId, enabled, Date.now());
 			return enabled;
 		} catch (error) {
-			// Product rule: PostHog down means closed.
+			if (stale !== undefined) {
+				// Transient PostHog error: serve the stale cached answer instead of kicking an active user out.
+				this.logger.warn(
+					`v2-builder flag check failed for user ${userId}; serving stale cache`,
+					error,
+				);
+				return stale.enabled;
+			}
+			// Product rule: PostHog down with no cached answer means closed.
 			this.logger.warn(
 				`v2-builder flag check failed for user ${userId}; denying access`,
 				error,
@@ -135,7 +163,7 @@ export class V2BuilderEnabledGuard implements CanActivate {
 
 		// LIMIT: 10,000 cached flag answers per API process (about 10k distinct
 		// users inside one 60 s window). Upgrade: a shared Redis flag cache.
-		if (this.flagCache.size >= 10_000) {
+		if (this.flagCache.size >= MAX_CACHE_ENTRIES) {
 			const oldest = this.flagCache.keys().next();
 			if (!oldest.done) {
 				this.flagCache.delete(oldest.value);
@@ -146,13 +174,5 @@ export class V2BuilderEnabledGuard implements CanActivate {
 			enabled,
 			expiresAt: now + FLAG_CACHE_TTL_MS,
 		});
-	}
-
-	private pruneCache(now: number): void {
-		for (const [key, entry] of this.flagCache) {
-			if (entry.expiresAt <= now) {
-				this.flagCache.delete(key);
-			}
-		}
 	}
 }

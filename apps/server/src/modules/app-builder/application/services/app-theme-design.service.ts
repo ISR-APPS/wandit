@@ -3,6 +3,7 @@
  * `ThemeController` calls `design`. One structured model call designs a whole theme, and the service answers
  * it as a theme.json draft. It saves nothing: the user saves the draft with the theme PUT.
  * Each design holds credits through MeteringService (operation "theme_design") and settles them from the tokens.
+ * PaidOwnerRepository picks the model: a pool that is not a paid owner runs only the standard models.
  */
 import { randomUUID } from "node:crypto";
 
@@ -14,6 +15,7 @@ import {
 	NotFoundException,
 	ServiceUnavailableException,
 } from "@nestjs/common";
+import { modelForPool } from "@wandit/contracts";
 import {
 	type AppThemeDesign,
 	type AppThemeFile,
@@ -33,6 +35,8 @@ import {
 	hasLlmProviderKey,
 	withLlmAttribution,
 } from "../../../ai-provider/domain/llm-provider";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
 import {
 	createMeasuredOperationBilling,
 	type MeasuredOperationBillingDependencies,
@@ -80,6 +84,9 @@ export class AppThemeDesignService {
 		>,
 		@Inject(MeteringService)
 		private readonly metering: MeasuredOperationBillingDependencies["meteringService"],
+		/** The paid-owner rule: a pool that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	/**
@@ -123,6 +130,11 @@ export class AppThemeDesignService {
 			meteringService: this.metering,
 		});
 		const subject = meteringSubjectFrom(scope);
+		// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+		const themeModel = modelForPool(
+			env.AI_THEME_MODEL,
+			await this.paidOwners.isPaidOwner(subjectPayer(subject)),
+		);
 		// The design id is the idempotency key of the hold. Each click is a new design.
 		const designId = randomUUID();
 		// InsufficientCreditsError passes through unchanged: 402 INSUFFICIENT_CREDITS, and nothing is held.
@@ -145,7 +157,7 @@ export class AppThemeDesignService {
 				abortSignal: AbortSignal.timeout(THEME_DESIGN_TIMEOUT_MS),
 				instructions: THEME_DESIGNER_SYSTEM_PROMPT,
 				maxOutputTokens: THEME_DESIGN_MAX_OUTPUT_TOKENS,
-				model: createLlmModel(env.AI_THEME_MODEL, {
+				model: createLlmModel(themeModel, {
 					context: meteringContext,
 					reasoningEffort: "low",
 					task: "theme_design",
@@ -225,7 +237,7 @@ export class AppThemeDesignService {
 			await billing.settle(reservation, {
 				completedUnits: 1,
 				tokenUsage: {
-					modelId: env.AI_THEME_MODEL,
+					modelId: themeModel,
 					rawUsage: generation.usage,
 					usage: generation.usage,
 				},

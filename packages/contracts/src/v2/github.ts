@@ -5,6 +5,7 @@
  * `GithubAppClient` and `GithubWebhookController` in the server read the second group.
  */
 import { z } from "zod";
+import { isoDateTimeSchema } from "../v1/shared/primitives";
 import { appCommitSchema, commitShaSchema } from "./versions";
 
 /** Query param that the OAuth callback adds to the return URL after a connect. Value "connected". */
@@ -34,6 +35,8 @@ export type GithubCallbackErrorCode = z.infer<
 /**
  * Error codes that the sync worker writes to `project_github_links.last_error`.
  * The DB column is text; the repository parses it with this list.
+ * The web shows each code through the key `appBuilder.github.syncErrors.<code>`.
+ * "GITHUB_REPO_TOO_LARGE": the GitHub history is above the 300 MiB mirror ceiling.
  */
 export const githubSyncErrorCodes = [
 	"GITHUB_ACCESS_LOST",
@@ -41,6 +44,7 @@ export const githubSyncErrorCodes = [
 	"GITHUB_LINKER_NO_ACCESS",
 	"GITHUB_PUSH_REJECTED",
 	"GITHUB_WORKFLOW_CHANGED",
+	"GITHUB_REPO_TOO_LARGE",
 	"GITHUB_SYNC_FAILED",
 ] as const;
 
@@ -144,6 +148,10 @@ export const projectGithubLinkSchema = z.object({
 	htmlUrl: z.url(),
 	/** GitHub head that the project last pushed or pulled; null before the first sync. */
 	lastSyncedSha: commitShaSchema.nullable(),
+	/** When `lastSyncedSha` last changed; null before the first sync. The panel shows "Last synced 6 minutes ago". */
+	lastSyncedAt: isoDateTimeSchema.nullable(),
+	/** When the API last read the GitHub head; null before the first read. The panel shows "Checked 43 seconds ago". */
+	githubCheckedAt: isoDateTimeSchema.nullable(),
 	/** GitHub head that the worker last saw; null before the first sync. */
 	remoteHeadSha: commitShaSchema.nullable(),
 	/** True when GitHub has commits that the project did not pull. The banner shows "Update". */

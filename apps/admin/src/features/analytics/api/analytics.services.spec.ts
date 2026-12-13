@@ -516,7 +516,7 @@ describe("admin analytics services", () => {
 					costPerActivePaidUserCents: 1_833,
 					costCoverageComplete: true,
 				},
-				// Fixed order: starter, pro, business, free. Free never collects revenue.
+				// Fixed order: starter, pro, business, topup, free. Free never collects revenue.
 				marginAfterAi: [
 					{
 						plan: "starter",

@@ -49,6 +49,17 @@ const doneFrame = {
 	data: { status: "succeeded" },
 };
 
+// The card frame of a failed turn. The relay sends an `error` chunk after it.
+const turnErrorFrame = {
+	type: "data-turn-error",
+	id: "turn-error",
+	data: {
+		code: "internal",
+		message: "Something went wrong on our side.",
+		retryable: true,
+	},
+};
+
 // `resumeReply` makes the reconnect GET answer an open stream with one
 // assistant reply, like the API does during a turn after a reload.
 function createDeps(options: { resumeReply?: boolean } = {}) {
@@ -116,15 +127,24 @@ function createDeps(options: { resumeReply?: boolean } = {}) {
 	// The answer of the poll route. A case sets a turn or a head of another client.
 	let activeTurnState: ActiveTurnStateResponse = {
 		activeTurnId: null,
+		busyChatId: null,
 		headSha: null,
 	};
 	const getActiveTurnState = vi.fn<BuilderChatDeps["getActiveTurnState"]>(
 		async () => activeTurnState,
 	);
+	// The real player needs Web Audio and reads the page focus. The fake counts the turn ends.
+	const playTurnEndSoundWhenAway =
+		vi.fn<BuilderChatDeps["playTurnEndSoundWhenAway"]>();
 
 	return {
 		requests,
-		deps: { fetch: fetchImpl, cancelTurn, getActiveTurnState },
+		deps: {
+			fetch: fetchImpl,
+			cancelTurn,
+			getActiveTurnState,
+			playTurnEndSoundWhenAway,
+		},
 		setActiveTurnState: (next: ActiveTurnStateResponse) => {
 			activeTurnState = next;
 		},
@@ -285,6 +305,77 @@ describe("useBuilderChat", () => {
 		expect(fake.cancelSawAbort()).toBe(true);
 		expect(fake.deps.cancelTurn).toHaveBeenCalledWith(PROJECT_ID, TURN_ID);
 		expect(result.current.turnId).toBeNull();
+		// The user clicked Stop on the page, so a Stop is not a turn end to announce.
+		expect(fake.deps.playTurnEndSoundWhenAway).not.toHaveBeenCalled();
+	});
+
+	// The sound rule reads the end frames of the server, not the end of the
+	// stream. A lost stream has no end frame, and its turn can still run.
+	it.each([
+		{
+			name: "the turn succeeds",
+			frames: [createdFrame, doneFrame],
+			expectedCalls: 1,
+		},
+		{
+			name: "the turn fails",
+			frames: [
+				createdFrame,
+				turnErrorFrame,
+				{ type: "error", errorText: "failed" },
+			],
+			expectedCalls: 1,
+		},
+		{
+			name: "a done frame follows the error frame",
+			frames: [
+				createdFrame,
+				turnErrorFrame,
+				{ type: "data-turn-done", id: "turn-done", data: { status: "failed" } },
+			],
+			expectedCalls: 1,
+		},
+		{
+			name: "the stream fails with no end frame",
+			frames: [createdFrame, { type: "error", errorText: "lost" }],
+			expectedCalls: 0,
+		},
+	])("plays the turn end sound only at the first end frame, when $name", async ({
+		frames,
+		expectedCalls,
+	}) => {
+		const fake = createDeps();
+		const deps: BuilderChatDeps = {
+			...fake.deps,
+			fetch: (input, init) =>
+				init?.method === "POST"
+					? Promise.resolve(sseResponse<{ type: string }>(frames))
+					: fake.deps.fetch(input, init),
+		};
+		const { result } = renderBuilderChat(
+			{
+				projectId: PROJECT_ID,
+				chatId: CHAT_ID,
+				initialMessages: [],
+				isHistorySettled: true,
+			},
+			deps,
+		);
+		// The mount resume GET answers 204 first, so it cannot reset the status.
+		await waitFor(() =>
+			expect(
+				fake.requests.some((request) => request.init?.method === "GET"),
+			).toBe(true),
+		);
+
+		await act(async () => {
+			await result.current.send({ text: "hello" });
+		});
+		await waitFor(() => expect(result.current.isSending).toBe(false));
+
+		expect(fake.deps.playTurnEndSoundWhenAway).toHaveBeenCalledTimes(
+			expectedCalls,
+		);
 	});
 
 	// A Stop during the admission of the POST has no turn id yet. Without the
@@ -690,7 +781,7 @@ describe("useBuilderChat", () => {
 			},
 		};
 		const queryClient = new QueryClient();
-		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID);
+		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID);
 		queryClient.setQueryData(historyKey, null);
 		const input = {
 			projectId: PROJECT_ID,
@@ -756,7 +847,7 @@ describe("useBuilderChat", () => {
 			},
 		};
 		const queryClient = new QueryClient();
-		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID);
+		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID);
 		queryClient.setQueryData(historyKey, null);
 		const { result } = renderBuilderChat(
 			{
@@ -857,7 +948,7 @@ describe("useBuilderChat", () => {
 		// The stored chat. The other client's send adds its user row.
 		const storedRows: ChatHistoryPage["items"] = [];
 		await queryClient.prefetchInfiniteQuery({
-			queryKey: appBuilderKeys.chatHistory(PROJECT_ID),
+			queryKey: appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID),
 			queryFn: async (): Promise<ChatHistoryPage> => ({
 				items: [...storedRows],
 				nextCursor: null,
@@ -886,7 +977,11 @@ describe("useBuilderChat", () => {
 			seq: 1,
 			createdAt: "2026-11-07T00:00:00.000Z",
 		});
-		fake.setActiveTurnState({ activeTurnId: TURN_ID, headSha: null });
+		fake.setActiveTurnState({
+			activeTurnId: TURN_ID,
+			busyChatId: CHAT_ID,
+			headSha: null,
+		});
 		// The next poll tick. The history query has no observer here, so only the poll refetches.
 		await act(async () => {
 			await queryClient.refetchQueries({ type: "active" });
@@ -919,10 +1014,14 @@ describe("useBuilderChat", () => {
 	// view, and the chat must load again, but not on the first poll answer.
 	it("refreshes the turn caches and the chat when another client moves the head", async () => {
 		const fake = createDeps();
-		fake.setActiveTurnState({ activeTurnId: null, headSha: "a".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: null,
+			busyChatId: null,
+			headSha: "a".repeat(40),
+		});
 		const queryClient = new QueryClient();
 		const versionsKey = appBuilderKeys.versions(PROJECT_ID);
-		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID);
+		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID);
 		queryClient.setQueryData(versionsKey, null);
 		queryClient.setQueryData(historyKey, null);
 		const isStale = (key: QueryKey) =>
@@ -943,7 +1042,11 @@ describe("useBuilderChat", () => {
 		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 		expect([isStale(versionsKey), isStale(historyKey)]).toEqual([false, false]);
 
-		fake.setActiveTurnState({ activeTurnId: null, headSha: "b".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: null,
+			busyChatId: null,
+			headSha: "b".repeat(40),
+		});
 		await act(async () => {
 			await queryClient.refetchQueries({ type: "active" });
 		});
@@ -976,7 +1079,11 @@ describe("useBuilderChat", () => {
 			void result.current.send({ text: "hello" });
 		});
 		await waitFor(() => expect(result.current.turnId).toBe(TURN_ID));
-		fake.setActiveTurnState({ activeTurnId: TURN_ID, headSha: null });
+		fake.setActiveTurnState({
+			activeTurnId: TURN_ID,
+			busyChatId: CHAT_ID,
+			headSha: null,
+		});
 		const pollCount = fake.deps.getActiveTurnState.mock.calls.length;
 
 		fake.endPostStream();
@@ -1033,6 +1140,7 @@ describe("useBuilderChat", () => {
 
 		fake.setActiveTurnState({
 			activeTurnId: crypto.randomUUID(),
+			busyChatId: CHAT_ID,
 			headSha: null,
 		});
 		await act(async () => {
@@ -1047,9 +1155,13 @@ describe("useBuilderChat", () => {
 	// The history then hides the stopped reply, so a reseed would drop it.
 	it("keeps the chat history when the page's own Stop moves the head", async () => {
 		const fake = createDeps();
-		fake.setActiveTurnState({ activeTurnId: null, headSha: "a".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: null,
+			busyChatId: null,
+			headSha: "a".repeat(40),
+		});
 		const queryClient = new QueryClient();
-		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID);
+		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID);
 		queryClient.setQueryData(historyKey, null);
 		const { result } = renderBuilderChat(
 			{
@@ -1069,7 +1181,11 @@ describe("useBuilderChat", () => {
 			void result.current.send({ text: "hello" });
 		});
 		await waitFor(() => expect(result.current.turnId).toBe(TURN_ID));
-		fake.setActiveTurnState({ activeTurnId: TURN_ID, headSha: "b".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: TURN_ID,
+			busyChatId: CHAT_ID,
+			headSha: "b".repeat(40),
+		});
 		const pollCount = fake.deps.getActiveTurnState.mock.calls.length;
 
 		await act(() => result.current.cancel());
@@ -1087,7 +1203,11 @@ describe("useBuilderChat", () => {
 	// first. Only the head rule then loads the rows of that other turn.
 	it("reloads the chat after the page's own turn waited behind another turn", async () => {
 		const fake = createDeps();
-		fake.setActiveTurnState({ activeTurnId: null, headSha: "a".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: null,
+			busyChatId: null,
+			headSha: "a".repeat(40),
+		});
 		const deps: BuilderChatDeps = {
 			...fake.deps,
 			fetch: (input, init) =>
@@ -1115,7 +1235,7 @@ describe("useBuilderChat", () => {
 					: fake.deps.fetch(input, init),
 		};
 		const queryClient = new QueryClient();
-		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID);
+		const historyKey = appBuilderKeys.chatHistory(PROJECT_ID, CHAT_ID);
 		queryClient.setQueryData(historyKey, null);
 		const { result } = renderBuilderChat(
 			{
@@ -1132,7 +1252,11 @@ describe("useBuilderChat", () => {
 		);
 		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 		// The poll after the stream shows the head of the page's own commit.
-		fake.setActiveTurnState({ activeTurnId: null, headSha: "c".repeat(40) });
+		fake.setActiveTurnState({
+			activeTurnId: null,
+			busyChatId: null,
+			headSha: "c".repeat(40),
+		});
 
 		act(() => {
 			void result.current.send({ text: "hello" });

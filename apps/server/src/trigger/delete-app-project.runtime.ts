@@ -42,11 +42,11 @@ import { BuilderTurnsRepository } from "../modules/app-builder/infrastructure/pe
 import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-builds.repository";
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
@@ -239,9 +239,8 @@ export async function runDeleteAppProject(
 		if (row !== null && (await deps.backends.markDeleting(projectId))) {
 			backend = "deleting";
 			// A running project costs money during the grace window; a paused
-			// one costs nothing.
-			// LIMIT: a `creating`, `restoring`, or `error` project can run until
-			// the grace delete. Upgrade: the sweep pauses a `deleting` row that runs.
+			// one costs nothing. A `creating`, `restoring`, or `error` project can
+			// still run: the sweep pauses a `deleting` project that runs, at most one day later.
 			if (row.status === "active" && row.ref !== null) {
 				if (deps.supabase === null) {
 					deps.logger.warn("app-project.delete.backend-unconfigured", fields);
@@ -412,11 +411,11 @@ export function createDeleteAppProjectRuntime(
 					publish: new AppPublishRepository(db),
 					routing: routing.isKvConfigured() ? routing : null,
 					sitesDomain: env.SITES_DOMAIN,
-					sandboxes: new VercelSandboxProvider(
+					sandboxes: createSandboxProvider({
+						repoRestorer: new LoggingRepoRestorer(),
 						sessions,
-						new LoggingRepoRestorer(),
-						new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-					),
+						templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+					}),
 					supabase,
 					turns: new BuilderTurnsRepository(db),
 					workers: workersForPlatformsClientFromEnv(env, Sentry.logger),

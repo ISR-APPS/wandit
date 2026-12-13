@@ -168,7 +168,7 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		};
 	}
 
-	it("locks the payer, counts, and inserts under the plan limit", async () => {
+	it("locks the payer, counts, and inserts under the limit", async () => {
 		const { execute, order, repository, values } = setupTransaction({
 			existing: [],
 			inserted: [ROW],
@@ -178,7 +178,11 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		const outcome = await repository.writeCreatingWithinLimit(
 			INPUT,
 			ORG_OWNER,
-			(owned) => assertBackendEntitlement("business", owned),
+			(owned) =>
+				assertBackendEntitlement(
+					BACKEND_DEFAULTS.backendsPerPaidOwner.org,
+					owned,
+				),
 		);
 
 		expect(outcome).toEqual({ kind: "inserted", row: ROW });
@@ -189,8 +193,8 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		expect(values).toHaveBeenCalledWith({ ...INPUT, status: "creating" });
 	});
 
-	it("refuses at the plan limit and inserts nothing", async () => {
-		const limit = BACKEND_DEFAULTS.backendsPerPlan.pro;
+	it("refuses at the limit and inserts nothing", async () => {
+		const limit = BACKEND_DEFAULTS.backendsPerPaidOwner.user;
 		const { order, repository, values } = setupTransaction({
 			existing: [],
 			inserted: [ROW],
@@ -200,7 +204,11 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		const outcome = await repository.writeCreatingWithinLimit(
 			INPUT,
 			ORG_OWNER,
-			(owned) => assertBackendEntitlement("pro", owned),
+			(owned) =>
+				assertBackendEntitlement(
+					BACKEND_DEFAULTS.backendsPerPaidOwner.user,
+					owned,
+				),
 		);
 
 		expect(outcome).toEqual({
@@ -209,7 +217,6 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 				allowed: false,
 				code: "backend_limit_reached",
 				limit,
-				plan: "pro",
 			},
 		});
 		expect(order).toEqual(["lock", "project-row", "count"]);
@@ -227,14 +234,18 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		const outcome = await repository.writeCreatingWithinLimit(
 			INPUT,
 			ORG_OWNER,
-			(owned) => assertBackendEntitlement("pro", owned),
+			(owned) =>
+				assertBackendEntitlement(
+					BACKEND_DEFAULTS.backendsPerPaidOwner.user,
+					owned,
+				),
 		);
 
 		expect(outcome).toEqual({ kind: "exists", row: existing });
 		expect(order).toEqual(["lock", "project-row"]);
 	});
 
-	it("moves an error row to creating with the new key, under the lock and the plan check", async () => {
+	it("moves an error row to creating with the new key, under the lock and the limit check", async () => {
 		const failed = {
 			...ROW,
 			ref: "abcdefghijklmnopqrst",
@@ -256,7 +267,11 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		const outcome = await repository.writeCreatingWithinLimit(
 			{ ...INPUT, requestKey: "req-key-2" },
 			ORG_OWNER,
-			(owned) => assertBackendEntitlement("pro", owned),
+			(owned) =>
+				assertBackendEntitlement(
+					BACKEND_DEFAULTS.backendsPerPaidOwner.user,
+					owned,
+				),
 		);
 
 		expect(outcome).toEqual({ kind: "retried", row: retried });
@@ -274,18 +289,22 @@ describe("AppBackendsRepository.writeCreatingWithinLimit", () => {
 		expect(guard.params).toEqual(["project-1", "error"]);
 	});
 
-	it("refuses the retry of an error row at the plan limit and writes nothing", async () => {
+	it("refuses the retry of an error row at the limit and writes nothing", async () => {
 		const failed = { ...ROW, status: "error" as const };
 		const { order, repository } = setupTransaction({
 			existing: [failed],
 			inserted: [],
-			owned: BACKEND_DEFAULTS.backendsPerPlan.pro,
+			owned: BACKEND_DEFAULTS.backendsPerPaidOwner.user,
 		});
 
 		const outcome = await repository.writeCreatingWithinLimit(
 			INPUT,
 			ORG_OWNER,
-			(owned) => assertBackendEntitlement("pro", owned),
+			(owned) =>
+				assertBackendEntitlement(
+					BACKEND_DEFAULTS.backendsPerPaidOwner.user,
+					owned,
+				),
 		);
 
 		expect(outcome).toMatchObject({ kind: "refused" });
@@ -308,6 +327,7 @@ describe("AppBackendsRepository.markActive", () => {
 
 		expect(set).toHaveBeenCalledWith({
 			anonKey: "anon-key-1",
+			computeBilledThrough: lastActiveAt,
 			dbHost: "db.ref.supabase.co",
 			error: null,
 			failureCode: null,
@@ -347,7 +367,11 @@ describe("AppBackendsRepository.markRestoring", () => {
 		await expect(repository.markRestoring("project-1")).resolves.toBe(true);
 
 		// The cleared mark lets the sweep check the project of a failed wake.
-		expect(set).toHaveBeenCalledWith({ pausedAt: null, status: "restoring" });
+		expect(set).toHaveBeenCalledWith({
+			computeBilledThrough: null,
+			pausedAt: null,
+			status: "restoring",
+		});
 		const compiled = compile(where.mock.calls[0]?.[0]);
 		expect(compiled.sql).toContain('"project_id" = $1');
 		expect(compiled.sql).toContain('"status" = $2');
@@ -449,6 +473,7 @@ describe("AppBackendsRepository.markRestored", () => {
 		await expect(repository.markRestored("project-1")).resolves.toBe(true);
 
 		expect(set).toHaveBeenCalledWith({
+			computeBilledThrough: expect.any(Date),
 			lastActiveAt: expect.any(Date),
 			pausedAt: null,
 			status: "active",
@@ -462,6 +487,28 @@ describe("AppBackendsRepository.markRestored", () => {
 		const { repository } = setupCasUpdate([]);
 
 		await expect(repository.markRestored("project-1")).resolves.toBe(false);
+	});
+});
+
+describe("AppBackendsRepository.advanceHostingCursor", () => {
+	it("moves the cursor only where it still equals the read cursor, and keeps the auth-user columns on a null mau", async () => {
+		const { repository, set, where } = setupCasUpdate([]);
+		const from = new Date("2026-11-21T00:00:00Z");
+
+		// A restore moved the cursor since the read: the closing write must not
+		// clear it, or the new active interval is never billed.
+		await expect(
+			repository.advanceHostingCursor("project-1", from, null, null),
+		).resolves.toBe(false);
+
+		expect(set).toHaveBeenCalledWith({ computeBilledThrough: null });
+		const predicate = compile(where.mock.calls[0]?.[0]);
+		expect(predicate.sql).toContain('"app_backends"."project_id" = $1');
+		expect(predicate.sql).toContain(
+			'"app_backends"."compute_billed_through" = $2',
+		);
+		// The timestamp column sends the cursor as an ISO string.
+		expect(predicate.params).toEqual(["project-1", from.toISOString()]);
 	});
 });
 
@@ -563,16 +610,21 @@ describe("AppBackendsRepository.markDeleted", () => {
 
 describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	const CANDIDATE = {
+		computeBilledThrough: null,
 		createdAt: new Date("2026-09-01T00:00:00Z"),
 		deletingAt: null,
 		id: "backend-1",
 		lastActiveAt: null,
+		mauBilled: 0,
+		mauMonth: null,
 		organizationId: null,
+		pausedAt: null,
 		projectDeletedAt: null,
 		projectId: "project-1",
 		published: false,
 		status: "active" as const,
 		updatedAt: new Date("2026-09-01T00:00:00Z"),
+		userId: "user-1",
 	};
 
 	function setupList(rows: (typeof CANDIDATE & { ref: string | null })[]) {
@@ -593,25 +645,23 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 		};
 	}
 
-	it("reads idle active, creating, restoring, deleting, unmarked error, and deleted-project rows that hold a ref", async () => {
-		const idleBefore = new Date("2026-09-18T03:00:00Z");
+	it("reads active, creating, restoring, deleting, unmarked error, deleted-project, and unbilled rows that hold a ref", async () => {
 		const { innerJoin, repository, where } = setupList([
 			{ ...CANDIDATE, ref: "abcdefghijklmnopqrst" },
 		]);
 
-		const rows = await repository.listLifecycleCandidates(idleBefore);
+		const rows = await repository.listLifecycleCandidates();
 
 		expect(rows).toEqual([{ ...CANDIDATE, ref: "abcdefghijklmnopqrst" }]);
 		const predicate = compile(where.mock.calls[0]?.[0]);
 		expect(predicate.sql).toContain('"app_backends"."ref" IS NOT NULL');
-		expect(predicate.sql).toContain(
-			'coalesce("app_backends"."last_active_at", "app_backends"."created_at") < $2',
-		);
 		expect(predicate.sql).toContain('"projects"."deleted_at" IS NOT NULL');
 		expect(predicate.sql).toContain('"app_backends"."paused_at" is null');
+		expect(predicate.sql).toContain(
+			'"app_backends"."compute_billed_through" IS NOT NULL',
+		);
 		expect(predicate.params).toEqual([
 			"active",
-			idleBefore,
 			"creating",
 			"restoring",
 			"deleting",
@@ -624,7 +674,7 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	it("keeps the table names of the published subquery in a one-table select", async () => {
 		const { repository, select } = setupList([]);
 
-		await repository.listLifecycleCandidates(new Date());
+		await repository.listLifecycleCandidates();
 
 		// A one-table select writes a bare top-level column without its table
 		// name; the subquery must still compare the two project ids.
@@ -646,7 +696,7 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 	it("drops a row without a ref", async () => {
 		const { repository } = setupList([{ ...CANDIDATE, ref: null }]);
 
-		expect(await repository.listLifecycleCandidates(new Date())).toEqual([]);
+		expect(await repository.listLifecycleCandidates()).toEqual([]);
 	});
 });
 
@@ -701,5 +751,74 @@ describe("AppBackendsRepository.countActiveForOwner", () => {
 		expect(predicate.sql).toContain('"app_backends"."organization_id" = $1');
 		expect(predicate.sql).not.toContain('"app_backends"."user_id"');
 		expect(predicate.params[0]).toBe("org-1");
+	});
+});
+
+describe("AppBackendsRepository.listUnpublishedIdleCandidates", () => {
+	function setupIdleList(
+		rows: {
+			id: string;
+			organizationId: string | null;
+			projectId: string;
+			ref: string | null;
+			userId: string;
+		}[],
+	) {
+		const limit = vi.fn(async () => rows);
+		const where = vi.fn((_predicate: SQL | undefined) => ({ limit }));
+		const innerJoin = vi.fn(
+			(_table: typeof projects, _on: SQL | undefined) => ({
+				where,
+			}),
+		);
+		const from = vi.fn(() => ({ innerJoin }));
+		const select = vi.fn(() => ({ from }));
+		// SAFETY: `Object.create` yields `any`; the stub exposes only the
+		// select chain the repository method under test calls.
+		const db = Object.assign(Object.create(null), { select }) as Database;
+		return { limit, repository: new AppBackendsRepository(db), where };
+	}
+
+	it("excludes published apps, live turns, and recently active sandboxes", async () => {
+		const cutoff = new Date("2030-06-01T11:00:00Z");
+		const { limit, repository, where } = setupIdleList([
+			{
+				id: "b-1",
+				organizationId: null,
+				projectId: "proj-1",
+				ref: "ref-1234567890123456",
+				userId: "user-1",
+			},
+			{
+				id: "b-2",
+				organizationId: null,
+				projectId: "proj-2",
+				ref: null,
+				userId: "user-1",
+			},
+		]);
+
+		const rows = await repository.listUnpublishedIdleCandidates(cutoff, 50);
+
+		expect(rows).toEqual([
+			{
+				id: "b-1",
+				organizationId: null,
+				projectId: "proj-1",
+				ref: "ref-1234567890123456",
+				userId: "user-1",
+			},
+		]);
+		expect(limit).toHaveBeenCalledWith(50);
+		const predicate = compile(where.mock.calls[0]?.[0]);
+		expect(predicate.sql).toContain('"app_backends"."status" = $1');
+		expect(predicate.sql).toContain('not exists (select 1 from "deployments"');
+		expect(predicate.sql).toContain(
+			'not exists (select 1 from "builder_turns"',
+		);
+		expect(predicate.sql).toContain(
+			'not exists (select 1 from "sandbox_sessions"',
+		);
+		expect(predicate.params).toContain(cutoff);
 	});
 });

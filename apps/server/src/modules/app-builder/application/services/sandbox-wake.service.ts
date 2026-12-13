@@ -12,6 +12,7 @@ import {
 	InternalServerErrorException,
 	Logger,
 	NotFoundException,
+	Optional,
 } from "@nestjs/common";
 import type { SandboxWakeResponse } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
@@ -28,6 +29,7 @@ import { AppBackendsRepository } from "../../infrastructure/persistence/app-back
 import { AppCommitsRepository } from "../../infrastructure/persistence/app-commits.repository";
 import { TurnProjectRepository } from "../../infrastructure/persistence/turn-project.repository";
 import { startSandboxWithoutTurn } from "../../infrastructure/sandbox/sandbox-start";
+import { CloudService } from "./cloud.service";
 
 /**
  * 2 min. The boot refreshes the lock every `WAKE_LOCK_REFRESH_MS`, so a slow
@@ -72,11 +74,16 @@ export class SandboxWakeService {
 		>,
 		@Inject(TURN_LOCK)
 		private readonly turnLock: TurnLock,
+		// Optional so unit specs that do not exercise backend restore can omit it.
+		@Optional()
+		@Inject(CloudService)
+		private readonly cloud?: Pick<CloudService, "restoreBackend">,
 	) {}
 
 	/**
 	 * Answers at once, and the boot runs after the answer. A resume takes 10
-	 * to 60 s. A rebuild from the image takes a few minutes.
+	 * to 60 s. A rebuild from the image takes a few minutes. Also kicks off a
+	 * background restore when the project's Supabase backend is `paused`.
 	 * Throws 404 for a V1 project or a project outside the scope, like the
 	 * versions routes, and 500 for a V2 row without a template.
 	 */
@@ -98,6 +105,9 @@ export class SandboxWakeService {
 				message: "The project row has no template; the sandbox cannot start",
 			});
 		}
+		// Unpublished backends auto-pause after 1 hour of silence. Start the restore
+		// as soon as the preview wakes, independent of sandbox provider or status.
+		void this.maybeRestorePausedBackend(scope, projectId);
 		// The vendor check of `findRunning` matters: a vendor timeout stops a
 		// sandbox and leaves its row `running`.
 		if ((await this.sandboxes.findRunning(projectId)) !== null) {
@@ -115,6 +125,30 @@ export class SandboxWakeService {
 		// turn boots the sandbox. Upgrade: a Trigger task like publish-app.
 		void this.boot(projectId, lockId, scope.actorUserId);
 		return { status: "starting" };
+	}
+
+	// Fires a background restore when the project holds a paused Supabase backend.
+	// Never throws: preview boot must still succeed if restore fails or credits are 0.
+	private async maybeRestorePausedBackend(
+		scope: ProjectScope,
+		projectId: string,
+	): Promise<void> {
+		if (this.cloud === undefined) {
+			return;
+		}
+		try {
+			const backend = await this.backends.findByProjectId(projectId);
+			if (backend?.status !== "paused" || backend.ref === null) {
+				return;
+			}
+			await this.cloud.restoreBackend(scope, projectId);
+		} catch (error) {
+			this.logger.warn("sandbox.wake-backend-restore-failed", {
+				error: getErrorMessage(error),
+				projectId,
+				userId: scope.actorUserId,
+			});
+		}
 	}
 
 	// Never throws: the HTTP answer is out, so a failure goes to the log and

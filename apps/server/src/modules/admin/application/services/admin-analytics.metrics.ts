@@ -1,3 +1,8 @@
+/**
+ * Pure functions that turn the admin analytics snapshots into the API responses of packages/contracts.
+ * AdminAnalyticsService calls the assemble functions. AdminStatsService calls aggregateMrr.
+ * AdminAnalyticsRepository reads the shared constants, such as LIVE_SUBSCRIPTION_STATUSES and MRR_PRICE_MAP.
+ */
 import {
 	type AdminAnalyticsAcquisitionResponse,
 	type AdminAnalyticsConsumptionBucket,
@@ -878,12 +883,11 @@ function assembleArpuByPlan(
 	});
 }
 
-// Measured margin only: the plan's collected subscription cash minus the
-// metered AI-provider cost of that plan's owners. Shared infrastructure and
-// ad spend stay out — they belong to the blended unitEconomics margin. The
-// contract fixes the row order (starter, pro, business, free), so every plan the
-// repository never saw still emits a zero row, and "free" — which can never
-// collect cash — reports its AI cost as a negative margin with no percent.
+// Measured margin only: the collected cash of each row minus the metered provider cost of its owners.
+// Shared infrastructure and ad spend stay out. They belong to the blended unitEconomics margin.
+// The contract fixes the row order (starter, pro, business, topup, free).
+// A row that the repository never saw still emits a zero row.
+// "free" never collects cash, so its provider cost is a negative margin with no percent.
 function assembleMarginAfterAi(
 	rows: AdminAnalyticsRevenueSnapshot["marginAfterAi"],
 ): AdminAnalyticsRevenueResponse["marginAfterAi"] {

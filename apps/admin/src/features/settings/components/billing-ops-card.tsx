@@ -1,7 +1,12 @@
 /**
- * Admin settings card for billing operations: the USD to DZD rate and the Stripe webhook replay.
+ * Admin settings card for billing operations: the USD to DZD rate, the unsettled Stripe webhook list, and the replay by event id.
  * The settings page renders it. It calls the product-settings and webhook-replay mutations.
+ * It renders UnsettledWebhooksList, which reads the unsettled events.
  */
+import {
+	DZD_PER_USD_RATE_INPUT_MAX,
+	DZD_PER_USD_RATE_INPUT_MIN,
+} from "@wandit/contracts";
 import {
 	AlertTriangleIcon,
 	CheckCircle2Icon,
@@ -37,9 +42,12 @@ import {
 	useReplayBillingWebhookMutation,
 	useUpdateProductSettingsMutation,
 } from "@/features/settings/api/settings.mutations";
+import { UnsettledWebhooksList } from "@/features/settings/components/unsettled-webhooks-list";
 import { isApiClientError } from "@/lib/api-client";
 
 const DZD_RATE_PATTERN = /^\d+(?:\.\d{1,2})?$/;
+// "100 to 1,000". The text comes from the band of the admin PATCH, so the two stay equal.
+const DZD_RATE_BAND_TEXT = `${DZD_PER_USD_RATE_INPUT_MIN.toLocaleString("en-US")} to ${DZD_PER_USD_RATE_INPUT_MAX.toLocaleString("en-US")}`;
 const SETTINGS_CONFLICT_MESSAGE = "settings changed elsewhere — reload";
 
 type BillingOpsCardProps = {
@@ -70,8 +78,8 @@ export function BillingOpsCard({
 	const parsedDzdRate = Number(cleanDzdRate);
 	const dzdRateIsValid =
 		DZD_RATE_PATTERN.test(cleanDzdRate) &&
-		parsedDzdRate > 0 &&
-		parsedDzdRate <= 10_000;
+		parsedDzdRate >= DZD_PER_USD_RATE_INPUT_MIN &&
+		parsedDzdRate <= DZD_PER_USD_RATE_INPUT_MAX;
 	const dzdRateChanged =
 		dzdRateIsValid && parsedDzdRate !== settings.dzdPerUsdRate;
 
@@ -166,7 +174,8 @@ export function BillingOpsCard({
 					<div className="flex min-w-0 flex-col gap-1.5">
 						<CardTitle>Billing ops</CardTitle>
 						<CardDescription>
-							Manage DZD pricing and replay stored billing webhooks.
+							Manage DZD pricing, see the Stripe webhooks that are not
+							processed, and replay them.
 						</CardDescription>
 					</div>
 				</div>
@@ -216,8 +225,8 @@ export function BillingOpsCard({
 								id="billing-dzd-per-usd-rate"
 								type="number"
 								inputMode="decimal"
-								min={0.01}
-								max={10_000}
+								min={DZD_PER_USD_RATE_INPUT_MIN}
+								max={DZD_PER_USD_RATE_INPUT_MAX}
 								step={0.01}
 								value={dzdRate}
 								onChange={(event) => {
@@ -234,12 +243,14 @@ export function BillingOpsCard({
 								aria-describedby="billing-dzd-rate-description billing-dzd-rate-error"
 							/>
 							<FieldDescription id="billing-dzd-rate-description">
-								DZD per 1 USD. It prices offline receipts, and the DZD plan
-								prices that visitors in Algeria see and pay with SlickPay.
+								DZD per 1 USD. The default is 250. It sets the DZD prices on the
+								web, the SlickPay invoices (top-ups and the Starter pass), the
+								offline receipts, and the credits of a DZD offline top-up.
+								Allowed: {DZD_RATE_BAND_TEXT}.
 							</FieldDescription>
 							<FieldError id="billing-dzd-rate-error">
 								{rateSubmitted && !dzdRateIsValid
-									? "Enter a rate from 0.01 to 10,000 with at most 2 decimal places."
+									? `Enter a rate from ${DZD_RATE_BAND_TEXT} with at most 2 decimal places.`
 									: rateErrorMessage}
 							</FieldError>
 						</Field>
@@ -266,6 +277,10 @@ export function BillingOpsCard({
 						</Button>
 					</FieldGroup>
 				</form>
+
+				<div className="border-t pt-6">
+					<UnsettledWebhooksList />
+				</div>
 
 				<form className="border-t pt-6" onSubmit={handleSubmit}>
 					<FieldGroup className="gap-5">

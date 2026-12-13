@@ -1,14 +1,26 @@
+/**
+ * Writes the provider prompt of a video render with one helper LLM call (the creative director).
+ * HiggsfieldPromptRefinerService calls `craftConnectorVideoPrompt` for a new Higgsfield video.
+ * It calls the LLM provider, MeteringService for the usage ref, and PaidOwnerRepository for the model rule.
+ */
 import { Inject, Injectable, Logger } from "@nestjs/common";
+import { modelForPool } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
+import { Sentry } from "@wandit/observability/nestjs";
 import { generateText } from "ai";
 import {
 	createLlmModel,
 	hasLlmProviderKey,
 	withLlmAttribution,
 } from "../../../ai-provider/domain/llm-provider";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import { MeteringService } from "../../../metering/application/services/metering.service";
 import { llmGenerationCaptureFromError } from "../../../metering/domain/gateway-metering";
-import { helperStepUsage } from "../../../metering/domain/metering";
+import {
+	capturedGenerationRef,
+	helperStepUsage,
+} from "../../../metering/domain/metering";
 
 const DIRECTOR_CAPTURE_ATTEMPTS = 3;
 // Reasoning tokens count against this budget on OpenAI models — sized so
@@ -80,6 +92,8 @@ export type CraftConnectorVideoPromptInput = {
 	model: string;
 	organizationId: string | null;
 	parentEventId: string | undefined;
+	/** The pool that pays, from subjectPayer. The model gate reads it. */
+	payer: CreditOwner;
 	/**
 	 * Count of FRAME-CARRYING `medias` entries on the provider call (start or
 	 * end images — never audio/motion references). Non-zero means the render
@@ -118,6 +132,7 @@ export function appendNativeNarrationToVideoPrompt(
 	return `${prompt.slice(0, Math.max(0, promptBudget)).trimEnd()}${narrationLine}`;
 }
 
+/** Never throws: a failure gives a deterministic fallback prompt. The cost bills inside the parent chat event. */
 @Injectable()
 export class VideoDirectorService {
 	private readonly logger = new Logger(VideoDirectorService.name);
@@ -125,6 +140,9 @@ export class VideoDirectorService {
 	constructor(
 		@Inject(MeteringService)
 		private readonly meteringService: MeteringService,
+		/** The paid-owner rule: a pool that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	/** Connector door into the video director brain. */
@@ -161,16 +179,18 @@ export class VideoDirectorService {
 		};
 
 		try {
+			// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+			const model = modelForPool(
+				env.AI_VIDEO_DIRECTOR_MODEL ?? env.AI_PROMPT_REFINER_MODEL,
+				await this.paidOwners.isPaidOwner(input.payer),
+			);
 			const result = await generateText({
 				maxOutputTokens: DIRECTOR_MAX_OUTPUT_TOKENS,
-				model: createLlmModel(
-					env.AI_VIDEO_DIRECTOR_MODEL ?? env.AI_PROMPT_REFINER_MODEL,
-					{
-						context: meteringContext,
-						reasoningEffort: "medium",
-						task: "prompt_refine",
-					},
-				),
+				model: createLlmModel(model, {
+					context: meteringContext,
+					reasoningEffort: "medium",
+					task: "prompt_refine",
+				}),
 				prompt: buildDirectorRequest(input),
 				providerOptions: withLlmAttribution(
 					{ openai: { reasoningEffort: "medium" } },
@@ -181,10 +201,9 @@ export class VideoDirectorService {
 				telemetry: { functionId: "video.director" },
 			});
 
-			// The director's cost bills inside the parent chat event (helper
-			// billable), so the capture retries like the refiner's; a persistent
-			// failure is logged (lost cost evidence) but never degrades the render
-			// to the fallback prompt — that would be a user-facing failure.
+			// The director's cost bills inside the parent chat event (helper billable).
+			// The capture retries like the refiner's. A persistent failure goes to the log and to Sentry for a manual fix.
+			// It never degrades the render to the fallback prompt, because that is a user-facing failure.
 			if (input.parentEventId) {
 				try {
 					await this.captureGeneration(input.parentEventId, {
@@ -199,6 +218,18 @@ export class VideoDirectorService {
 								: String(captureError)
 						}`,
 					);
+					Sentry.captureException(captureError, {
+						extra: {
+							generationId:
+								capturedGenerationRef(result.providerMetadata)?.generationId ??
+								null,
+						},
+						tags: {
+							feature: "helper-usage-capture",
+							task: "video_director",
+							usageEventId: input.parentEventId,
+						},
+					});
 				}
 			}
 
@@ -313,6 +344,8 @@ type DirectorRequest = {
 	multiShot?: boolean;
 	organizationId: string | null;
 	parentEventId: string | undefined;
+	/** The pool that pays, from subjectPayer. The model gate reads it. */
+	payer: CreditOwner;
 	referenceMediaCount?: number;
 	talking?: boolean;
 	userId: string;

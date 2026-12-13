@@ -3,12 +3,16 @@
  * `McpTools` calls `apply` after it proves the `editor` project role.
  * It copies the `AppThemeService.save` flow: the turn lock, the sandbox HEAD check, `commitTurn`, and the undo.
  * The files go through the guarded write script, because the sandbox hook does not see these writes.
+ * Before the lock it calls the payer gate `CreditsService.assertPayerCanSpend`. Before the first write
+ * it counts the written bytes in a Redis budget per user (`reserveRateBudget`).
  */
 import { randomUUID } from "node:crypto";
 
 import {
 	BadRequestException,
 	ConflictException,
+	HttpException,
+	HttpStatus,
 	Inject,
 	Injectable,
 	Logger,
@@ -20,7 +24,12 @@ import {
 } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 
-import type { ProjectScope } from "../../../projects/domain/project-scope";
+import { CreditsService } from "../../../credits/application/services/credits.service";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
+import {
+	meteringSubjectFrom,
+	type ProjectScope,
+} from "../../../projects/domain/project-scope";
 import { isWritableCodePath } from "../../domain/code-tree";
 import { GIT_STORE, type GitStore } from "../../domain/ports/git-store";
 import {
@@ -53,6 +62,12 @@ import {
 	stageGuardedWrites,
 } from "../../infrastructure/sandbox/guarded-file-writes";
 import { TEMPLATE_PROFILES } from "../../infrastructure/sandbox/template-profiles";
+import {
+	RATE_LIMIT_STORE,
+	type RateBudgetOptions,
+	type RateLimitStore,
+	reserveRateBudget,
+} from "../../presentation/http/guards/redis-rate-limit.guard";
 import { TurnPromoter } from "./turn-promotion";
 import { VERSION_OBJECTS, type VersionsObjectStore } from "./versions.service";
 
@@ -63,6 +78,18 @@ import { VERSION_OBJECTS, type VersionsObjectStore } from "./versions.service";
 const CHANGES_LOCK_TTL_MS = 60_000;
 /** 20 s, a third of the TTL: one missed refresh does not lose the lock. */
 const CHANGES_LOCK_REFRESH_MS = 20_000;
+
+/**
+ * 50 MiB of written file content per user in 24 h: about 2,500 edits of a 20 KB file.
+ * The count limit alone (60 calls of 2 MiB in 10 min) permits about 17 GiB of free pushes per day.
+ */
+// LIMIT: a call that fails after the reservation keeps its bytes counted, and a pool with credits
+// can still add 50 MiB per day to code.storage with no debit. Upgrade: a storage charge per project.
+const MCP_APPLY_DAILY_BYTES_BUDGET = {
+	cap: 50 * 1024 * 1024,
+	key: "mcp-apply-bytes",
+	windowMs: 24 * 60 * 60_000,
+} satisfies RateBudgetOptions;
 
 /** The answer of `apply_changes`. */
 export type McpApplyChangesResult = {
@@ -105,6 +132,11 @@ export class McpChangesService {
 		// `commitTurn` schedules the GitHub push of a linked project after the MCP commit.
 		@Inject(GITHUB_SYNC_SCHEDULER)
 		private readonly githubSync: GithubSyncScheduler,
+		@Inject(CreditsService)
+		private readonly credits: Pick<CreditsService, "assertPayerCanSpend">,
+		// The Redis store of the daily byte budget. The app-builder module provides it.
+		@Inject(RATE_LIMIT_STORE)
+		private readonly budgets: Pick<RateLimitStore, "reserve">,
 	) {
 		this.promoter = new TurnPromoter(turns, turnLock, starter);
 	}
@@ -125,9 +157,10 @@ export class McpChangesService {
 
 	/**
 	 * Writes and deletes the files, then commits exactly these paths. It never boots a sandbox.
-	 * 400 PATH_NOT_ALLOWED or FILE_NOT_FOUND, 404 PROJECT_NOT_FOUND, and 409 BUILDER_TURN_RUNNING,
-	 * BUILDER_TURN_WAITING, SANDBOX_NOT_RUNNING, or HEAD_MOVED. A failed apply pass, git command, or push
-	 * puts HEAD and the changed paths back to `expectedHeadSha`. A failed staging or a check-pass refusal changes nothing.
+	 * 400 PATH_NOT_ALLOWED or FILE_NOT_FOUND, 402 INSUFFICIENT_CREDITS, 404 PROJECT_NOT_FOUND,
+	 * 409 BUILDER_TURN_RUNNING, BUILDER_TURN_WAITING, SANDBOX_NOT_RUNNING, or HEAD_MOVED, and 429 RATE_LIMITED.
+	 * A failed apply pass, git command, or push puts HEAD and the changed paths back to `expectedHeadSha`.
+	 * A failed staging or a check-pass refusal changes nothing.
 	 */
 	async apply(
 		scope: ProjectScope,
@@ -141,6 +174,14 @@ export class McpChangesService {
 				message: "Project not found",
 			});
 		}
+		// Product rule: an MCP edit runs no model, but each commit grows code.storage.
+		// So a payer with no credits or no Starter pass cannot edit (402).
+		await this.credits.assertPayerCanSpend(
+			subjectPayer(meteringSubjectFrom(scope)),
+			scope.actorUserId,
+			// 1 centi-credit: an edit spends nothing; the rule only asks for a balance above 0.
+			1,
+		);
 		// Security check: the sandbox hook does not see these writes, so the API applies the deny list.
 		const blocked = input.changes.find(
 			(change) => !isWritableCodePath(change.path),
@@ -228,6 +269,32 @@ export class McpChangesService {
 					code: "FILE_NOT_FOUND",
 					message: `The saved version holds no file at this path: ${missing.path}`,
 				});
+			}
+			// Product rule: a daily byte budget limits the free growth of code.storage.
+			// Nothing is written before this check, so a refusal needs no undo.
+			const writtenBytes = input.changes.reduce(
+				(total, change) =>
+					total +
+					("content" in change ? Buffer.byteLength(change.content, "utf8") : 0),
+				0,
+			);
+			if (
+				writtenBytes > 0 &&
+				!(await reserveRateBudget(
+					this.budgets,
+					MCP_APPLY_DAILY_BYTES_BUDGET,
+					scope.actorUserId,
+					writtenBytes,
+				))
+			) {
+				throw new HttpException(
+					{
+						code: "RATE_LIMITED",
+						message:
+							"Daily edit size limit reached (50 MiB in 24 h). Try again later",
+					},
+					HttpStatus.TOO_MANY_REQUESTS,
+				);
 			}
 
 			// The staging writes only to /tmp. A throw here leaves the worktree as it was, so no undo runs.

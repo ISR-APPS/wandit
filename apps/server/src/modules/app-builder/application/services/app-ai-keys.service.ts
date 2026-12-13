@@ -1,7 +1,8 @@
 /**
  * The AI panel routes of a V2 project (`AppAiController`): the status, the
  * key writes, and the turn off. The key writes go through `AppAiKeys`; the
- * usage comes from `MeteringService`. No method answers or logs the key.
+ * usage comes from `MeteringService` and the monthly budget from
+ * `ProjectCostCapsRepository`. No method answers or logs the key.
  */
 import {
 	ConflictException,
@@ -13,7 +14,9 @@ import {
 } from "@nestjs/common";
 import {
 	APP_AI_DEFAULT_MODEL,
+	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	APP_AI_KEY_SECRET_NAME,
+	APP_AI_MEDIA_MODELS,
 	APP_AI_MODELS,
 	type AppAiStatus,
 	type BackendToolFailure,
@@ -26,6 +29,7 @@ import { ProjectsRepository } from "../../../projects/infrastructure/persistence
 import { monthStartUtc } from "../../domain/turn-caps";
 import { AppBackendsRepository } from "../../infrastructure/persistence/app-backends.repository";
 import { AuditEventsRepository } from "../../infrastructure/persistence/audit-events.repository";
+import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import {
 	SUPABASE_MANAGEMENT_CLIENT,
 	type SupabaseManagementClient,
@@ -77,11 +81,14 @@ export class AppAiKeysService {
 		audit: Pick<AuditEventsRepository, "insert">,
 		@Inject(MeteringService)
 		private readonly metering: Pick<MeteringService, "monthlyBilledUsage">,
+		/** The caps row of the project; `status` answers its monthly app AI budget. */
+		@Inject(ProjectCostCapsRepository)
+		private readonly caps: Pick<ProjectCostCapsRepository, "findByProjectId">,
 	) {
 		this.keys = new AppAiKeys({ audit, secrets });
 	}
 
-	/** `GET /ai`: on or off, the date of the key, and the usage of this UTC month. */
+	/** `GET /ai`: on or off, the date of the key, and the usage and budget of this UTC month. */
 	async status(scope: ProjectScope, projectId: string): Promise<AppAiStatus> {
 		const { secrets } = await this.secrets.listNames(scope, projectId);
 		// Security: only the `system` row is the key. A `user` row of the same
@@ -95,11 +102,15 @@ export class AppAiKeysService {
 			"app_ai_gateway",
 			monthStartUtc(new Date()),
 		);
+		const caps = await this.caps.findByProjectId(projectId);
 		return {
 			defaultModel: APP_AI_DEFAULT_MODEL,
 			enabled: key !== undefined,
 			keyUpdatedAt: key?.updatedAt ?? null,
+			mediaModels: APP_AI_MEDIA_MODELS,
 			models: [...APP_AI_MODELS],
+			monthCapCredits:
+				caps?.appAiMonthlyCapCredits ?? APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 			monthCredits: usage.credits,
 			monthRequests: usage.requests,
 		};

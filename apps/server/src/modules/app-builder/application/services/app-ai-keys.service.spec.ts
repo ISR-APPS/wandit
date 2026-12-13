@@ -81,6 +81,7 @@ async function setup(options: {
 		},
 		fixture.deps.audit,
 		{ monthlyBilledUsage: async () => ({ credits: 0, requests: 0 }) },
+		{ findByProjectId: async () => null },
 	);
 	return { fixture, readStoredKey: () => storedKey, service };
 }

@@ -1,11 +1,15 @@
-import type { BillingPlanId } from "@wandit/contracts";
+import { creditsToCentiCredits } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import type {
-	SubscriptionRow,
-	SubscriptionsRepository,
-} from "../../../billing/infrastructure/persistence/subscriptions.repository";
-import { BACKEND_DEFAULTS } from "../../domain/backend-lifecycle";
+	StarterPassesRepository,
+	StarterPassRow,
+} from "../../../billing/infrastructure/persistence/starter-passes.repository";
+import type {
+	CreditsService,
+	SettledCreditBalance,
+} from "../../../credits/application/services/credits.service";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import type { ProvisionBackendTaskStarter } from "../../domain/ports/provision-backend-task-starter";
 import type { V2EnvSource } from "../../infrastructure/env/v2-env";
@@ -41,32 +45,33 @@ function backendRow(overrides: Partial<AppBackendRow> = {}): AppBackendRow {
 	};
 }
 
-const NOW = new Date("2026-09-25T00:00:00.000Z");
-
-// Copy of the fixture in `resolve-billing-plan.spec.ts`: a spec must not
-// import from another spec file.
-function subscriptionRow(plan: BillingPlanId): SubscriptionRow {
+function starterPassRow(): StarterPassRow {
 	return {
-		cancelAtPeriodEnd: false,
-		createdAt: NOW,
-		currentPeriodEnd: NOW,
-		currentPeriodStart: NOW,
-		id: "sub_1",
-		interval: "month",
+		createdAt: new Date("2026-10-01T00:00:00.000Z"),
+		grantedByUserId: null,
+		id: "pass-1",
+		note: null,
 		organizationId: null,
-		pendingAppliedBy: null,
-		pendingInterval: null,
-		pendingPlan: null,
-		pendingTierCredits: null,
-		plan,
-		priceLookupKey: "pro_250_month",
-		provider: "stripe",
-		providerSubscriptionId: "sub_stripe_1",
-		renewalReminderPeriodEnd: null,
-		status: "active",
-		tierCredits: 250,
-		updatedAt: NOW,
+		receiptId: "receipt-1",
+		revokedAt: null,
+		revokedByUserId: null,
+		revokedReason: null,
+		source: "stripe",
 		userId: "user-1",
+	};
+}
+
+function settledBalanceSnapshot(settledBalance: number): SettledCreditBalance {
+	return {
+		balance: settledBalance,
+		plan: 0,
+		promo: 0,
+		settledBalance,
+		settledPlan: 0,
+		settledPromo: 0,
+		settledTopup: settledBalance,
+		starterPassRequired: false,
+		topup: settledBalance,
 	};
 }
 
@@ -123,10 +128,16 @@ function setup(
 		...envOverrides,
 	};
 
-	// Default: a Pro payer, so the first backend passes the D3 entitlement.
-	const subscriptions = {
-		findActiveByOwner: vi.fn<SubscriptionsRepository["findActiveByOwner"]>(
-			async () => subscriptionRow("pro"),
+	// Default: a paid payer with 100 settled credits (10 backend slots).
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
+	const starterPasses = {
+		findLive: vi.fn<StarterPassesRepository["findLive"]>(async () => null),
+	};
+	const credits = {
+		getSettledBalance: vi.fn<CreditsService["getSettledBalance"]>(async () =>
+			settledBalanceSnapshot(creditsToCentiCredits(100)),
 		),
 	};
 
@@ -137,6 +148,7 @@ function setup(
 			languages: ["en"],
 			networkAllowedHosts: [],
 			organizationId: null,
+			starterTemplateId: null,
 			suspendedReasonCode: null,
 			templateVersion: "1.0.0",
 			userId: "user-1",
@@ -147,11 +159,22 @@ function setup(
 		backends,
 		starter,
 		v2Env,
-		subscriptions,
+		paidOwners,
 		projects,
+		starterPasses,
+		credits,
 	);
 
-	return { backends, owned, service, starter, store, subscriptions };
+	return {
+		backends,
+		credits,
+		owned,
+		paidOwners,
+		service,
+		starter,
+		starterPasses,
+		store,
+	};
 }
 
 describe("BackendsService.provisionBackend", () => {
@@ -229,13 +252,82 @@ describe("BackendsService.provisionBackend", () => {
 		expect(starter.start).toHaveBeenCalledTimes(1);
 	});
 
-	it("refuses at the plan limit with BACKEND_LIMIT_REACHED and starts nothing", async () => {
-		const { owned, service, starter } = setup();
-		const limit = BACKEND_DEFAULTS.backendsPerPlan.pro;
-		owned.count = limit;
+	it.each([
+		{
+			expectedLimit: 10,
+			expectedPlan: "pro",
+			hasStarterPass: false,
+			isPaidOwner: true,
+			name: "paid personal payer with 100 credits ($10) allows 10 backends",
+			settledCredits: 100,
+		},
+		{
+			expectedLimit: 50,
+			expectedPlan: "pro",
+			hasStarterPass: false,
+			isPaidOwner: true,
+			name: "paid personal payer with 500 credits allows 50 backends",
+			settledCredits: 500,
+		},
+		{
+			expectedLimit: 50,
+			expectedPlan: "pro",
+			hasStarterPass: false,
+			isPaidOwner: true,
+			name: "paid personal payer with 1,000 credits caps at 50 backends",
+			settledCredits: 1_000,
+		},
+		{
+			expectedLimit: 1,
+			expectedPlan: "pro",
+			hasStarterPass: false,
+			isPaidOwner: true,
+			name: "paid personal payer with 5 credits keeps the 1-backend minimum",
+			settledCredits: 5,
+		},
+		{
+			expectedLimit: 1,
+			expectedPlan: "pro",
+			hasStarterPass: true,
+			isPaidOwner: false,
+			name: "Starter pass holder gets 1 backend slot",
+			settledCredits: 20,
+		},
+	])("$name", async ({
+		expectedLimit,
+		expectedPlan,
+		hasStarterPass,
+		isPaidOwner,
+		settledCredits,
+	}) => {
+		const { credits, owned, paidOwners, service, starter, starterPasses } =
+			setup();
+		paidOwners.isPaidOwner.mockResolvedValue(isPaidOwner);
+		starterPasses.findLive.mockResolvedValue(
+			hasStarterPass ? starterPassRow() : null,
+		);
+		credits.getSettledBalance.mockResolvedValue(
+			settledBalanceSnapshot(creditsToCentiCredits(settledCredits)),
+		);
 
-		const failure = await service
-			.provisionBackend("project-1", INPUT)
+		// One slot below the limit provisions cleanly.
+		owned.count = expectedLimit - 1;
+		await service.provisionBackend("project-1", INPUT);
+		expect(starter.start).toHaveBeenCalledTimes(1);
+
+		// At the limit, a second project refuses with BACKEND_LIMIT_REACHED.
+		const atLimit = setup();
+		atLimit.paidOwners.isPaidOwner.mockResolvedValue(isPaidOwner);
+		atLimit.starterPasses.findLive.mockResolvedValue(
+			hasStarterPass ? starterPassRow() : null,
+		);
+		atLimit.credits.getSettledBalance.mockResolvedValue(
+			settledBalanceSnapshot(creditsToCentiCredits(settledCredits)),
+		);
+		atLimit.owned.count = expectedLimit;
+
+		const failure = await atLimit.service
+			.provisionBackend("project-2", INPUT)
 			.catch((error: unknown) => error);
 
 		expect(failure).toBeInstanceOf(BackendLimitReachedError);
@@ -244,25 +336,55 @@ describe("BackendsService.provisionBackend", () => {
 		expect(refusal.getStatus()).toBe(403);
 		expect(refusal.getResponse()).toEqual({
 			code: "BACKEND_LIMIT_REACHED",
-			details: { limit, plan: "pro" },
-			message: `Backend limit reached: the pro plan allows ${limit}`,
+			details: { limit: expectedLimit, plan: expectedPlan },
+			message: `Backend limit reached: this workspace allows ${expectedLimit}`,
+		});
+		expect(atLimit.starter.start).not.toHaveBeenCalled();
+
+		// Only the branch needed for the payer runs its secondary lookup.
+		if (isPaidOwner) {
+			expect(atLimit.credits.getSettledBalance).toHaveBeenCalledTimes(1);
+			expect(atLimit.starterPasses.findLive).not.toHaveBeenCalled();
+		} else {
+			expect(atLimit.starterPasses.findLive).toHaveBeenCalledTimes(1);
+			expect(atLimit.credits.getSettledBalance).not.toHaveBeenCalled();
+		}
+	});
+
+	it("refuses the first backend of a free payer without a Starter pass", async () => {
+		const { credits, paidOwners, service, starter, starterPasses } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+		starterPasses.findLive.mockResolvedValue(null);
+
+		const failure = await service
+			.provisionBackend("project-1", INPUT)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(BackendLimitReachedError);
+		// SAFETY: toBeInstanceOf above proves the type.
+		const refusal = failure as BackendLimitReachedError;
+		expect(refusal.getResponse()).toEqual({
+			code: "BACKEND_LIMIT_REACHED",
+			details: { limit: 0, plan: "starter" },
+			message: "Backend limit reached: this workspace allows 0",
 		});
 		expect(starter.start).not.toHaveBeenCalled();
+		expect(credits.getSettledBalance).not.toHaveBeenCalled();
 	});
 
 	it("provisions a free payer when BACKEND_LIMIT_OFF is on", async () => {
-		const { service, starter, subscriptions } = setup({
+		const { paidOwners, service, starter } = setup({
 			BACKEND_LIMIT_OFF: true,
 		});
-		subscriptions.findActiveByOwner.mockResolvedValue(null);
+		paidOwners.isPaidOwner.mockResolvedValue(false);
 
 		await service.provisionBackend("project-1", INPUT);
 
 		expect(starter.start).toHaveBeenCalledTimes(1);
 	});
 
-	it("counts and reads the plan of the org for an org project", async () => {
-		const { backends, service, subscriptions } = setup();
+	it("counts and reads the paid-owner rule of the org for an org project", async () => {
+		const { backends, paidOwners, service } = setup();
 
 		await service.provisionBackend("project-1", {
 			...INPUT,
@@ -273,7 +395,7 @@ describe("BackendsService.provisionBackend", () => {
 			organizationId: "org-1",
 			type: "org",
 		});
-		expect(subscriptions.findActiveByOwner).toHaveBeenCalledWith({
+		expect(paidOwners.isPaidOwner).toHaveBeenCalledWith({
 			organizationId: "org-1",
 			type: "org",
 		});

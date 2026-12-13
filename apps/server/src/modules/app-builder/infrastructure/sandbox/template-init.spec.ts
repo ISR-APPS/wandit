@@ -332,30 +332,30 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			framework: "web-app",
 			restored: OLD_VITE_CONFIG,
 			expected: CURRENT_VITE_CONFIG,
-			// The second read is `.claude/settings.json`, which this sandbox lacks.
-			calls: ["readFile", "writeFiles", "readFile"],
+			// The next reads are `.claude/settings.json` and `.claude/hooks/pre-tool-use.mjs`.
+			calls: ["readFile", "writeFiles", "readFile", "readFile"],
 		},
 		{
 			name: "keeps an old file that the agent changed",
 			framework: "web-app",
 			restored: `${OLD_VITE_CONFIG}// edited\n`,
 			expected: `${OLD_VITE_CONFIG}// edited\n`,
-			calls: ["readFile", "readFile"],
+			calls: ["readFile", "readFile", "readFile"],
 		},
 		{
 			name: "keeps a missing file missing",
 			framework: "web-app",
 			restored: null,
 			expected: null,
-			calls: ["readFile", "readFile"],
+			calls: ["readFile", "readFile", "readFile"],
 		},
 		{
 			name: "reads no Vite config in a mobile-app project",
 			framework: "mobile-app",
 			restored: OLD_VITE_CONFIG,
 			expected: OLD_VITE_CONFIG,
-			// Only `.claude/settings.json` is a mobile-app template file.
-			calls: ["readFile"],
+			// Only `.claude/settings.json` and `.claude/hooks/pre-tool-use.mjs` apply to mobile-app.
+			calls: ["readFile", "readFile"],
 		},
 	])("$name", async ({ framework, restored, expected, calls }) => {
 		const { init, handle, vendorCalls, viteConfig } = await setup(restored);
@@ -420,8 +420,8 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			),
 			"utf8",
 		);
-		// The file of commit cca4e62c is the current file without these three lines
-		// and without the deny lines of the 4 theme files, which came later.
+		// The file of commit cca4e62c is the current file without these three lines,
+		// without the deny lines of the 4 theme files, and with matcher "*".
 		const old = [
 			"theme.json",
 			"theme.ts",
@@ -433,10 +433,15 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 					`\t\t\t"Edit(src/styles/${file})",\n\t\t\t"Write(src/styles/${file})",\n`,
 					"",
 				),
-			current.replace(
-				'\t\t\t"Bash(git restore*)",\n\t\t\t"Bash(git stash*)",\n\t\t\t"Bash(git clean*)",\n',
-				"",
-			),
+			current
+				.replace(
+					'\t\t\t"Bash(git restore*)",\n\t\t\t"Bash(git stash*)",\n\t\t\t"Bash(git clean*)",\n',
+					"",
+				)
+				.replace(
+					'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
+					'"matcher": "*"',
+				),
 		);
 		// An unchanged string makes the case pass with no replacement.
 		expect(old).not.toBe(current);
@@ -466,6 +471,52 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 		const restored = await handle.readFile(settingsPath);
 		expect(restored === null ? null : new TextDecoder().decode(restored)).toBe(
 			current,
+		);
+	});
+
+	it("syncs settings.json with matcher '*' on existing projects", async () => {
+		const currentSettings = await readFile(
+			resolve(
+				dirname(fileURLToPath(import.meta.url)),
+				"../../../../../../../templates/web-app/.claude/settings.json",
+			),
+			"utf8",
+		);
+		const oldSettings = currentSettings.replace(
+			'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
+			'"matcher": "*"',
+		);
+		const currentHook = await readFile(
+			resolve(
+				dirname(fileURLToPath(import.meta.url)),
+				"../../../../../../../templates/web-app/.claude/hooks/pre-tool-use.mjs",
+			),
+			"utf8",
+		);
+		const dir = await mkdtemp(join(tmpdir(), "wandit-tpl-hooks-"));
+		await writeFile(
+			join(dir, "web-app-1.0.0.tar.gz"),
+			await pack(
+				{
+					".claude/hooks/pre-tool-use.mjs": currentHook,
+					".claude/settings.json": currentSettings,
+				},
+				"202601010000",
+			),
+		);
+		const provider = new FakeSandboxProvider();
+		const handle = await provider.getOrCreate("p1", CREATE_OPTIONS);
+		const settingsPath = `${FAKE_WORKSPACE_DIR}/.claude/settings.json`;
+		await handle.writeFiles([{ content: oldSettings, path: settingsPath }]);
+
+		await new ArchiveTemplateInit(dir).replaceOldTemplateFiles(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@1.0.0",
+		});
+
+		const restored = await handle.readFile(settingsPath);
+		expect(restored === null ? null : new TextDecoder().decode(restored)).toBe(
+			currentSettings,
 		);
 	});
 });

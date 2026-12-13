@@ -1,4 +1,9 @@
+/**
+ * Fetch calls of the admin projects feature: project detail, versions, version HTML, and vendor infrastructure.
+ * The hooks in projects.queries.ts call them through apiGet.
+ */
 import {
+	adminProjectInfrastructureSchema,
 	adminProjectVersionHtmlResponseSchema,
 	adminProjectVersionsQuerySchema,
 	adminProjectVersionsResponseSchema,
@@ -9,6 +14,7 @@ import { apiGet } from "@/lib/api-client";
 
 import type {
 	AdminProjectDetail,
+	AdminProjectInfrastructure,
 	AdminProjectVersionHtmlResponse,
 	AdminProjectVersionsResponse,
 	ListAdminProjectVersionsParams,
@@ -44,4 +50,15 @@ export async function getAdminProjectVersionHtml(
 	);
 
 	return adminProjectVersionHtmlResponseSchema.parse(payload);
+}
+
+/** The Supabase backend, the Worker script, and the newest publish builds of one project. */
+export async function getAdminProjectInfrastructure(
+	projectId: string,
+): Promise<AdminProjectInfrastructure> {
+	const payload = await apiGet<unknown>(
+		adminRoutes.projectInfrastructure(projectId),
+	);
+
+	return adminProjectInfrastructureSchema.parse(payload);
 }

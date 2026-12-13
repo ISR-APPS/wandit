@@ -1,8 +1,8 @@
 /**
  * Port: the host-side tool set the agent may call during a turn.
  * `builder-turn.runtime.ts` calls `build` once per turn after the sandbox
- * exists. `BuilderHostToolRegistry` implements it with `generate_image` and
- * `set_theme`, plus `request_network_host` and the backend tools of WANDIT-186
+ * exists. `BuilderHostToolRegistry` implements it with `generate_image`,
+ * `web_search`, and `set_theme`, plus `request_network_host` and the backend tools of WANDIT-186
  * (web and mobile) or `add_local_migration` (desktop), or with the Plan Mode
  * tools. AI SDK `ToolSet` only: vendor packages stay out.
  */
@@ -39,8 +39,13 @@ export type HostToolContext = {
 	holdEventId: string | null;
 	/** Who acted and which pool pays; a paid host tool passes it to `reserve`. */
 	subject: MeteringSubject;
+	/** True when the payer holds a subscription or $10+ net top-up; false omits Exa/Firecrawl web tools. */
+	isPaidOwner?: boolean;
 	sandbox: SandboxHandle;
-	/** `spec.mode` of the turn. `plan` gets only the tools that ask the user. */
+	/**
+	 * `spec.mode` of the turn. `plan` gets only the tools that ask the user;
+	 * `security_scan` gets only the backend reads.
+	 */
 	mode: BuilderTurnMode;
 	/**
 	 * `projects.framework`, for example "web-app" or "desktop-app". A desktop

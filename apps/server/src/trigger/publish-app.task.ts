@@ -15,6 +15,7 @@ import { Sentry } from "@wandit/observability/node";
 import { z } from "zod";
 
 import {
+	deleteObject,
 	getObjectBytes,
 	isR2Configured,
 	putSiteFile,
@@ -33,11 +34,11 @@ import { AuditEventsRepository } from "../modules/app-builder/infrastructure/per
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
@@ -58,7 +59,7 @@ const publishAppPayloadSchema = z.object({
 	projectId: uuidSchema,
 });
 
-/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote. */
+/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote, prune. */
 export const publishAppTask = schemaTask({
 	id: "publish-app",
 	// 1 vCPU and 2 GB: the run holds the whole build output in memory twice
@@ -155,14 +156,14 @@ function composeDeps(
 						},
 					}
 				: null,
-		sandboxes: new VercelSandboxProvider(
-			new SandboxSessionsRepository(db),
-			new CodeStorageRepoRestorer(
+		sandboxes: createSandboxProvider({
+			repoRestorer: new CodeStorageRepoRestorer(
 				new CodeStorageGitStore(env),
 				new AppCommitsRepository(db),
 			),
-			new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-		),
+			sessions: new SandboxSessionsRepository(db),
+			templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+		}),
 		secretRows,
 		secretValues: new ProjectSecretsService(
 			secretRows,
@@ -174,6 +175,7 @@ function composeDeps(
 		sitesSlugSuffix: env.SITES_SLUG_SUFFIX,
 		storage: isR2Configured()
 			? {
+					delete: deleteObject,
 					get: getObjectBytes,
 					put: (key, bytes) => putSiteFile(key, bytes, "application/gzip"),
 				}

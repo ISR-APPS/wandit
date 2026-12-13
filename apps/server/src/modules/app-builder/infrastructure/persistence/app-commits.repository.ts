@@ -21,6 +21,7 @@ import {
 	projectScopePredicate,
 } from "../../../projects/domain/project-scope";
 import type { GitNumstatEntry } from "../../domain/git-numstat";
+import { APP_THEME_FILE_PATH } from "../sandbox/app-theme-file";
 
 /** One `app_commits` row as Drizzle returns it. */
 export type AppCommitRow = typeof appCommits.$inferSelect;
@@ -58,6 +59,8 @@ export type NewAppCommit = {
 /** Columns the versions flow needs from the owning `projects` row. */
 export type ScopedAppProject = {
 	id: string;
+	/** `projects.name`, as the user typed it. The code Download names its file after it. */
+	name: string;
 	engine: string;
 	framework: string | null;
 	templateVersion: string | null;
@@ -186,9 +189,10 @@ export class AppCommitsRepository {
 	}
 
 	/**
-	 * True when one commit of the project changed a file. A turn that only
-	 * answers in text commits with numstat `[]`, and the template commit has
-	 * no row. `AppProjectsService.get` reads it for `hasCodeChanges`.
+	 * True when one commit of the project changed a file other than theme.json.
+	 * The host can write theme.json before a turn, so a text-only turn commits
+	 * numstat `[]` or only that file. The template commit has no row.
+	 * `AppProjectsService.get` reads it for `hasCodeChanges`.
 	 */
 	async hasFileChanges(projectId: string): Promise<boolean> {
 		const rows = await this.db
@@ -198,7 +202,8 @@ export class AppCommitsRepository {
 				and(
 					eq(appCommits.projectId, projectId),
 					// A null numstat counts as a change: the preview then shows the app.
-					sql`${appCommits.numstat} IS DISTINCT FROM '[]'::jsonb`,
+					// A commit that changes only theme.json does not change the app code.
+					sql`(${appCommits.numstat} IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(${appCommits.numstat}) AS changed WHERE changed->>'path' <> ${APP_THEME_FILE_PATH}))`,
 				),
 			)
 			.limit(1);
@@ -326,6 +331,7 @@ export class AppCommitsRepository {
 		const rows = await this.db
 			.select({
 				id: projects.id,
+				name: projects.name,
 				engine: projects.engine,
 				framework: projects.framework,
 				templateVersion: projects.templateVersion,

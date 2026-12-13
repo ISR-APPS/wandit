@@ -1,12 +1,10 @@
-// Service for project actions.
-//
-// Important chat flow:
-// - Creating a project only creates its first chat and saves the first user prompt.
-// - The first AI reply happens later through POST /chats/:chatId/ai-stream.
-// - Background jobs will use Trigger.dev when that flow is introduced.
-//
-// This is the "business flow" file. The controller receives HTTP, this service
-// decides the steps, and the repository writes to the database.
+/**
+ * Project use cases: create, list, update, and soft delete. A create saves the first prompt.
+ * The first AI reply comes later, from POST /chats/:chatId/ai-stream.
+ * ProjectsController, AppProjectsService, and SharedProjectsController call it.
+ * It calls ProjectsRepository, MeteringService, ModelPricingService, ProjectTitleService, LifecycleEventsService, and PaidOwnerRepository.
+ * A delete also calls DomainsService.releaseProjectDomains and starts the V2 delete task.
+ */
 import { randomUUID } from "node:crypto";
 
 import {
@@ -17,18 +15,20 @@ import {
 	NotFoundException,
 	Optional,
 } from "@nestjs/common";
-import type {
-	CreateProjectBody,
-	CreateProjectResponse,
-	FileRef,
-	ListProjectsPageResponse,
-	ListProjectsQuery,
-	ListProjectsResponse,
-	ListSharedProjectsResponse,
-	Project,
-	UpdateProjectBody,
+import {
+	type CreateProjectBody,
+	type CreateProjectResponse,
+	type FileRef,
+	type ListProjectsPageResponse,
+	type ListProjectsQuery,
+	type ListProjectsResponse,
+	type ListSharedProjectsResponse,
+	modelForPool,
+	type Project,
+	type UpdateProjectBody,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
+import { getErrorMessage } from "@wandit/observability/error";
 
 import { isUserUploadUrl } from "../../../../infrastructure/storage/r2";
 import {
@@ -40,21 +40,36 @@ import {
 	DELETE_APP_PROJECT_TASK_STARTER,
 	type DeleteAppProjectTaskStarter,
 } from "../../../app-builder/domain/ports/delete-app-project-task-starter";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
+import { DomainsService } from "../../../domains/application/services/domains.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { lifecycleEventIdempotencyKey } from "../../../lifecycle-events/domain/lifecycle-event";
 import { MeteringService } from "../../../metering/application/services/metering.service";
 import { ModelPricingService } from "../../../metering/application/services/model-pricing.service";
+import { bundledReservationPendingAttemptRef } from "../../../metering/domain/metering";
 import { ModelPriceUnavailableError } from "../../../metering/domain/model-pricing";
 import { operationPricing } from "../../../metering/domain/operation-registry";
+import {
+	PROJECT_NAME_HOOK,
+	type ProjectNameHook,
+} from "../../domain/ports/project-name-hook.port";
 import {
 	meteringSubjectFrom,
 	type ProjectScope,
 } from "../../domain/project-scope";
 import { mapProjectRow } from "../../infrastructure/mappers/project.mapper";
-import { ProjectsRepository } from "../../infrastructure/persistence/projects.repository";
+import {
+	type ProjectQueryRow,
+	ProjectsRepository,
+} from "../../infrastructure/persistence/projects.repository";
 import { ProjectTitleService } from "./project-title.service";
 
-// `@Injectable()` lets Nest create this class and inject it into controllers.
+/**
+ * Creates, lists, updates, and deletes the projects of a workspace scope.
+ * create holds the first chat turn with modelForPool(AI_CHAT_MODEL, isPaidOwner).
+ * startBackgroundTitle holds the title call of a V2 create with modelForPool(AI_TITLE_MODEL, isPaidOwner).
+ */
 @Injectable()
 export class ProjectsService {
 	private readonly logger = new Logger(ProjectsService.name);
@@ -71,10 +86,18 @@ export class ProjectsService {
 		private readonly projectTitleService: ProjectTitleService,
 		@Inject(LifecycleEventsService)
 		private readonly lifecycleEvents: LifecycleEventsService,
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		@Inject(DomainsService)
+		private readonly domains: Pick<DomainsService, "releaseProjectDomains">,
 		// Absent on a V1 deploy: the module binds null when V2 is off.
 		@Optional()
 		@Inject(DELETE_APP_PROJECT_TASK_STARTER)
 		private readonly deleteAppProjectStarter: DeleteAppProjectTaskStarter | null = null,
+		// Absent on a V1 deploy: the module binds null when V2 is off.
+		@Optional()
+		@Inject(PROJECT_NAME_HOOK)
+		private readonly projectNameHook: ProjectNameHook | null = null,
 	) {}
 
 	// List the workspace's projects for the dashboard.
@@ -239,29 +262,35 @@ export class ProjectsService {
 		projectId: string;
 		scope: ProjectScope;
 	}) {
+		const subject = meteringSubjectFrom(input.scope);
+		// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+		// The first chat stream adopts this hold, so AiChatService.prepareStream names the same model.
+		const chatModel = modelForPool(
+			env.AI_CHAT_MODEL,
+			await this.paidOwners.isPaidOwner(subjectPayer(subject)),
+		);
 		const estimate = await this.estimateCreationCredits(
 			input.body,
 			input.messageId,
+			chatModel,
 		);
 
-		return this.meteringService.reserve(
-			"chat",
-			meteringSubjectFrom(input.scope),
-			{
-				attemptRef: projectCreationReservationAttemptRef(input.projectId),
-				chatId: input.chatId,
-				credits: estimate.credits,
-				estimatedCostUsdMicros: estimate.costUsdMicros,
-				idempotencyKey: projectCreationMeteringKey(input.projectId),
-				messageId: input.messageId,
-				model: env.AI_CHAT_MODEL,
-			},
-		);
+		return this.meteringService.reserve("chat", subject, {
+			attemptRef: projectCreationReservationAttemptRef(input.projectId),
+			chatId: input.chatId,
+			credits: estimate.credits,
+			estimatedCostUsdMicros: estimate.costUsdMicros,
+			idempotencyKey: projectCreationMeteringKey(input.projectId),
+			messageId: input.messageId,
+			model: chatModel,
+		});
 	}
 
+	/** `chatModel` is the gateway id of the hold: modelForPool(AI_CHAT_MODEL, isPaidOwner). */
 	private async estimateCreationCredits(
 		body: CreateProjectBody,
 		messageId: string,
+		chatModel: string,
 	): Promise<{ costUsdMicros: number | null; credits: number }> {
 		const modelBoundMessage = {
 			id: messageId,
@@ -281,7 +310,7 @@ export class ProjectsService {
 
 		try {
 			const quote = await this.modelPricingService.quoteTokenUsage(
-				env.AI_CHAT_MODEL,
+				chatModel,
 				estimateAiChatTokenUsage([modelBoundMessage]),
 			);
 
@@ -298,7 +327,7 @@ export class ProjectsService {
 			}
 
 			this.logger.warn(
-				`Chat pricing unavailable for project creation (${env.AI_CHAT_MODEL}); reserving the registry floor`,
+				`Chat pricing unavailable for project creation (${chatModel}); reserving the registry floor`,
 			);
 
 			return {
@@ -310,9 +339,12 @@ export class ProjectsService {
 
 	/**
 	 * Best-effort background rename: generates a title and writes it while the
-	 * row still carries `derivedName`. A title failure falls back to
-	 * `derivedName`; only a database error rejects, so every caller attaches
-	 * `.catch`. The `expectedName` guard makes a manual rename win.
+	 * row still carries `derivedName`. With no `usageEventId` and billing on, it
+	 * first reserves one chat hold. A failed hold keeps `derivedName` and runs no LLM call.
+	 * A title failure falls back to `derivedName`. Only the name write or the hold
+	 * completion in generate rejects, so every caller attaches `.catch`.
+	 * The `expectedName` guard makes a manual rename win. A written title of a
+	 * V2 app also starts the sync of the code email sender name.
 	 */
 	async startBackgroundTitle(input: {
 		attachments: CreateProjectBody["attachments"];
@@ -320,15 +352,49 @@ export class ProjectsService {
 		projectId: string;
 		prompt: string;
 		scope: ProjectScope;
+		/** The creation hold of a V1 create. A V2 create sends none. */
 		usageEventId?: string;
 	}): Promise<void> {
+		let usageEventId = input.usageEventId;
+
+		// Product rule: a V2 create has no creation charge, so the title call gets its own chat hold.
+		// The idempotency key prevents a second debit when the call repeats.
+		if (usageEventId === undefined && env.GENERATION_BILLING_MODE !== "off") {
+			const holdKey = `project-title:${input.projectId}`;
+
+			try {
+				const subject = meteringSubjectFrom(input.scope);
+				// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+				// ProjectTitleService reads the same payer, so the hold names the model that runs.
+				const holdModel = modelForPool(
+					env.AI_TITLE_MODEL,
+					await this.paidOwners.isPaidOwner(subjectPayer(subject)),
+				);
+				const hold = await this.meteringService.reserve("chat", subject, {
+					attemptRef: bundledReservationPendingAttemptRef(holdKey),
+					credits: operationPricing("chat").reserveFloorCredits,
+					estimatedCostUsdMicros: null,
+					idempotencyKey: holdKey,
+					model: holdModel,
+					projectId: input.projectId,
+				});
+				usageEventId = hold.id;
+			} catch (error) {
+				this.logger.warn(
+					`Project title hold failed for ${input.projectId}, the derived name stays: ${getErrorMessage(error)}`,
+				);
+				return;
+			}
+		}
+
 		const generatedTitle = await this.projectTitleService.generate({
 			attachments: input.attachments,
 			fallbackTitle: input.derivedName,
 			organizationId:
 				input.scope.kind === "org" ? input.scope.organizationId : null,
+			payer: subjectPayer(meteringSubjectFrom(input.scope)),
 			prompt: input.prompt,
-			usageEventId: input.usageEventId,
+			usageEventId,
 			userId: input.scope.actorUserId,
 		});
 
@@ -338,15 +404,21 @@ export class ProjectsService {
 
 		// expectedName makes this a single atomic guard: a manual rename that lands
 		// first wins, and the background title update becomes a no-op.
-		await this.projectsRepository.updateByIdForScope(
+		const row = await this.projectsRepository.updateByIdForScope(
 			input.scope,
 			input.projectId,
 			{ name: generatedTitle },
 			{ expectedName: input.derivedName },
 		);
+
+		// Null means that a manual rename came first. That rename started the sync.
+		if (row) {
+			await this.syncProjectName(row);
+		}
 	}
 
-	// Update editable project fields.
+	// Update editable project fields. A new name of a V2 app also starts the
+	// sync of the code email sender name.
 	async update(
 		scope: ProjectScope,
 		projectId: string,
@@ -368,7 +440,28 @@ export class ProjectsService {
 			throw new NotFoundException();
 		}
 
+		if (body.name !== undefined) {
+			await this.syncProjectName(row);
+		}
+
 		return mapProjectRow(row);
+	}
+
+	// Product rule: the sign-up code email of a V2 app shows the project name
+	// as its sender. The name is already stored, so a failed start only logs.
+	private async syncProjectName(row: ProjectQueryRow): Promise<void> {
+		if (row.engine !== "v2_app" || this.projectNameHook === null) {
+			return;
+		}
+
+		try {
+			await this.projectNameHook.onProjectNameChanged(row.id);
+		} catch (error) {
+			// LIMIT: after a failed start, the sender name is stale until the next rename or publish. Upgrade: a sweep that compares the names.
+			this.logger.error(
+				`Sender name sync start failed for ${row.id}: ${getErrorMessage(error)}`,
+			);
+		}
 	}
 
 	private assertValidLogoUrl(userId: string, logoUrl: string): void {
@@ -393,7 +486,10 @@ export class ProjectsService {
 		}
 	}
 
-	// Soft-delete: mark as deleted, do not physically remove the row.
+	/**
+	 * Soft-deletes the project (the row stays), releases its custom domains, and starts the V2 cleanup task.
+	 * Throws NotFoundException when the scope does not see the project.
+	 */
 	async delete(scope: ProjectScope, projectId: string): Promise<void> {
 		const deleted = await this.projectsRepository.softDeleteByIdForScope(
 			scope,
@@ -403,6 +499,16 @@ export class ProjectsService {
 		// Controller returns 204 when this succeeds.
 		if (!deleted) {
 			throw new NotFoundException();
+		}
+
+		// A deleted project must not keep paid Cloudflare hostnames or a live custom host.
+		// The soft delete is the user's truth, so a failed release only logs.
+		try {
+			await this.domains.releaseProjectDomains(projectId);
+		} catch (error) {
+			this.logger.error(
+				`Domain release failed for ${projectId}: ${getErrorMessage(error)}`,
+			);
 		}
 
 		if (deleted.engine === "v2_app" && this.deleteAppProjectStarter !== null) {
@@ -421,10 +527,9 @@ export class ProjectsService {
 					}`,
 				);
 			}
-			// LIMIT: a failed task start leaves the sandbox and the repository
-			// alive until someone re-runs the delete; the daily backend sweep
-			// (WANDIT-184) catches only the backend. Upgrade: a sweep that
-			// replays the task for soft-deleted v2_app projects.
+			// LIMIT: a failed task start leaves the sandbox alive until the idle sweep stops it,
+			// and the repository until the daily w4p-orphan-sweep task deletes it (7-day window).
+			// The R2 objects stay. Upgrade: a sweep that replays the task for soft-deleted v2_app projects.
 		}
 	}
 }

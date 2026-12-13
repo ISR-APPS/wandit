@@ -11,6 +11,7 @@ import {
 import {
 	buildSandboxEnv,
 	SANDBOX_ENV_ALLOW_LIST,
+	stripLlmProxyEnv,
 	syncBackendEnvFile,
 	WAIT_FOR_DEV_PORT_SCRIPT,
 } from "./sandbox-env";
@@ -47,6 +48,7 @@ describe("buildSandboxEnv", () => {
 
 	// A Supabase name in the process env would win over the `.env` value in Vite.
 	it.each([
+		"BOAT_API_KEY",
 		"VERCEL_SANDBOX_TOKEN",
 		"EXPO_PUBLIC_SUPABASE_URL",
 	])("rejects %s passed through extra", (name) => {
@@ -80,6 +82,21 @@ describe("buildSandboxEnv", () => {
 		for (const name of Object.keys(env)) {
 			expect(allowed.has(name)).toBe(true);
 		}
+	});
+});
+
+describe("stripLlmProxyEnv", () => {
+	it("removes LLM proxy auth vars and preserves non-proxy sandbox vars", () => {
+		const fullEnv = buildSandboxEnv({
+			...INPUT,
+			previewHost: "p.preview.test",
+		});
+
+		expect(stripLlmProxyEnv(fullEnv)).toEqual({
+			ANTHROPIC_API_KEY: "",
+			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+			WANDIT_PREVIEW_HOST: "p.preview.test",
+		});
 	});
 });
 

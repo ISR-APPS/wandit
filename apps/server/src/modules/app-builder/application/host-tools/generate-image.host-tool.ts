@@ -36,12 +36,16 @@ import {
 } from "../../../metering/domain/gateway-metering";
 import type { HostToolContext } from "../../domain/ports/host-tools";
 
-/** The `MeteringService` slice the image tool bills through; specs fake it. */
+/**
+ * The `MeteringService` slice that `BuilderHostToolRegistry` hands the billed host tools; specs fake it.
+ * The image tool uses it. `capture_site` and `web_search` also call `refundWithProviderCost`.
+ */
 export type HostToolMetering = Pick<
 	MeteringService,
 	| "captureGeneration"
 	| "estimateMeasuredCost"
 	| "refund"
+	| "refundWithProviderCost"
 	| "reserve"
 	| "settle"
 	| "usdMicrosPerCredit"
@@ -154,114 +158,158 @@ export function createGenerateImageTool(
 				sourceImageUrls !== undefined && sourceImageUrls.length > 0
 					? deps.imageEditModel
 					: deps.imageModel;
-			const childReservation = await reserveMeasuredChild(deps.metering, {
-				attemptRef: `${context.turnId}:image:${index}`,
-				estimate: { count: 1, kind: "image", modelId: model },
-				// One key per turn and image index: a task retry replays the same reservation instead of a second hold.
-				idempotencyKey: `builder-turn-image:${context.turnId}:${index}`,
-				model,
-				parentEventId: context.holdEventId,
-				projectId: context.projectId,
-				subject: context.subject,
-			});
-			const childEvent = childReservation.event;
-			let generationCaptured = false;
+			let childEventId: string | null = null;
+			let holdFinalized = false;
 
-			const result = await generateImage({
-				...(abortSignal ? { abortSignal } : {}),
-				aspect,
-				attemptId: context.turnId,
-				imageEditModel: deps.imageEditModel,
-				imageModel: deps.imageModel,
-				index,
-				metering: {
-					operation: "image",
-					organizationId: context.subject.organizationId ?? null,
-					userId: context.subject.actorUserId,
-				},
-				onProviderGeneration: async (generation: GatewayGenerationMetadata) => {
-					await captureRequiredGeneration(deps.metering, childEvent.id, {
-						providerMetadata: generation.providerMetadata,
-						stepUsage: fixedGenerationStepUsage(generation.usage, 1),
-					});
-					generationCaptured = true;
-				},
-				projectId: context.projectId,
-				prompt,
-				...(sourceImageUrls !== undefined && sourceImageUrls.length > 0
-					? { sourceImageUrls }
-					: {}),
-			});
+			try {
+				const childReservation = await reserveMeasuredChild(deps.metering, {
+					attemptRef: `${context.turnId}:image:${index}`,
+					estimate: { count: 1, kind: "image", modelId: model },
+					// One key per turn and image index: a task retry replays the same reservation instead of a second hold.
+					idempotencyKey: `builder-turn-image:${context.turnId}:${index}`,
+					model,
+					parentEventId: context.holdEventId,
+					projectId: context.projectId,
+					subject: context.subject,
+				});
+				const childEvent = childReservation.event;
+				childEventId = childEvent.id;
+				let generationCaptured = false;
 
-			if (result.status !== "generated") {
-				if (hasGatewayGenerationMetadata(result)) {
-					// The provider finished work before the failure; the customer
-					// pays the completed units and the rest is refunded.
-					const providerUnits =
-						"providerUnits" in result && result.providerUnits === 1 ? 1 : 0;
-					if (!generationCaptured) {
+				const result = await generateImage({
+					...(abortSignal ? { abortSignal } : {}),
+					aspect,
+					attemptId: context.turnId,
+					imageEditModel: deps.imageEditModel,
+					imageModel: deps.imageModel,
+					index,
+					metering: {
+						operation: "image",
+						organizationId: context.subject.organizationId ?? null,
+						userId: context.subject.actorUserId,
+					},
+					onProviderGeneration: async (
+						generation: GatewayGenerationMetadata,
+					) => {
 						await captureRequiredGeneration(deps.metering, childEvent.id, {
-							providerMetadata: result.providerMetadata,
-							stepUsage: fixedGenerationStepUsage(
-								result.usage,
-								providerUnits,
-								providerUnits === 0 ? "refunded_failure" : undefined,
-							),
+							providerMetadata: generation.providerMetadata,
+							stepUsage: fixedGenerationStepUsage(generation.usage, 1),
+						});
+						generationCaptured = true;
+					},
+					projectId: context.projectId,
+					prompt,
+					...(sourceImageUrls !== undefined && sourceImageUrls.length > 0
+						? { sourceImageUrls }
+						: {}),
+				});
+
+				if (result.status !== "generated") {
+					if (hasGatewayGenerationMetadata(result)) {
+						// The provider finished work before the failure; the customer
+						// pays the completed units and the rest is refunded.
+						const providerUnits =
+							"providerUnits" in result && result.providerUnits === 1 ? 1 : 0;
+						if (!generationCaptured) {
+							await captureRequiredGeneration(deps.metering, childEvent.id, {
+								providerMetadata: result.providerMetadata,
+								stepUsage: fixedGenerationStepUsage(
+									result.usage,
+									providerUnits,
+									providerUnits === 0 ? "refunded_failure" : undefined,
+								),
+							});
+						}
+						await deps.metering.settle(childEvent.id, {
+							...measuredDirectSettlement(childReservation.reservation, {
+								completedUnits: providerUnits,
+							}),
+							model: result.model,
+							rawUsage: result.usage ?? null,
+						});
+						holdFinalized = true;
+					} else {
+						await deps.metering.refund(
+							childEvent.id,
+							"builder_turn_image_failed",
+						);
+						holdFinalized = true;
+					}
+					// A provider body can echo a source photo URL, a credential, or a full HTML page.
+					return finish({
+						message: redactProviderText(result.message).slice(0, 4096),
+						status: result.status,
+					});
+				}
+
+				// The project file extension must match the stored media type;
+				// a wrong extension makes the browser read the bytes wrong.
+				const extension = EXTENSION_BY_MEDIA_TYPE[result.mediaType] ?? "png";
+				const finalPath = `${normalizedPath.slice(
+					0,
+					normalizedPath.length - posix.extname(normalizedPath).length,
+				)}.${extension}`;
+				// Write into the sandbox before settling the hold so a sandbox failure
+				// releases credits in the catch block instead of charging for a lost file.
+				// LIMIT: each generated image also goes into git, at most 30 files per turn, and code.storage keeps it for the life of the project. The image price pays for the model only. Upgrade: reference the R2 URL and keep the file out of git.
+				await context.sandbox.writeFiles([
+					{
+						content: Buffer.from(result.imageBase64, "base64"),
+						path: posix.join(context.sandbox.workspaceDir, finalPath),
+					},
+				]);
+
+				if (!generationCaptured) {
+					await captureRequiredGeneration(deps.metering, childEvent.id, {
+						providerMetadata: result.providerMetadata,
+						stepUsage: fixedGenerationStepUsage(result.usage, 1),
+					});
+				}
+				await deps.metering.settle(childEvent.id, {
+					...measuredDirectSettlement(childReservation.reservation),
+					model: result.model,
+					rawUsage: result.usage ?? null,
+				});
+				holdFinalized = true;
+
+				return finish({
+					height: result.height,
+					path: finalPath,
+					status: "generated",
+					url: result.url,
+					width: result.width,
+				});
+			} catch (error) {
+				deps.logger.warn("host-tool.generate_image.failed", {
+					message: error instanceof Error ? error.message : String(error),
+					turnId: context.turnId,
+				});
+				if (childEventId !== null && !holdFinalized) {
+					try {
+						await deps.metering.refund(
+							childEventId,
+							"builder_turn_image_failed",
+						);
+					} catch (refundError) {
+						// Refund failed after a generation or sandbox error; log context for reconciliation.
+						deps.logger.warn("host-tool.generate_image.refund-failed", {
+							childEventId,
+							message:
+								refundError instanceof Error
+									? refundError.message
+									: String(refundError),
+							turnId: context.turnId,
 						});
 					}
-					await deps.metering.settle(childEvent.id, {
-						...measuredDirectSettlement(childReservation.reservation, {
-							completedUnits: providerUnits,
-						}),
-						model: result.model,
-						rawUsage: result.usage ?? null,
-					});
-				} else {
-					await deps.metering.refund(
-						childEvent.id,
-						"builder_turn_image_failed",
-					);
 				}
-				// A provider body can echo a source photo URL, a credential, or a full HTML page.
 				return finish({
-					message: redactProviderText(result.message).slice(0, 4096),
-					status: result.status,
+					message:
+						childEventId === null
+							? "billing unavailable"
+							: "Image generation failed. Try once more or use CSS/SVG art.",
+					status: "failed",
 				});
 			}
-
-			if (!generationCaptured) {
-				await captureRequiredGeneration(deps.metering, childEvent.id, {
-					providerMetadata: result.providerMetadata,
-					stepUsage: fixedGenerationStepUsage(result.usage, 1),
-				});
-			}
-			await deps.metering.settle(childEvent.id, {
-				...measuredDirectSettlement(childReservation.reservation),
-				model: result.model,
-				rawUsage: result.usage ?? null,
-			});
-
-			// The project file extension must match the stored media type;
-			// a wrong extension makes the browser read the bytes wrong.
-			const extension = EXTENSION_BY_MEDIA_TYPE[result.mediaType] ?? "png";
-			const finalPath = `${normalizedPath.slice(
-				0,
-				normalizedPath.length - posix.extname(normalizedPath).length,
-			)}.${extension}`;
-			await context.sandbox.writeFiles([
-				{
-					content: Buffer.from(result.imageBase64, "base64"),
-					path: posix.join(context.sandbox.workspaceDir, finalPath),
-				},
-			]);
-
-			return finish({
-				height: result.height,
-				path: finalPath,
-				status: "generated",
-				url: result.url,
-				width: result.width,
-			});
 		},
 	});
 }

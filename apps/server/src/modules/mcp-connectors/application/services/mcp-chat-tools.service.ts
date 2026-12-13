@@ -34,6 +34,7 @@ import { extractMediaUrls } from "../../../connector-generations/domain/extract-
 import { ConnectorGenerationsRepository } from "../../../connector-generations/infrastructure/persistence/connector-generations.repository";
 import {
 	type MeteringSubject,
+	subjectPayer,
 	subjectPayerUserId,
 } from "../../../credits/domain/credit-owner";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
@@ -1766,6 +1767,7 @@ export class McpChatToolsService {
 			args,
 			organizationId: subject.organizationId ?? null,
 			parentEventId,
+			payer: subjectPayer(subject),
 			toolName:
 				normalizeToolName(toolName) === "generate_video"
 					? "generate_video"

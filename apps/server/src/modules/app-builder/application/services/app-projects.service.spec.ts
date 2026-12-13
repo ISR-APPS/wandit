@@ -6,12 +6,15 @@ import {
 	NotFoundException,
 } from "@nestjs/common";
 import {
+	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	type CreateAppProjectRequest,
 	createAppProjectRequestSchema,
 	type UpdateProjectCostCapsRequest,
 } from "@wandit/contracts";
+import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
 import { describe, expect, it, vi } from "vitest";
 
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import type { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import {
@@ -28,6 +31,7 @@ import { DEFAULT_PER_TURN_CAP_CREDITS } from "../../domain/turn-caps";
 import type { LlmProxyRequestsRepository } from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import type { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import type { TemplateVersionService } from "../../infrastructure/template/template-version.service";
+import type { TriggerApplyStarterTemplateTaskStarter } from "../../infrastructure/trigger/trigger-apply-starter-template-task-starter";
 import { AppProjectsService } from "./app-projects.service";
 
 const SCOPE: ProjectScope = projectScopeFrom(undefined, "user-1");
@@ -37,11 +41,28 @@ const BODY: CreateAppProjectRequest = {
 	targetPlatform: "web",
 };
 
+// The one entry of the fake catalog. The real catalog changes with each new starter template.
+const STARTER_TEMPLATE: StarterTemplate = {
+	category: "crm",
+	description: { ar: "وصف", en: "A CRM app.", fr: "Une app CRM." },
+	id: "crm-pro",
+	kind: "app",
+	mode: "light",
+	name: "Crm Pro",
+	shots: 0,
+	tagline: {
+		ar: "تتبع العملاء",
+		en: "Track your clients",
+		fr: "Suivez vos clients",
+	},
+};
+
 function projectRow(overrides: Partial<ProjectQueryRow> = {}): ProjectQueryRow {
 	return {
 		access: null,
 		activeSlug: null,
 		createdAt: new Date("2026-08-01T08:00:00.000Z"),
+		desktopEngine: null,
 		engine: "v2_app",
 		framework: "web-app",
 		hideWanditBadge: false,
@@ -54,6 +75,7 @@ function projectRow(overrides: Partial<ProjectQueryRow> = {}): ProjectQueryRow {
 		pendingDeploymentCount: 0,
 		previewImageUrl: null,
 		prompt: "Build me a booking app",
+		starterTemplateId: null,
 		targetPlatform: "web",
 		templateVersion: "web-app@1.0.0",
 		tiktokPixelId: null,
@@ -64,6 +86,9 @@ function projectRow(overrides: Partial<ProjectQueryRow> = {}): ProjectQueryRow {
 
 function setup() {
 	const projects = {
+		clearStarterTemplateId: vi.fn<ProjectsRepository["clearStarterTemplateId"]>(
+			async () => undefined,
+		),
 		createWithChatAndFirstMessage: vi.fn<
 			ProjectsRepository["createWithChatAndFirstMessage"]
 		>(async (input) => ({
@@ -102,6 +127,7 @@ function setup() {
 			settledPlan: 0,
 			settledPromo: 0,
 			settledTopup: 0,
+			starterPassRequired: false,
 			topup: 0,
 		})),
 	};
@@ -134,15 +160,42 @@ function setup() {
 		hasFileChanges: vi.fn(async () => false),
 	};
 	const chats = {
+		createProjectChat: vi.fn<ChatsRepository["createProjectChat"]>(),
 		findAccessibleChatById: vi.fn<ChatsRepository["findAccessibleChatById"]>(
+			async () => null,
+		),
+		findAccessibleChatByProjectId: vi.fn<
+			ChatsRepository["findAccessibleChatByProjectId"]
+		>(async () => ({
+			id: "chat-1",
+			projectId: "project-1",
+			userId: "user-1",
+		})),
+		findEmptyProjectChat: vi.fn<ChatsRepository["findEmptyProjectChat"]>(
 			async () => null,
 		),
 		insertUiMessagesIfAbsent: vi.fn<
 			ChatsRepository["insertUiMessagesIfAbsent"]
 		>(async () => undefined),
+		listProjectChats: vi.fn<ChatsRepository["listProjectChats"]>(
+			async () => [],
+		),
 	};
 	const proxyRequests = {
 		sumByChat: vi.fn<LlmProxyRequestsRepository["sumByChat"]>(),
+	};
+	const starterTemplateTasks = {
+		start: vi.fn<TriggerApplyStarterTemplateTaskStarter["start"]>(
+			async () => undefined,
+		),
+	};
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
+	const starterTemplates = {
+		find: (starterTemplateId: string) =>
+			starterTemplateId === STARTER_TEMPLATE.id ? STARTER_TEMPLATE : undefined,
+		hasArchive: vi.fn((_starterTemplateId: string) => true),
 	};
 
 	const service = new AppProjectsService(
@@ -158,6 +211,10 @@ function setup() {
 		appCommits,
 		chats,
 		proxyRequests,
+		starterTemplateTasks,
+		{ get: async () => ({ v2DisabledModels: [] }) },
+		paidOwners,
+		starterTemplates,
 	);
 
 	return {
@@ -167,10 +224,13 @@ function setup() {
 		chats,
 		costCaps,
 		credits,
+		paidOwners,
 		projects,
 		projectsService,
 		proxyRequests,
 		service,
+		starterTemplates,
+		starterTemplateTasks,
 		templateVersion,
 		turns,
 	};
@@ -204,6 +264,32 @@ describe("AppProjectsService.create", () => {
 				templateVersion: "mobile-app@1.0.0",
 			}),
 		);
+	});
+
+	// The engine never changes after the create, so the stored value decides
+	// the shell of every later build.
+	it.each([
+		{ body: { targetPlatform: "desktop" as const }, desktopEngine: "tauri" },
+		{
+			body: {
+				desktopEngine: "electron" as const,
+				targetPlatform: "desktop" as const,
+			},
+			desktopEngine: "electron",
+		},
+		{ body: { targetPlatform: "web" as const }, desktopEngine: null },
+	])("stores the desktop engine $desktopEngine for $body", async ({
+		body,
+		desktopEngine,
+	}) => {
+		const { projects, service } = setup();
+
+		await service.create(SCOPE, { ...BODY, ...body }, { countryCode: null });
+
+		expect(
+			projects.createWithChatAndFirstMessage.mock.calls[0]?.[0].app
+				?.desktopEngine,
+		).toBe(desktopEngine);
 	});
 
 	it("creates a web project when the body has no targetPlatform", async () => {
@@ -298,6 +384,28 @@ describe("AppProjectsService.create", () => {
 		expect(turns.create).not.toHaveBeenCalled();
 	});
 
+	// Product rule (founder, 2026-11-22): a payer that is not a paid owner runs only the standard models.
+	it("answers 403 V2_MODEL_NEEDS_TOPUP for a premium model of a payer that is not a paid owner and writes nothing", async () => {
+		const { paidOwners, projects, service, turns } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		const failure = await service
+			.create(
+				SCOPE,
+				{ ...BODY, model: "anthropic/claude-opus-5.5" },
+				{ countryCode: null },
+			)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(HttpException);
+		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
+		expect((failure as HttpException).getResponse()).toMatchObject({
+			code: "V2_MODEL_NEEDS_TOPUP",
+		});
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
+	});
+
 	it("answers 402 on a zero settled balance and writes nothing", async () => {
 		const { credits, projects, service, turns } = setup();
 		credits.getSettledBalance.mockResolvedValue({
@@ -308,6 +416,7 @@ describe("AppProjectsService.create", () => {
 			settledPlan: 0,
 			settledPromo: 0,
 			settledTopup: 0,
+			starterPassRequired: false,
 			topup: 0,
 		});
 
@@ -318,6 +427,32 @@ describe("AppProjectsService.create", () => {
 		expect(failure).toBeInstanceOf(InsufficientCreditsError);
 		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
 		expect(turns.create).not.toHaveBeenCalled();
+	});
+
+	it("answers 402 with the Starter pass reason while the pool has credits it cannot spend", async () => {
+		const { credits, projects, service } = setup();
+		credits.getSettledBalance.mockResolvedValue({
+			balance: 2_000,
+			plan: 0,
+			promo: 2_000,
+			settledBalance: 2_000,
+			settledPlan: 0,
+			settledPromo: 2_000,
+			settledTopup: 0,
+			starterPassRequired: true,
+			topup: 0,
+		});
+
+		const failure = await service
+			.create(SCOPE, BODY, { countryCode: "MA" })
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(InsufficientCreditsError);
+		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
+		expect((failure as InsufficientCreditsError).getResponse()).toMatchObject({
+			details: { reason: "starter_pass_required" },
+		});
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
 	});
 
 	it("writes the v2_app block and starts the first turn on the written message", async () => {
@@ -413,10 +548,10 @@ describe("AppProjectsService.create", () => {
 		errorLog.mockRestore();
 	});
 
-	it("still answers the ids and logs no error when the plan has no backend slot", async () => {
+	it("still answers the ids and logs no error when the payer has no backend slot", async () => {
 		const { backends, service } = setup();
 		backends.provisionBackend.mockRejectedValue(
-			new BackendLimitReachedError("starter", 0),
+			new BackendLimitReachedError(0, "user"),
 		);
 		const errorLog = vi.spyOn(Logger.prototype, "error");
 
@@ -505,6 +640,123 @@ describe("AppProjectsService.create", () => {
 	});
 });
 
+describe("AppProjectsService.createFromStarterTemplate", () => {
+	const STARTER_BODY = {
+		locale: "fr",
+		starterTemplateId: STARTER_TEMPLATE.id,
+	} as const;
+
+	it.each([
+		{
+			archive: true,
+			id: "not-in-catalog",
+			name: "an id that the catalog does not hold",
+		},
+		{
+			archive: false,
+			id: STARTER_TEMPLATE.id,
+			name: "a catalog entry with no archive on the server",
+		},
+	])("answers 404 STARTER_TEMPLATE_NOT_FOUND and writes no row for $name", async ({
+		archive,
+		id,
+	}) => {
+		const {
+			credits,
+			projects,
+			service,
+			starterTemplates,
+			starterTemplateTasks,
+		} = setup();
+		starterTemplates.hasArchive.mockReturnValue(archive);
+
+		const failure = await service
+			.createFromStarterTemplate(
+				SCOPE,
+				{ locale: "en", starterTemplateId: id },
+				{ countryCode: null },
+			)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(NotFoundException);
+		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
+		expect((failure as NotFoundException).getResponse()).toMatchObject({
+			code: "STARTER_TEMPLATE_NOT_FOUND",
+		});
+		expect(credits.getSettledBalance).not.toHaveBeenCalled();
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
+		expect(starterTemplateTasks.start).not.toHaveBeenCalled();
+	});
+
+	it("answers 402 on a zero settled balance before any row and any task", async () => {
+		const { backends, credits, projects, service, starterTemplateTasks } =
+			setup();
+		credits.getSettledBalance.mockResolvedValue({
+			balance: 0,
+			plan: 0,
+			promo: 0,
+			settledBalance: 0,
+			settledPlan: 0,
+			settledPromo: 0,
+			settledTopup: 0,
+			starterPassRequired: false,
+			topup: 0,
+		});
+
+		const failure = await service
+			.createFromStarterTemplate(SCOPE, STARTER_BODY, { countryCode: null })
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(InsufficientCreditsError);
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
+		expect(backends.provisionBackend).not.toHaveBeenCalled();
+		expect(starterTemplateTasks.start).not.toHaveBeenCalled();
+	});
+
+	it("still answers the ids when the task handoff fails, clears the column, and stores the failed note", async () => {
+		const { chats, projects, service, starterTemplateTasks, turns } = setup();
+		starterTemplateTasks.start.mockRejectedValue(new Error("trigger down"));
+
+		const result = await service.createFromStarterTemplate(
+			SCOPE,
+			STARTER_BODY,
+			{ countryCode: null },
+		);
+
+		const written = projects.createWithChatAndFirstMessage.mock.calls[0]?.[0];
+		expect(result).toEqual({
+			chatId: written?.chatId,
+			projectId: written?.projectId,
+			turnId: null,
+		});
+		// No agent turn runs on this path, also not after a failed handoff.
+		expect(turns.create).not.toHaveBeenCalled();
+		expect(projects.clearStarterTemplateId).toHaveBeenCalledWith(
+			result.projectId,
+			STARTER_TEMPLATE.id,
+		);
+		expect(chats.insertUiMessagesIfAbsent).toHaveBeenCalledWith(
+			result.chatId,
+			[
+				expect.objectContaining({
+					parts: [
+						{
+							data: {
+								starterTemplateId: STARTER_TEMPLATE.id,
+								status: "failed",
+							},
+							id: "starter-template",
+							type: "data-starter-template",
+						},
+					],
+					role: "assistant",
+				}),
+			],
+			null,
+		);
+	});
+});
+
 describe("AppProjectsService.get", () => {
 	it("maps a v2_app row to the contract", async () => {
 		const { service } = setup();
@@ -542,6 +794,67 @@ describe("AppProjectsService.get", () => {
 
 		expect(project).toMatchObject({ unpublishedChanges: 2, versionNumber: 7 });
 		expect(appCommits.countVersions).toHaveBeenCalledWith("project-1");
+	});
+
+	// The web waits while the id is set and the project has no code. The
+	// limit is 35 minutes from the create.
+	it.each([
+		{
+			ageMinutes: 36,
+			answeredId: null,
+			hasCodeChanges: false,
+			name: "ends the apply of an old project with no code",
+		},
+		{
+			ageMinutes: 34,
+			answeredId: STARTER_TEMPLATE.id,
+			hasCodeChanges: false,
+			name: "keeps the apply of a new project with no code",
+		},
+		{
+			ageMinutes: 36,
+			answeredId: STARTER_TEMPLATE.id,
+			hasCodeChanges: true,
+			name: "keeps the id of an old project that has its code",
+		},
+	])("$name", async ({ ageMinutes, answeredId, hasCodeChanges }) => {
+		const { appCommits, chats, projects, service } = setup();
+		projects.findByIdForScope.mockResolvedValue(
+			projectRow({
+				createdAt: new Date(Date.now() - ageMinutes * 60_000),
+				starterTemplateId: STARTER_TEMPLATE.id,
+			}),
+		);
+		appCommits.hasFileChanges.mockResolvedValue(hasCodeChanges);
+
+		const project = await service.get(SCOPE, "project-1");
+
+		const isEnded = answeredId === null;
+		expect(project.starterTemplateId).toBe(answeredId);
+		expect(projects.clearStarterTemplateId).toHaveBeenCalledTimes(
+			isEnded ? 1 : 0,
+		);
+		// The failed note goes to the first chat of the project.
+		expect(chats.insertUiMessagesIfAbsent).toHaveBeenCalledTimes(
+			isEnded ? 1 : 0,
+		);
+	});
+
+	// A lost note leaves the web with an empty project and no failure notice.
+	it("keeps the id when the failed note write throws, so the next get tries again", async () => {
+		const { appCommits, chats, projects, service } = setup();
+		projects.findByIdForScope.mockResolvedValue(
+			projectRow({
+				createdAt: new Date(Date.now() - 36 * 60_000),
+				starterTemplateId: STARTER_TEMPLATE.id,
+			}),
+		);
+		appCommits.hasFileChanges.mockResolvedValue(false);
+		chats.insertUiMessagesIfAbsent.mockRejectedValue(new Error("db down"));
+
+		await service.get(SCOPE, "project-1");
+
+		expect(projects.clearStarterTemplateId).not.toHaveBeenCalled();
 	});
 
 	it("404s on a v1_page row", async () => {
@@ -585,12 +898,35 @@ describe("AppProjectsService.chatCost", () => {
 	});
 });
 
+describe("AppProjectsService.createChat", () => {
+	// A second click on "new conversation" must not add a second empty row.
+	it("answers the empty chat of the project and inserts no row", async () => {
+		const { chats, service } = setup();
+		chats.findEmptyProjectChat.mockResolvedValue({
+			createdAt: new Date("2026-08-02T10:00:00.000Z"),
+			id: "chat-empty",
+		});
+
+		const result = await service.createChat(SCOPE, "project-1");
+
+		expect(result.chat).toEqual({
+			createdAt: "2026-08-02T10:00:00.000Z",
+			id: "chat-empty",
+			lastMessageAt: null,
+			model: null,
+			title: null,
+		});
+		expect(chats.createProjectChat).not.toHaveBeenCalled();
+	});
+});
+
 describe("AppProjectsService.getCostCaps", () => {
 	it("answers the stored caps row", async () => {
 		const { costCaps, service } = setup();
 		costCaps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
+			appAiMonthlyCapCredits: null,
 		});
 
 		const caps = await service.getCostCaps(SCOPE, "project-1");
@@ -598,6 +934,7 @@ describe("AppProjectsService.getCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
+			appAiMonthlyCapCredits: null,
 		});
 		expect(costCaps.findByProjectId).toHaveBeenCalledWith("project-1");
 	});
@@ -610,6 +947,7 @@ describe("AppProjectsService.getCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: null,
 			perTurnCapCredits: DEFAULT_PER_TURN_CAP_CREDITS,
+			appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 		});
 	});
 
@@ -639,6 +977,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 		const body: UpdateProjectCostCapsRequest = {
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
 		};
 
 		const caps = await service.updateCostCaps(SCOPE, "project-1", body);
@@ -647,6 +986,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 		expect(caps).toEqual({
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
 		});
 	});
 
@@ -658,6 +998,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 			service.updateCostCaps(SCOPE, "project-1", {
 				monthlyCapCredits: 1,
 				perTurnCapCredits: 1,
+				appAiMonthlyCapCredits: null,
 			}),
 		).rejects.toBeInstanceOf(NotFoundException);
 		expect(costCaps.upsert).not.toHaveBeenCalled();

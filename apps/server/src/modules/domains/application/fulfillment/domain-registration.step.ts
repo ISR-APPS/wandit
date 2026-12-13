@@ -1,5 +1,11 @@
+/**
+ * Registers one purchased domain at the registrar, one year, after the spend checks.
+ * DomainPurchaseOrchestrator calls it first in the purchase run.
+ * It calls the registrar port and the fulfillment state (order fence, receipt write).
+ */
 import {
 	DOMAIN_TLD_CATALOG,
+	domainPriceSnapshotSchema,
 	parseDomainName,
 	type Registrant,
 	registrantSchema,
@@ -35,6 +41,7 @@ type DomainRegistrationState = {
 	): Promise<DomainFulfillmentRow>;
 };
 
+/** A refused spend throws TerminalDomainFulfillmentError. The orchestrator then runs the terminal step, which refunds the order. */
 export class DomainRegistrationStep {
 	constructor(
 		private readonly provider: DomainRegistrationProvider,
@@ -80,6 +87,7 @@ export class DomainRegistrationStep {
 	): Promise<void> {
 		const existing = await this.provider.getDomainInfo(row.name);
 
+		// Our registrar account already holds the name: a past register() paid it, and the idempotency key replays it.
 		if (existing) {
 			return;
 		}
@@ -103,6 +111,23 @@ export class DomainRegistrationStep {
 		if (wholesaleQuoteBlockReason(availability, ceiling)) {
 			throw new TerminalDomainFulfillmentError(
 				"Domain price is premium, missing, or above the catalog safety ceiling",
+			);
+		}
+
+		const snapshot = domainPriceSnapshotSchema.safeParse(row.priceSnapshot);
+		const liveWholesaleUsd = availability.wholesalePriceUsd;
+
+		// Money rule: the charge covers only the checkout quote. A higher live quote spends more than the customer paid.
+		// The terminal step then refunds the order before any registrar spend.
+		if (
+			!snapshot.success ||
+			snapshot.data.quotedWholesaleUsd === null ||
+			liveWholesaleUsd === undefined ||
+			Math.round(liveWholesaleUsd * 100) >
+				Math.round(snapshot.data.quotedWholesaleUsd * 100)
+		) {
+			throw new TerminalDomainFulfillmentError(
+				"Domain price changed after checkout",
 			);
 		}
 	}

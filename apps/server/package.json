@@ -7,6 +7,7 @@
 		"appetize:upload-expo-go": "tsx scripts/upload-expo-go-to-appetize.ts",
 		"billing:assert-zero-live-subs": "tsx scripts/assert-zero-live-subscriptions.ts",
 		"billing:backfill-history": "tsx scripts/backfill-billing-history.ts",
+		"billing:cutover-payg": "tsx scripts/cutover-pay-as-you-go.ts",
 		"billing:migrate-v6": "tsx scripts/migrate-subscriptions-v6.ts",
 		"check-types": "tsc -b",
 		"dev": "tsx watch src/main.ts",
@@ -31,6 +32,7 @@
 		"@ai-sdk/sandbox-vercel": "1.0.133",
 		"@aws-sdk/client-s3": "^3.1085.0",
 		"@aws-sdk/s3-request-presigner": "3.1085.0",
+		"@boatdev/sdk": "1.17.0",
 		"@fastify/multipart": "^10.0.0",
 		"@modelcontextprotocol/sdk": "1.29.0",
 		"@modelcontextprotocol/server": "2.4.0",
@@ -78,6 +80,7 @@
 	},
 	"devDependencies": {
 		"@ai-sdk/provider": "4.0.19",
+		"@electric-sql/pglite": "^0.5.16",
 		"@nestjs/testing": "^11.1.27",
 		"@sentry/esbuild-plugin": "catalog:",
 		"@trigger.dev/build": "4.5.3",

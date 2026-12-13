@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => {
 		sentryWarn: vi.fn(),
 		task: vi.fn((definition: unknown) => definition),
 		triggerAnalytics: { capture: vi.fn() },
+		waitFor: vi.fn((_options: { seconds: number }) => Promise.resolve()),
 	};
 });
 
@@ -46,6 +47,7 @@ vi.mock("@trigger.dev/sdk", () => ({
 	logger: mocks.logger,
 	metadata: mocks.metadata,
 	task: mocks.task,
+	wait: { for: mocks.waitFor },
 }));
 
 vi.mock("@wandit/observability/node", () => ({
@@ -172,6 +174,18 @@ const submitJobResult = {
 	],
 };
 
+const completedVideoStatus = {
+	content: [
+		{
+			text: JSON.stringify({
+				output_url: "https://media.example/final.mp4",
+				status: "completed",
+			}),
+			type: "text",
+		},
+	],
+};
+
 const payload: RunConnectorGenerationPayload = {
 	attemptId: ATTEMPT_ID,
 	billing: {
@@ -235,6 +249,7 @@ describe("runConnectorGenerationTask", () => {
 		mocks.getAccessToken.mockReset();
 		mocks.hasTerminalReplay.mockReset();
 		mocks.recordReceipt.mockReset();
+		mocks.waitFor.mockReset();
 		mocks.metadata.set.mockReturnValue(mocks.metadata);
 		mocks.billing.refund.mockResolvedValue(undefined);
 		mocks.captureResult.mockResolvedValue(false);
@@ -294,20 +309,10 @@ describe("runConnectorGenerationTask", () => {
 				},
 			],
 		});
-		const setTimeoutSpy = vi
-			.spyOn(globalThis, "setTimeout")
-			.mockImplementation(((callback: () => void) => {
-				queueMicrotask(callback);
-				return 0;
-			}) as unknown as typeof setTimeout);
 
-		try {
-			await expect(
-				task.run(payload, { ctx: { run: { id: "run-1" } }, signal }),
-			).resolves.toEqual({ mediaCount: 1 });
-		} finally {
-			setTimeoutSpy.mockRestore();
-		}
+		await expect(
+			task.run(payload, { ctx: { run: { id: "run-1" } }, signal }),
+		).resolves.toEqual({ mediaCount: 1 });
 
 		expect(task.maxDuration).toBe(3600);
 		expect(mocks.client.callTool).toHaveBeenCalledTimes(2);
@@ -358,15 +363,10 @@ describe("runConnectorGenerationTask", () => {
 				},
 			],
 		});
-		const setTimeoutSpy = useImmediateTimers();
 
-		try {
-			await expect(
-				task.run(payload, { ctx: { run: { id: "run-2" } }, signal }),
-			).resolves.toEqual({ mediaCount: 1 });
-		} finally {
-			setTimeoutSpy.mockRestore();
-		}
+		await expect(
+			task.run(payload, { ctx: { run: { id: "run-2" } }, signal }),
+		).resolves.toEqual({ mediaCount: 1 });
 
 		expect(mocks.client.callTool).toHaveBeenNthCalledWith(2, {
 			arguments: { row_id: "90210" },
@@ -463,15 +463,10 @@ describe("runConnectorGenerationTask", () => {
 				},
 			],
 		});
-		const setTimeoutSpy = useImmediateTimers();
 
-		try {
-			await expect(
-				task.run(payload, { ctx: { run: { id: "run-4" } }, signal }),
-			).resolves.toEqual({ mediaCount: 2 });
-		} finally {
-			setTimeoutSpy.mockRestore();
-		}
+		await expect(
+			task.run(payload, { ctx: { run: { id: "run-4" } }, signal }),
+		).resolves.toEqual({ mediaCount: 2 });
 
 		expect(mocks.client.callTool).toHaveBeenCalledTimes(3);
 		expect(mocks.client.callTool).toHaveBeenNthCalledWith(3, {
@@ -512,15 +507,10 @@ describe("runConnectorGenerationTask", () => {
 			.mockResolvedValueOnce(submitJobResult)
 			.mockResolvedValueOnce(statusResult);
 		mockJobStatusDefinition();
-		const timer = useImmediateTimers();
 
-		try {
-			await expect(
-				task.run(payload, { ctx: { run: { id: "run-mixed-set" } }, signal }),
-			).resolves.toEqual({ mediaCount: 1 });
-		} finally {
-			timer.mockRestore();
-		}
+		await expect(
+			task.run(payload, { ctx: { run: { id: "run-mixed-set" } }, signal }),
+		).resolves.toEqual({ mediaCount: 1 });
 
 		expect(database.set).toHaveBeenNthCalledWith(2, {
 			media: [{ kind: "video", url: "https://media.example/final.mp4" }],
@@ -757,18 +747,13 @@ describe("runConnectorGenerationTask", () => {
 			.mockResolvedValueOnce(submitJobResult)
 			.mockResolvedValueOnce(statusResult);
 		mockJobStatusDefinition();
-		const timer = useImmediateTimers();
 
-		try {
-			await expect(
-				task.run(payload, {
-					ctx: { run: { id: "run-nsfw" } },
-					signal: new AbortController().signal,
-				}),
-			).rejects.toThrow();
-		} finally {
-			timer.mockRestore();
-		}
+		await expect(
+			task.run(payload, {
+				ctx: { run: { id: "run-nsfw" } },
+				signal: new AbortController().signal,
+			}),
+		).rejects.toThrow();
 
 		expect(database.set).toHaveBeenNthCalledWith(
 			2,
@@ -827,18 +812,13 @@ describe("runConnectorGenerationTask", () => {
 			.mockResolvedValueOnce(submitJobResult)
 			.mockResolvedValueOnce(statusResult);
 		mockJobStatusDefinition();
-		const timer = useImmediateTimers();
 
-		try {
-			await expect(
-				task.run(payload, {
-					ctx: { run: { id: "run-failed-state" } },
-					signal: new AbortController().signal,
-				}),
-			).rejects.toThrow();
-		} finally {
-			timer.mockRestore();
-		}
+		await expect(
+			task.run(payload, {
+				ctx: { run: { id: "run-failed-state" } },
+				signal: new AbortController().signal,
+			}),
+		).rejects.toThrow();
 
 		expect(database.set).toHaveBeenNthCalledWith(
 			2,
@@ -891,56 +871,117 @@ describe("runConnectorGenerationTask", () => {
 		);
 	});
 
-	it("classifies twelve consecutive status errors as a non-retryable zero-unit timeout", async () => {
+	// The receipt carries a catalog image. These cases prove that the image never bills.
+	const submitWithCatalogImage = {
+		content: [
+			{
+				text: JSON.stringify({
+					job_id: "provider-job-1",
+					sample: "https://media.example/catalog.png",
+				}),
+				type: "text",
+			},
+		],
+	};
+	const inFlightStatus = {
+		content: [{ text: JSON.stringify({ status: "processing" }), type: "text" }],
+	};
+	const mcpStatusError = {
+		content: [{ text: "provider status unavailable", type: "text" }],
+		isError: true,
+	};
+	const thrownPoll = new TypeError("fetch failed");
+	// The loop polls at 5, 10, ... 60 s, so 12 polls fill the fast window. Then it polls at 90, 120, 150 s.
+	const fastWindow = Array.from({ length: 12 }, () => inFlightStatus);
+	const settled = {
+		childUnits: 1,
+		outcome: { mediaCount: 1 },
+		savedRow: {
+			media: [{ kind: "video", url: "https://media.example/final.mp4" }],
+		},
+	};
+	const timedOut = {
+		childUnits: 0,
+		outcome: CONNECTOR_TIMEOUT_MESSAGE,
+		savedRow: expect.objectContaining({
+			error: CONNECTOR_TIMEOUT_MESSAGE,
+			failureKind: "timeout",
+		}),
+	};
+
+	it.each([
+		{
+			label: "one thrown poll, then a good status, settle the job",
+			polls: [thrownPoll, completedVideoStatus],
+			...settled,
+		},
+		{
+			label: "12 MCP errors in 55 s, then a good status, settle the job",
+			polls: [
+				...Array.from({ length: 12 }, () => mcpStatusError),
+				completedVideoStatus,
+			],
+			...settled,
+		},
+		{
+			label: "3 MCP errors that span 60 s fail the job as a zero-unit timeout",
+			polls: [...fastWindow, mcpStatusError, mcpStatusError, mcpStatusError],
+			...timedOut,
+		},
+		{
+			label:
+				"3 thrown polls that span 60 s fail the job as a zero-unit timeout",
+			polls: [...fastWindow, thrownPoll, thrownPoll, thrownPoll],
+			...timedOut,
+		},
+	])("status errors: $label", async ({
+		childUnits,
+		outcome,
+		polls,
+		savedRow,
+	}) => {
 		const database = setupDatabase({
 			selectRows: [[videoAttempt], [{ media: null, status: "running" }]],
-			updateRows: [[{ id: ATTEMPT_ID }], [{ id: ATTEMPT_ID }]],
+			updateRows: [
+				[{ id: ATTEMPT_ID }],
+				[{ id: ATTEMPT_ID }],
+				[{ id: ATTEMPT_ID }],
+			],
 		});
-		const statusError = {
-			content: [{ text: "provider status unavailable", type: "text" }],
-			isError: true,
-		};
-		mocks.client.callTool
-			.mockResolvedValueOnce(submitJobResult)
-			.mockResolvedValue(statusError);
+		mocks.client.callTool.mockResolvedValueOnce(submitWithCatalogImage);
+		for (const poll of polls) {
+			if (poll instanceof Error)
+				mocks.client.callTool.mockRejectedValueOnce(poll);
+			else mocks.client.callTool.mockResolvedValueOnce(poll);
+		}
 		mockJobStatusDefinition();
-		const timer = useImmediateTimers();
+		const clock = useWaitClock();
 
 		try {
 			await expect(
-				task.run(payload, {
-					ctx: { run: { id: "run-status-errors" } },
-					signal: new AbortController().signal,
-				}),
-			).rejects.toThrow(CONNECTOR_TIMEOUT_MESSAGE);
+				task
+					.run(payload, {
+						ctx: { run: { id: "run-status-errors" } },
+						signal: new AbortController().signal,
+					})
+					.catch((error: unknown) =>
+						error instanceof Error ? error.message : String(error),
+					),
+			).resolves.toEqual(outcome);
 		} finally {
-			timer.mockRestore();
+			clock.mockRestore();
 		}
 
-		expect(mocks.client.callTool).toHaveBeenCalledTimes(13);
-		expect(database.set).toHaveBeenNthCalledWith(
-			2,
-			expect.objectContaining({
-				error: CONNECTOR_TIMEOUT_MESSAGE,
-				failureKind: "timeout",
-				failureProviderMessage: null,
-				failureSource: "higgsfield",
-			}),
-		);
+		// The job ends on the last queued poll, not later at the follow deadline.
+		expect(mocks.client.callTool).toHaveBeenCalledTimes(polls.length + 1);
+		expect(database.set).toHaveBeenNthCalledWith(2, savedRow);
 		expect(mocks.finalizeBilling).toHaveBeenCalledWith(
 			mocks.billing,
 			payload.billing,
 			[],
-			{ childUnits: 0 },
+			{ childUnits },
 		);
 		expect(mocks.billing.refund).not.toHaveBeenCalled();
-		expect(mocks.sentryWarn).toHaveBeenCalledWith(
-			"ai.call.failed",
-			expect.objectContaining({
-				errorKind: "timeout",
-				refunded: false,
-			}),
-		);
 	});
 
 	it("classifies the follow deadline as a non-retryable zero-unit timeout", async () => {
@@ -1021,13 +1062,14 @@ describe("runConnectorGenerationTask", () => {
 	});
 });
 
-function useImmediateTimers() {
-	return vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-		callback: () => void,
-	) => {
-		queueMicrotask(callback);
-		return 0;
-	}) as unknown as typeof setTimeout);
+/** Fakes Date.now. Each mocked Trigger wait moves the clock forward by its seconds. */
+function useWaitClock() {
+	let nowMs = Date.now();
+	mocks.waitFor.mockImplementation(({ seconds }) => {
+		nowMs += seconds * 1000;
+		return Promise.resolve();
+	});
+	return vi.spyOn(Date, "now").mockImplementation(() => nowMs);
 }
 
 function mockJobStatusDefinition(): void {

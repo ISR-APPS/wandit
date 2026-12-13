@@ -12,7 +12,17 @@ import {
 	type PublishGateFinding,
 	type SuspendedReasonCode,
 } from "@wandit/contracts";
-import { and, desc, eq, inArray, lt } from "@wandit/db";
+import {
+	alias,
+	and,
+	desc,
+	eq,
+	inArray,
+	lt,
+	notInArray,
+	or,
+	sql,
+} from "@wandit/db";
 import { appBuilds } from "@wandit/db/schema/app-builds";
 import { deployments } from "@wandit/db/schema/deployments";
 import { projects } from "@wandit/db/schema/projects";
@@ -69,6 +79,8 @@ export type AppBuildTransition =
 			fileCount: number;
 			/** Total bytes of the build output. */
 			bytes: number;
+			/** Gzip size in bytes of the R2 object. Null on a rollback, which stores no object. */
+			storedBytes: number | null;
 			/** The findings that did not block: `warn` findings and overridden ones. */
 			gateFindings: PublishGateFinding[];
 	  }
@@ -334,6 +346,65 @@ export class AppPublishRepository {
 			.limit(limit);
 	}
 
+	/**
+	 * Ids of at most 100 builds of a project with an R2 output that no rollback
+	 * target uses. A rollback target is one of the newest `keepDeployments` app
+	 * deployments or a live row. The publish run calls it after the promote, so
+	 * the active deployment is the newest row. A rollback row keeps its source output.
+	 */
+	async listPrunableStoredBuilds(
+		projectId: string,
+		keepDeployments: number,
+	): Promise<string[]> {
+		const newestDeployments = this.db
+			.select({ buildId: deployments.buildId })
+			.from(deployments)
+			.where(
+				and(eq(deployments.projectId, projectId), eq(deployments.kind, "app")),
+			)
+			.orderBy(desc(deployments.createdAt), desc(deployments.id))
+			.limit(keepDeployments);
+		const keptBuild = alias(appBuilds, "kept_build");
+		// The coalesce is never null, so the `not in` below never turns null.
+		const keptOutputs = this.db
+			.select({
+				buildId: sql<string>`coalesce(${keptBuild.sourceBuildId}, ${keptBuild.id})`,
+			})
+			.from(keptBuild)
+			.where(
+				or(
+					inArray(keptBuild.id, newestDeployments),
+					// A live row can have no deployment row yet. It uploads its own
+					// output, or the output of its rollback source, soon.
+					and(
+						eq(keptBuild.projectId, projectId),
+						inArray(keptBuild.status, [...liveAppBuildStatuses]),
+					),
+				),
+			);
+		const rows = await this.db
+			.select({ id: appBuilds.id })
+			.from(appBuilds)
+			.where(
+				and(
+					eq(appBuilds.projectId, projectId),
+					sql`${appBuilds.storedBytes} is not null`,
+					notInArray(appBuilds.id, keptOutputs),
+				),
+			)
+			// LIMIT: 100 outputs per publish, so the prune under the live index stays short. Upgrade: a sweep task.
+			.limit(100);
+		return rows.map((row) => row.id);
+	}
+
+	/** Sets `stored_bytes` to null after the prune deleted the R2 object, so the hosting meter stops billing it. */
+	async clearStoredBytes(buildId: string): Promise<void> {
+		await this.db
+			.update(appBuilds)
+			.set({ storedBytes: null })
+			.where(eq(appBuilds.id, buildId));
+	}
+
 	/** The project columns of one publish run, or null when no row exists. */
 	async findProject(projectId: string): Promise<PublishProjectRow | null> {
 		const [row] = await this.db
@@ -368,6 +439,7 @@ function transitionColumns(
 				fileCount: change.fileCount,
 				gateFindings: change.gateFindings,
 				status: "uploading",
+				storedBytes: change.storedBytes,
 			};
 		case "published":
 			return { completedAt: new Date(), status: "published" };

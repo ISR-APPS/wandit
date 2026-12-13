@@ -10,6 +10,8 @@ import {
 } from "./preview";
 import {
 	base64UrlEncode,
+	decryptPreviewUpToken,
+	encryptPreviewUpToken,
 	previewFrameIdFor,
 	signPreviewToken,
 	verifyPreviewToken,
@@ -137,6 +139,34 @@ describe("verifyPreviewToken", () => {
 		await expect(
 			verifyPreviewToken(TOKEN, "", CLAIMS.exp - 1),
 		).rejects.toThrow();
+	});
+});
+
+describe("preview upToken encryption", () => {
+	it("round trips an upstream port token and hides plaintext from the signed token", async () => {
+		const secret = "boat_tok_secret_value_12345";
+		const ciphertext = await encryptPreviewUpToken(secret, KEY);
+		const signed = await signPreviewToken(
+			{ ...CLAIMS, upToken: ciphertext },
+			KEY,
+		);
+		const [payloadPart = ""] = signed.split(".");
+		const payloadText = atob(
+			payloadPart.replaceAll("-", "+").replaceAll("_", "/"),
+		);
+
+		expect(payloadText).not.toContain(secret);
+		expect(await decryptPreviewUpToken(ciphertext, KEY)).toBe(secret);
+	});
+
+	it("returns null on a wrong key or tampered ciphertext", async () => {
+		const ciphertext = await encryptPreviewUpToken("boat_tok_123", KEY);
+
+		expect(await decryptPreviewUpToken(ciphertext, "other-key")).toBeNull();
+		expect(
+			await decryptPreviewUpToken(flipFirstChar(ciphertext), KEY),
+		).toBeNull();
+		expect(await decryptPreviewUpToken("short", KEY)).toBeNull();
 	});
 });
 

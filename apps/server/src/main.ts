@@ -80,34 +80,58 @@ async function bootstrap() {
 				done(null, body);
 			},
 		);
-	// Fastify accepts 1 MiB of JSON by default, and every route keeps that limit
-	// except feedback: its screenshot data URL alone can reach 2.6 MB. The V2
-	// LLM proxy routes get 4 MiB too: a builder prompt with cache_control
-	// blocks can exceed 1 MiB. The app AI gateway route gets 4 MiB too: an app
-	// sends images as data URLs. The V1 AI chat stream gets 4 MiB too. The web
-	// and native apps send the full chat history with each message, and long
-	// chats pass 1 MiB. Nest registers the controller routes in
-	// `app.init()`, which `app.listen()` calls below, so this hook is in place
-	// before the routes are added.
-	// LIMIT: a chat above 4 MiB still gets 413. Upgrade: the server builds the
+	// Fastify accepts 1 MiB of JSON by default, and ordinary API routes keep that
+	// limit. The V2 LLM proxy routes get 20 MiB so multi-screenshot, PDF, and
+	// long-context builder turns do not fail with 413. Feedback, the app AI
+	// gateway, and the V1 AI chat stream get 4 MiB for screenshots and full
+	// chat histories. Nest registers the controller routes in `app.init()`,
+	// which `app.listen()` calls below, so this hook is in place first.
+	// LIMIT: a V1 chat above 4 MiB still gets 413. Upgrade: the server builds the
 	// history from the database (branch feat/v1-chat-compaction).
 	adapter.getInstance().addHook("onRoute", (route) => {
 		const methods = Array.isArray(route.method) ? route.method : [route.method];
+		const isLlmProxyRoute =
+			route.url === appBuilderRoutes.llmProxyMessages ||
+			route.url === appBuilderRoutes.llmProxyCountTokens;
 		const isLargeBodyRoute =
 			route.url === feedbackRoutes.create ||
-			route.url === appBuilderRoutes.llmProxyMessages ||
-			route.url === appBuilderRoutes.llmProxyCountTokens ||
 			route.url === appBuilderRoutes.appAiChatCompletions ||
 			// Fastify reports the route pattern, so the constant gets the param name.
 			route.url === aiChatRoutes.stream(":chatId");
 
-		if (methods.includes("POST") && isLargeBodyRoute) {
+		if (methods.includes("POST") && isLlmProxyRoute) {
+			// Builder turns carry screenshots, PDFs, and long context blocks.
+			route.bodyLimit = 20 * 1024 * 1024;
+		} else if (methods.includes("POST") && isLargeBodyRoute) {
 			route.bodyLimit = 4 * 1024 * 1024;
 		}
 		// MCP `apply_changes` sends up to 2 MiB of file text. JSON escaping and the
 		// JSON-RPC envelope add to it, so the route gets 3 MiB.
 		if (methods.includes("POST") && route.url === mcpRoutes.endpoint) {
 			route.bodyLimit = 3 * 1024 * 1024;
+		}
+		// Security: the query of these routes holds a signed video token. The
+		// request log keeps only the method and the path.
+		const isVideoTokenRoute =
+			route.url === appBuilderRoutes.appAiVideoCallback ||
+			route.url === appBuilderRoutes.appAiVideoStatus ||
+			route.url === appBuilderRoutes.appAiVideoContent;
+		if (isVideoTokenRoute) {
+			// Fastify reads `logSerializers` on a route, but its route type does not list it.
+			Object.assign(route, {
+				logSerializers: {
+					req: (request: { method: string; url: string }) => {
+						const queryStart = request.url.indexOf("?");
+						return {
+							method: request.method,
+							url:
+								queryStart === -1
+									? request.url
+									: request.url.slice(0, queryStart),
+						};
+					},
+				},
+			});
 		}
 	});
 	// All API routes start with `/api`, for example `/api/v1/chats/...`.

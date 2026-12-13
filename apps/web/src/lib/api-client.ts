@@ -3,10 +3,9 @@
  *
  * In the AI chat flow, feature service files such as
  * features/workspace/api/chat.services.ts import `apiClient` from here, then call
- * the NestJS API's JSON endpoints for "find my chat", "load messages", and
- * "send this user message". The live assistant reply is different: it streams
- * over EventSource/SSE directly from use-project-chat.tsx, because streams do
- * not use the normal JSON response envelope.
+ * the NestJS API's JSON endpoints for "find my chat" and "load messages".
+ * The live assistant reply is different: use-ai-chat.ts streams it directly,
+ * because streams do not use the normal JSON response envelope.
  *
  * This file intentionally contains no logic of its own. It re-exports the safe
  * shared client from api-service.ts and the normalized error helpers from

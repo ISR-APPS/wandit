@@ -97,9 +97,15 @@ export * from "./push-tokens";
 // Mobile push-notification device tokens.
 // V2 provider sandbox lifecycle.
 export * from "./sandbox-sessions";
+// V2 security scan reports, one per `security_scan` turn.
+export * from "./security-scans";
 // Story-link campaign and click analytics tables.
 export * from "./story-links";
+// Trophies that each user unlocked.
+export * from "./trophies";
 // Authenticated-user daily activity analytics.
 export * from "./user-activity";
 // Signup acquisition attribution.
 export * from "./user-attributions";
+// User referral program: invite codes and referred friends.
+export * from "./user-referrals";

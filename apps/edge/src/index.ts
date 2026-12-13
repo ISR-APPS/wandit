@@ -74,40 +74,137 @@ function pointerKey(host: string): string {
 	return `domain:${host}`;
 }
 
-/** 10 s: a publish, a suspend, or an unpublish reaches every isolate within this time. */
+/** 10 s. How long one isolate keeps a pointer in memory, on top of the KV edge cache. */
 const POINTER_CACHE_TTL_MS = 10_000;
-/** Past this many hosts the isolate forgets all of them instead of growing. */
+/**
+ * 60 s, the KV minimum. workerd rejects a lower value with a 400. KV caches a miss for this time too.
+ * So a publish, a suspend, or an unpublish reaches every isolate in about 70 s.
+ */
+const POINTER_KV_CACHE_TTL_SEC = 60;
+/** Max entries per isolate LRU cache (live pointers and 404 misses stay separate). */
 const POINTER_CACHE_MAX_HOSTS = 1_000;
 
-type PointerCacheEntry = {
-	/** The KV value, or null when KV has no key for the host (a miss). */
-	pointer: HostPointer | null;
+type PointerHitCacheEntry = {
+	/** The resolved KV pointer for a live host. */
+	pointer: HostPointer;
 	/** Unix ms after which the entry is stale. */
 	expiresAt: number;
 };
 
-// LIMIT: one map per isolate, at most 1,000 hosts. Upgrade: an LRU map.
-const pointerCache = new Map<string, PointerCacheEntry>();
+// Cache: separate hit and miss LRU maps ensure a 404 host flood never flushes live pointers.
+// LIMIT: 1,000 live hosts and 1,000 misses per isolate. Upgrade: tune caps if isolate traffic grows.
+const pointerHitCache = new Map<string, PointerHitCacheEntry>();
+const pointerMissCache = new Map<string, number>();
 
-/** Reads `domain:{host}` from KV. A hit and a miss both stay in isolate memory for 10 s. */
+function readLruEntry<T>(
+	cache: Map<string, T>,
+	key: string,
+	isFresh: (entry: T) => boolean,
+): T | undefined {
+	const entry = cache.get(key);
+	if (entry === undefined) {
+		return undefined;
+	}
+	if (!isFresh(entry)) {
+		cache.delete(key);
+		return undefined;
+	}
+	// Refresh insertion order so active hosts stay at the newest slot.
+	cache.delete(key);
+	cache.set(key, entry);
+	return entry;
+}
+
+function writeLruEntry<T>(
+	cache: Map<string, T>,
+	key: string,
+	entry: T,
+	maxEntries: number,
+): void {
+	cache.delete(key);
+	if (cache.size >= maxEntries) {
+		const oldest = cache.keys().next();
+		if (!oldest.done) {
+			cache.delete(oldest.value);
+		}
+	}
+	cache.set(key, entry);
+}
+
+/** Reads `domain:{host}` from KV. Hits and misses each stay in bounded isolate LRU memory for 10 s. */
 async function readPointer(
 	env: Env,
 	host: string,
 ): Promise<HostPointer | null> {
 	const now = Date.now();
-	const cached = pointerCache.get(host);
-	if (cached !== undefined && cached.expiresAt > now) {
-		return cached.pointer;
+	const cachedHit = readLruEntry(
+		pointerHitCache,
+		host,
+		(entry) => entry.expiresAt > now,
+	);
+	if (cachedHit !== undefined) {
+		return cachedHit.pointer;
+	}
+	const cachedMiss = readLruEntry(
+		pointerMissCache,
+		host,
+		(expiresAt) => expiresAt > now,
+	);
+	if (cachedMiss !== undefined) {
+		return null;
 	}
 	const pointer = await env.PTR.get<HostPointer>(pointerKey(host), {
-		cacheTtl: 60,
+		cacheTtl: POINTER_KV_CACHE_TTL_SEC,
 		type: "json",
 	});
-	if (pointerCache.size >= POINTER_CACHE_MAX_HOSTS) {
-		pointerCache.clear();
+	const expiresAt = now + POINTER_CACHE_TTL_MS;
+	if (pointer === null) {
+		pointerHitCache.delete(host);
+		writeLruEntry(pointerMissCache, host, expiresAt, POINTER_CACHE_MAX_HOSTS);
+	} else {
+		pointerMissCache.delete(host);
+		writeLruEntry(
+			pointerHitCache,
+			host,
+			{ pointer, expiresAt },
+			POINTER_CACHE_MAX_HOSTS,
+		);
 	}
-	pointerCache.set(host, { pointer, expiresAt: now + POINTER_CACHE_TTL_MS });
 	return pointer;
+}
+
+// Security: on *.wandit.app, strip Domain= targeting wandit.app or a parent domain
+// so a user app cannot plant cross-subdomain cookies on the shared zone.
+function stripZoneCookieDomain(setCookie: string): string {
+	const parts = setCookie.split(";");
+	const kept: string[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i];
+		if (part === undefined) {
+			continue;
+		}
+		if (i === 0) {
+			kept.push(part);
+			continue;
+		}
+		const eq = part.indexOf("=");
+		if (eq !== -1 && part.slice(0, eq).trim().toLowerCase() === "domain") {
+			const target = part
+				.slice(eq + 1)
+				.trim()
+				.replace(/^\.+|\.+$/g, "")
+				.toLowerCase();
+			if (
+				target === "" ||
+				target === SITES_ZONE ||
+				SITES_ZONE.endsWith(`.${target}`)
+			) {
+				continue;
+			}
+		}
+		kept.push(part);
+	}
+	return kept.join(";");
 }
 
 function isLocalProbeHost(host: string): boolean {
@@ -177,26 +274,24 @@ async function serve(
 		});
 	}
 
-	// Apex custom domains redirect to www BEFORE any KV lookup — no apex
-	// pointer key ever exists (registrar-side forwarding does the same for
-	// purchased domains; this covers customers who point the apex at us).
-	if (!host.endsWith(`.${SITES_ZONE}`) && !host.startsWith("www.")) {
-		return Response.redirect(
-			`https://www.${host}${url.pathname}${url.search}`,
-			301,
-		);
-	}
-
+	// Check KV before redirecting so custom domains mapped directly in KV serve as-is.
 	const pointer = await readPointer(env, host);
 
 	if (!pointer?.projectId) {
+		// Unmapped bare or non-www custom domains redirect to www.
+		if (!host.endsWith(`.${SITES_ZONE}`) && !host.startsWith("www.")) {
+			return Response.redirect(
+				`https://www.${host}${url.pathname}${url.search}`,
+				301,
+			);
+		}
 		return htmlResponse(notFoundPage(), 404);
 	}
 
 	// A V2 app owns its methods, paths, and cache headers: no 405 and no
 	// caches.default on this path. A pointer without `kind` is a V1 page.
 	if (pointer.kind === "app") {
-		return serveV2App(request, env, pointer);
+		return serveV2App(request, env, pointer, host);
 	}
 
 	return serveV1Page(request, env, ctx, pointer);
@@ -276,12 +371,14 @@ async function serveV1Page(
 /**
  * The V2 path: the user Worker of the app answers the request as the
  * visitor sent it. Its answer streams back with its own status, body, and
- * headers; only two safety headers fill in when the app sets none.
+ * headers; two safety headers fill in when absent, and zone-scoped cookie
+ * domains are stripped on `*.wandit.app`.
  */
 async function serveV2App(
 	request: Request,
 	env: Env,
 	pointer: HostPointer,
+	host: string,
 ): Promise<Response> {
 	// A suspended app never runs: the answer comes before any dispatch.
 	if (pointer.status === "suspended") {
@@ -322,8 +419,17 @@ async function serveV2App(
 	}
 
 	// The app owns its headers, including CSP. A fetch Response has immutable
-	// headers, so copy them before the two safety headers fill in.
+	// headers, so copy them before applying safety headers and cookie rules.
 	const headers = new Headers(upstream.headers);
+	if (host.endsWith(`.${SITES_ZONE}`)) {
+		const cookies = headers.getSetCookie();
+		if (cookies.length > 0) {
+			headers.delete("set-cookie");
+			for (const cookie of cookies) {
+				headers.append("set-cookie", stripZoneCookieDomain(cookie));
+			}
+		}
+	}
 	if (!headers.has("x-content-type-options")) {
 		headers.set("x-content-type-options", "nosniff");
 	}

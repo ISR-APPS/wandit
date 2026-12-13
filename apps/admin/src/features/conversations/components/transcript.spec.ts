@@ -131,6 +131,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 30,
 				reasoningTokens: 10,
+				rowKind: "generation",
 			}),
 			aiCall({
 				cacheReadTokens: 120,
@@ -141,6 +142,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 20,
 				reasoningTokens: 5,
+				rowKind: "generation",
 			}),
 			aiCall({
 				id: "33333333-3333-4333-8333-333333333333",
@@ -181,6 +183,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 30,
 				reasoningTokens: 10,
+				rowKind: "generation",
 			}),
 			aiCall({
 				cacheReadTokens: 120,
@@ -191,6 +194,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 20,
 				reasoningTokens: 5,
+				rowKind: "generation",
 			}),
 		]);
 
@@ -223,6 +227,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 30,
 				reasoningTokens: 10,
+				rowKind: "generation",
 				totalTokens: 150,
 			}),
 			aiCall({
@@ -234,6 +239,7 @@ describe("Transcript usage", () => {
 				messageId: "user-1",
 				outputTokens: 20,
 				reasoningTokens: 5,
+				rowKind: "generation",
 				totalTokens: 200,
 			}),
 		]);
@@ -246,6 +252,23 @@ describe("Transcript usage", () => {
 			outputTokens: 50,
 			reasoningTokens: 15,
 			totalTokens: 350,
+		});
+	});
+
+	it("keeps provider receipts out of the message cost", () => {
+		const grouped = groupCallsByMessageId([
+			aiCall({ costUsd: 0.04, creditsCenti: 125, messageId: "user-1" }),
+			aiCall({
+				costUsd: 0.04,
+				id: "22222222-2222-4222-8222-222222222222",
+				messageId: "user-1",
+				rowKind: "provider_call",
+			}),
+		]);
+
+		expect(grouped.get("user-1")).toMatchObject({
+			callCount: 1,
+			costUsd: 0.04,
 		});
 	});
 
@@ -434,6 +457,14 @@ function aiCall(overrides: Partial<AiCall> = {}): AiCall {
 		provider: "anthropic",
 		reasoningTokens: null,
 		totalTokens: null,
+		rowKind: "event",
+		status: "settled",
+		costProvenance: null,
+		projectId: null,
+		projectName: null,
+		chatId: null,
+		turnId: null,
+		providerRefs: [],
 		...overrides,
 	};
 }

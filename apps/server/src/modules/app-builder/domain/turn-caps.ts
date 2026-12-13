@@ -5,8 +5,8 @@
  */
 
 /**
- * Default per-turn cap in centi-credits: 10,000 credits = $320 of provider
- * cost at $0.032/credit. Zack's choice: a full first build on Opus 5.5 cost
+ * Default per-turn cap in centi-credits: 10,000 credits = $350 of provider
+ * cost at $0.035/credit. Zack's choice: a full first build on Opus 5.5 cost
  * more than the old 50-credit cap and failed mid-turn. The LLM proxy daily
  * cap per user (`LLM_PROXY_DAILY_USER_CAP_USD`) still applies. A
  * `project_cost_caps.perTurnCapCredits` row overrides this default.

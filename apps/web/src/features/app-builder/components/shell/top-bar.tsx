@@ -1,17 +1,17 @@
 /**
  * The two halves of the top bar of the app builder. ProjectBar holds the
  * project controls: back link, project menu, version history, and the chat
- * expand button. WorkBar holds the view switcher, the Share button, the
- * Publish popover, and the user menu. A project viewer sees History without
- * Restore, and no Publish.
+ * expand button. WorkBar holds the view switcher, the referral button,
+ * the Share button, the Publish popover, and the user menu. A project viewer
+ * sees History without Restore, and no Publish.
  * It shows no credit balance. Billing opens from the user menu.
  * The preview controls live in the bar of each preview card.
  * Rendered by pages/app-builder-page.tsx, which owns every value shown
  * here and places each half over its card.
  */
 
-import { CodeIcon } from "@phosphor-icons/react/Code";
 import { EyeIcon } from "@phosphor-icons/react/Eye";
+import { GiftIcon } from "@phosphor-icons/react/Gift";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
 import { SquaresFourIcon } from "@phosphor-icons/react/SquaresFour";
 import { Link } from "@tanstack/react-router";
@@ -21,11 +21,15 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@wandit/ui/components/tooltip";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Spark } from "@/components/logo";
 import { UserMenu } from "@/features/auth";
 import { hasProjectRole, ShareButton } from "@/features/project-sharing";
+import {
+	ReferralDialog,
+	useUserReferralsEnabled,
+} from "@/features/user-referrals";
 import { useTranslation } from "@/lib/i18n";
 import type { AppProject } from "../../api/dto";
 import type { BuilderView } from "../../lib/constants";
@@ -60,12 +64,12 @@ export function ProjectBar({
 	return (
 		// On phones it grows, so the work controls sit at the end. From md it keeps its width, and a long name truncates.
 		<div className="flex min-w-0 flex-1 items-center gap-2 md:flex-initial">
-			{/* The brand tile of the dashboard sidebar is the way back. */}
+			{/* The brand tile of the dashboard sidebar is the way back. It stays night in dark mode. There the key shadow is off, and a faint ring draws the edge. */}
 			{/* On phones the project menu's "All projects" item is the way back, so the tile hides. */}
 			<IconAction label={t("appBuilder.topBar.backToDashboard")}>
 				<Link
 					to="/dashboard"
-					className="group/logo hidden size-8 shrink-0 place-items-center rounded-[10px] bg-night outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:grid dark:ring-1 dark:ring-white/10"
+					className="group/logo hidden size-8 shrink-0 place-items-center rounded-[10px] bg-night shadow-key outline-none focus-visible:ring-2 focus-visible:ring-ring/50 sm:grid dark:shadow-none dark:ring-1 dark:ring-white/10"
 				>
 					<Spark className="size-4.5 text-spark transition-transform duration-500 ease-out group-hover/logo:rotate-90 motion-reduce:transition-none" />
 				</Link>
@@ -106,7 +110,7 @@ export function ProjectBar({
 export type WorkBarProps = {
 	/** The open project, from appProjectQuery in the page. */
 	project: AppProject;
-	/** The open view: `preview`, `code`, or `more`. The page reads it from `?view=` of the URL. */
+	/** The open view: `preview` or `more`. The page reads it from `?view=` of the URL. */
 	view: BuilderView;
 	/** Writes the picked view to `?view=` of the URL. The view switcher calls it. */
 	onChangeView: (view: BuilderView) => void;
@@ -128,6 +132,7 @@ export function WorkBar({
 		<div className="flex shrink-0 items-center gap-2 md:min-w-0 md:flex-1">
 			<ViewSwitcher view={view} onChangeView={onChangeView} />
 			<div className="ms-auto flex shrink-0 items-center gap-2">
+				<ReferralEntry />
 				{/* An older API sends no access and has no sharing routes. */}
 				{project.access === undefined ? null : (
 					<ShareButton projectId={project.id} projectName={project.name} />
@@ -146,13 +151,44 @@ export function WorkBar({
 	);
 }
 
+/** The "Earn free credits" button of the work bar. It opens the referral dialog and keeps the open state. */
+function ReferralEntry() {
+	const { t } = useTranslation();
+	const isUserReferralsEnabled = useUserReferralsEnabled();
+	const [isDialogOpen, setIsDialogOpen] = useState(false);
+
+	// Product rule: the entry shows only while the admin switch of the referral program is on.
+	if (!isUserReferralsEnabled) return null;
+
+	return (
+		<>
+			<Button
+				variant="ghost"
+				aria-label={t("userReferrals.entry.button")}
+				onClick={() => setIsDialogOpen(true)}
+				// A spark pill, the same height as the Share pill beside it.
+				// A phone row is full, so it hides there. The user menu has the same entry.
+				className="h-8 gap-2 rounded-full bg-spark/25 px-2.5 font-grotesk font-medium text-[13px] text-night hover:bg-spark/40 hover:text-night active:translate-y-px max-sm:hidden xl:px-4 dark:bg-spark/15 dark:text-foreground dark:hover:bg-spark/25 dark:hover:text-foreground"
+			>
+				<GiftIcon aria-hidden weight="fill" className="size-4" />
+				{/* Below 1280 px the bar has no room for the text, so only the icon shows. */}
+				<span className="hidden xl:inline">
+					{t("userReferrals.entry.button")}
+				</span>
+			</Button>
+			<ReferralDialog open={isDialogOpen} onOpenChange={setIsDialogOpen} />
+		</>
+	);
+}
+
 /** Props of ViewSwitcher: the same open view and change handler that WorkBar gets from the page. */
 export type ViewSwitcherProps = Pick<WorkBarProps, "view" | "onChangeView">;
 
 /**
- * The Preview, Code, and More switch at the start of the work bar. From the
+ * The Preview and More switch at the start of the work bar. From the
  * sm width, only the open view shows its label; below it, icons only. More
- * holds every project panel, the Cloud panels too. Exported for the spec.
+ * holds every project panel, the Cloud panels and the code screen too.
+ * Exported for the spec.
  */
 export function ViewSwitcher({ view, onChangeView }: ViewSwitcherProps) {
 	const { t } = useTranslation();
@@ -170,12 +206,6 @@ export function ViewSwitcher({ view, onChangeView }: ViewSwitcherProps) {
 					label: t("appBuilder.views.preview"),
 					icon: EyeIcon,
 					iconOnly: view !== "preview",
-				},
-				{
-					value: "code",
-					label: t("appBuilder.views.code"),
-					icon: CodeIcon,
-					iconOnly: view !== "code",
 				},
 				{
 					value: "more",

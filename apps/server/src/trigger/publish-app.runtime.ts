@@ -6,12 +6,14 @@
  * the output in R2, and runs the publish gates. A rollback loads a stored
  * output. Both check the slug against the phishing rules, then upload
  * through the W4P client, write the KV pointers of the slug host and of the
- * custom domains, promote the `deployments` row, write an audit row, and
- * queue the sync of the backend login URLs.
+ * custom domains, and promote the `deployments` row. Next, they delete the
+ * stored outputs in R2 that no rollback target uses, write an audit row,
+ * and queue the sync of the backend login URLs.
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import {
+	APP_PUBLISH_HISTORY_LIMIT,
 	type AppBuildErrorCode,
 	appHostPointer,
 	appWorkerConfigSchema,
@@ -45,6 +47,7 @@ import {
 	type WorkersForPlatformsApi,
 	WorkersForPlatformsError,
 } from "../modules/app-builder/infrastructure/cloudflare/workers-for-platforms.client";
+import { SAFE_GIT_CONFIG_ARGS } from "../modules/app-builder/infrastructure/git/sandbox-git";
 import type {
 	AppBackendRow,
 	AppBackendsRepository,
@@ -90,6 +93,9 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 const READ_BATCH_SIZE = 16;
 // The tail of a failed command that goes into the row for support.
 const STDERR_TAIL_LENGTH = 400;
+// Caps V8 heap at 2 GiB so install and Vite build trigger GC before the 4 GiB
+// sandbox OOM killer fires alongside the preview dev server.
+const BUILD_NODE_OPTIONS = "--max-old-space-size=2048";
 
 /** Payload of one `publish-app` run, plus the Trigger run id. */
 export type PublishAppInput = {
@@ -106,10 +112,12 @@ export type PublishAppDeps = {
 	/** The `app_builds` row, the app deployment rows, and the project row. */
 	publish: Pick<
 		AppPublishRepository,
+		| "clearStoredBytes"
 		| "findById"
 		| "findLiveDeployment"
 		| "findProject"
 		| "insertPendingDeployment"
+		| "listPrunableStoredBuilds"
 		| "transition"
 	>;
 	/** The V1 writes both kinds share: the slug check, promote, fail, and unpublish. */
@@ -133,10 +141,12 @@ export type PublishAppDeps = {
 	>;
 	/** Reads the template and the approved egress hosts that the sandbox start needs. */
 	projects: Pick<TurnProjectRepository, "findForTurn">;
-	/** R2 reads and writes of the stored output. Null when R2 is not configured: the run fails `unconfigured`. */
+	/** R2 reads, writes, and deletes of the stored outputs. Null when R2 is not configured: the run fails `unconfigured`. */
 	storage: {
 		put: (key: string, bytes: Uint8Array) => Promise<void>;
 		get: (key: string) => Promise<Uint8Array | null>;
+		/** Succeeds also when the key does not exist. */
+		delete: (key: string) => Promise<void>;
 	} | null;
 	/** The W4P client. Null without the Cloudflare env values: the run fails `unconfigured`. */
 	workers: Pick<
@@ -301,13 +311,16 @@ export async function runPublishApp(
 			});
 			return { errorCode: "gate_blocked", outcome: "blocked" };
 		}
+		// The hosting meter bills these bytes. A rollback stores no object, so
+		// it keeps null.
+		let storedBytes: number | null = null;
 		if (row.sourceBuildId === null) {
 			// The output goes to R2 before the upload, so every live deployment
 			// has a stored output that a rollback can upload again.
-			await storage.put(
-				publishedAppBuildKey(row.projectId, row.id),
-				gzipSync(JSON.stringify(output)),
-			);
+			// LIMIT: an output stored before a suspend or a lost row stays in R2, unbilled and unpruned, until the project is deleted. Upgrade: write stored_bytes at the put.
+			const stored = gzipSync(JSON.stringify(output));
+			await storage.put(publishedAppBuildKey(row.projectId, row.id), stored);
+			storedBytes = stored.byteLength;
 		}
 
 		// Security: staff can suspend the app during the build. A second read
@@ -322,6 +335,7 @@ export async function runPublishApp(
 			(await publish.transition(row.id, {
 				...stats,
 				gateFindings: findings,
+				storedBytes,
 				to: "uploading",
 			})) === null
 		) {
@@ -329,6 +343,18 @@ export async function runPublishApp(
 			return SKIPPED;
 		}
 		await goLive(deps, { live, output, project, row, routing, workers });
+		// Lock: the prune runs while this row holds the live index, so no
+		// rollback to a listed output can queue before its delete. The app is
+		// already live, so a prune error never fails the run. The next publish
+		// prunes the same outputs again.
+		try {
+			await pruneStoredBuilds(publish, storage, row.projectId);
+		} catch (error) {
+			deps.logger.warn("publish-app.prune-failed", {
+				...fields,
+				error: getErrorMessage(error),
+			});
+		}
 		if ((await publish.transition(row.id, { to: "published" })) === null) {
 			deps.logger.error("publish-app.row-ended-after-upload", fields);
 		}
@@ -414,11 +440,19 @@ async function buildInSandbox(
 	);
 	const buildDir = `${BUILD_ROOT}/${row.id}`;
 	try {
+		// Security: sandbox code can write `.git/config` and hooks; SAFE_GIT_CONFIG_ARGS disables them.
 		await mustExec(
 			sandbox,
 			"build_failed",
 			"git",
-			["worktree", "add", "--detach", buildDir, row.commitSha],
+			[
+				...SAFE_GIT_CONFIG_ARGS,
+				"worktree",
+				"add",
+				"--detach",
+				buildDir,
+				row.commitSha,
+			],
 			{ cwd: sandbox.workspaceDir, timeoutMs: COMMAND_TIMEOUT_MS },
 		);
 		await mustExec(
@@ -426,11 +460,15 @@ async function buildInSandbox(
 			"build_failed",
 			"pnpm",
 			["install", "--frozen-lockfile", "--prefer-offline"],
-			{ cwd: buildDir, timeoutMs: INSTALL_TIMEOUT_MS },
+			{
+				cwd: buildDir,
+				env: { NODE_OPTIONS: BUILD_NODE_OPTIONS },
+				timeoutMs: INSTALL_TIMEOUT_MS,
+			},
 		);
 		await mustExec(sandbox, "build_failed", "pnpm", ["run", "build"], {
 			cwd: buildDir,
-			env: buildEnv,
+			env: { ...buildEnv, NODE_OPTIONS: BUILD_NODE_OPTIONS },
 			timeoutMs: BUILD_TIMEOUT_MS,
 		});
 		return await readOutput(sandbox, `${buildDir}/dist`);
@@ -438,10 +476,14 @@ async function buildInSandbox(
 		// Best effort: a left folder costs disk only, and the next sandbox
 		// rebuild drops /tmp.
 		const removed = await sandbox
-			.exec("git", ["worktree", "remove", "--force", buildDir], {
-				cwd: sandbox.workspaceDir,
-				timeoutMs: COMMAND_TIMEOUT_MS,
-			})
+			.exec(
+				"git",
+				[...SAFE_GIT_CONFIG_ARGS, "worktree", "remove", "--force", buildDir],
+				{
+					cwd: sandbox.workspaceDir,
+					timeoutMs: COMMAND_TIMEOUT_MS,
+				},
+			)
 			.catch((error: unknown) => ({
 				exitCode: -1,
 				stderr: getErrorMessage(error),
@@ -748,6 +790,25 @@ async function syncAuthUrls(
 			error: getErrorMessage(error),
 			projectId,
 		});
+	}
+}
+
+// Deletes up to 100 R2 outputs that no rollback target uses and clears their
+// `stored_bytes`. The object goes first: a crash between the two steps
+// leaves a row that the next publish prunes again.
+// LIMIT: 20 rollback targets for every plan. Upgrade: a count per plan.
+async function pruneStoredBuilds(
+	publish: PublishAppDeps["publish"],
+	storage: NonNullable<PublishAppDeps["storage"]>,
+	projectId: string,
+): Promise<void> {
+	const buildIds = await publish.listPrunableStoredBuilds(
+		projectId,
+		APP_PUBLISH_HISTORY_LIMIT,
+	);
+	for (const buildId of buildIds) {
+		await storage.delete(publishedAppBuildKey(projectId, buildId));
+		await publish.clearStoredBytes(buildId);
 	}
 }
 

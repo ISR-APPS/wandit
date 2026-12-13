@@ -20,10 +20,16 @@ function settings(overrides: Partial<ProductSettings> = {}): ProductSettings {
 		paidSubscriptionsEnabled: false,
 		signupGrantCredits: 2000,
 		signupGrantEnabled: false,
+		starterPassRequired: false,
 		topupsEnabled: false,
 		updatedAt: "2026-08-01T10:00:00.000Z",
 		updatedByUserId: null,
+		userReferralActivationCredits: 1000,
+		userReferralFriendCredits: 1000,
+		userReferralPaidCredits: 10_000,
+		userReferralsEnabled: false,
 		v2BuilderEnabled: false,
+		v2DisabledModels: [],
 		version: 1,
 		...overrides,
 	};
@@ -212,5 +218,82 @@ describe("V2BuilderEnabledGuard", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("coalesces concurrent PostHog flag checks for the same user into one call", async () => {
+		let resolveFlag: ((value: boolean) => void) | undefined;
+		const isFeatureEnabled = vi.fn(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFlag = resolve;
+				}),
+		);
+		const analytics: Pick<AnalyticsService, "isFeatureEnabled"> = {
+			isFeatureEnabled,
+		};
+		const guard = new V2BuilderEnabledGuard(
+			settingsServiceFor(settings({ v2BuilderEnabled: true })),
+			// SAFETY: the guard only calls .isFeatureEnabled() on this dependency.
+			analytics as AnalyticsService,
+		);
+
+		const pending = Array.from({ length: 20 }, () =>
+			guard.canActivate(contextFor("user_1")),
+		);
+		// Let all 20 calls pass settingsService.get() and enter resolveFlag().
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		resolveFlag?.(true);
+		const results = await Promise.all(pending);
+
+		expect(results).toEqual(Array(20).fill(true));
+		expect(isFeatureEnabled).toHaveBeenCalledTimes(1);
+	});
+
+	it("serves the stale cached flag on a transient PostHog error after expiry", async () => {
+		vi.useFakeTimers();
+		try {
+			const isFeatureEnabled = vi
+				.fn<() => Promise<boolean | undefined>>()
+				.mockResolvedValueOnce(true)
+				.mockRejectedValueOnce(new Error("posthog timeout"));
+			const analytics: Pick<AnalyticsService, "isFeatureEnabled"> = {
+				isFeatureEnabled,
+			};
+			const guard = new V2BuilderEnabledGuard(
+				settingsServiceFor(settings({ v2BuilderEnabled: true })),
+				// SAFETY: the guard only calls .isFeatureEnabled() on this dependency.
+				analytics as AnalyticsService,
+			);
+
+			await expect(guard.canActivate(contextFor("user_1"))).resolves.toBe(true);
+			vi.advanceTimersByTime(60_001);
+			await expect(guard.canActivate(contextFor("user_1"))).resolves.toBe(true);
+			expect(isFeatureEnabled).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("evicts the oldest cache entry once the 10,000-user cap is reached", async () => {
+		const isFeatureEnabled = vi.fn(async () => true);
+		const analytics: Pick<AnalyticsService, "isFeatureEnabled"> = {
+			isFeatureEnabled,
+		};
+		const guard = new V2BuilderEnabledGuard(
+			settingsServiceFor(settings({ v2BuilderEnabled: true })),
+			// SAFETY: the guard only calls .isFeatureEnabled() on this dependency.
+			analytics as AnalyticsService,
+		);
+
+		for (let i = 0; i <= 10_000; i += 1) {
+			await guard.canActivate(contextFor(`user_${i}`));
+		}
+		expect(isFeatureEnabled).toHaveBeenCalledTimes(10_001);
+
+		// user_10000 is still cached; user_0 was evicted as the oldest entry.
+		await guard.canActivate(contextFor("user_10000"));
+		expect(isFeatureEnabled).toHaveBeenCalledTimes(10_001);
+		await guard.canActivate(contextFor("user_0"));
+		expect(isFeatureEnabled).toHaveBeenCalledTimes(10_002);
 	});
 });

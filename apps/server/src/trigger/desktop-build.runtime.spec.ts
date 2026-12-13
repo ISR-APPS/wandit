@@ -2,10 +2,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 import {
+	DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE,
 	DESKTOP_MIGRATION_MAX_BYTES,
+	type DesktopBuildErrorCode,
 	type DesktopBuildStatus,
+	type DesktopEngine,
 	type DesktopGateRule,
 	type DesktopPlatform,
 	type GithubWorkflowRun,
@@ -29,6 +33,7 @@ import {
 import {
 	encryptDesktopUpdaterKey,
 	generateUpdaterKeyPair,
+	verifyElectronUpdateSignature,
 	verifyUpdaterSignature,
 } from "../modules/app-builder/infrastructure/desktop/updater-signature";
 import type {
@@ -39,7 +44,10 @@ import type {
 import { FakeSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/fake-sandbox.provider";
 import { parseSecretKeyRing } from "../modules/app-builder/infrastructure/secrets/secret-crypto";
 import type { MeteringService } from "../modules/metering/application/services/metering.service";
-import type { AiUsageEvent } from "../modules/metering/domain/metering";
+import type {
+	AiUsageEvent,
+	MeteringSettlement,
+} from "../modules/metering/domain/metering";
 import { DESKTOP_BUILD_CREDITS_CENTI } from "../modules/metering/domain/operation-registry";
 import {
 	type DesktopBuildDeps,
@@ -190,6 +198,7 @@ function holdEvent(
 		id: HOLD_ID,
 		idempotencyKey: `desktop_build:${PROJECT_ID}:${REQUEST_KEY}`,
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -218,6 +227,9 @@ class FakeMetering {
 	hold: AiUsageEvent | null = holdEvent("reserved");
 	readonly calls: string[] = [];
 	readonly refundReasons: string[] = [];
+	/** The provider cost of each refund, in USD micros. Null for a plain refund. */
+	readonly refundCosts: (number | null)[] = [];
+	readonly settlements: MeteringSettlement[] = [];
 
 	async findByIdempotencyKeyAnyPayer(): Promise<AiUsageEvent | null> {
 		return this.hold;
@@ -235,9 +247,10 @@ class FakeMetering {
 	async releaseExecutionLease(): Promise<void> {}
 
 	async settle(
-		..._args: Parameters<MeteringService["settle"]>
+		...[, settlement]: Parameters<MeteringService["settle"]>
 	): Promise<AiUsageEvent> {
 		this.calls.push("settle");
+		this.settlements.push(settlement);
 		this.hold = holdEvent("settled");
 		return this.hold;
 	}
@@ -245,6 +258,19 @@ class FakeMetering {
 	async refund(_eventId: string, reason = "ai_usage_refund") {
 		this.calls.push("refund");
 		this.refundReasons.push(reason);
+		this.refundCosts.push(null);
+		this.hold = holdEvent("refunded");
+		return this.hold;
+	}
+
+	async refundWithProviderCost(
+		_eventId: string,
+		providerCostUsdMicros: number,
+		reason: string,
+	) {
+		this.calls.push("refund");
+		this.refundReasons.push(reason);
+		this.refundCosts.push(providerCostUsdMicros);
 		this.hold = holdEvent("refunded");
 		return this.hold;
 	}
@@ -263,6 +289,8 @@ type SetupOptions = {
 	app?: DesktopAppRow;
 	/** The platform of the build row. Default windows. */
 	platform?: DesktopPlatform;
+	/** `projects.desktop_engine` of the project, as `findForTask` answers it. Default tauri. */
+	engine?: DesktopEngine;
 	/** The files of `dist/` after the build, by path inside `dist/`. Default DIST_FILES. */
 	dist?: Record<string, string>;
 	frozen?: ReleasedDesktopMigration[];
@@ -280,6 +308,8 @@ type SetupOptions = {
 	runs?: Pick<GithubWorkflowRun, "status" | "conclusion">[];
 	/** The answer of `hasFailedSelfTest`. Default false. */
 	selfTestFailed?: boolean;
+	/** The answer of `getBilledMinutes`; an Error is thrown. Default 8. */
+	billedMinutes?: number | null | Error;
 	/** A rebuild: `findMigrationsCommit` answers this commit, whose worktree holds these `migrations/` files. */
 	rebuild?: { migrationsCommit: string; migrations: Record<string, string> };
 };
@@ -355,7 +385,7 @@ async function setup(options: SetupOptions = {}) {
 				input.outputUrl.replace("https://r2.test/put/", ""),
 				installer,
 			);
-			if (input.platform === "macos") {
+			if (input.platform === "macos" && input.engine === "tauri") {
 				objects.set(
 					input.updateUrl.replace("https://r2.test/put/", ""),
 					updateArchive,
@@ -371,6 +401,14 @@ async function setup(options: SetupOptions = {}) {
 				id: Number(CI_RUN_ID),
 				status: run?.status ?? "queued",
 			};
+		},
+		getBilledMinutes: async () => {
+			const minutes =
+				options.billedMinutes === undefined ? 8 : options.billedMinutes;
+			if (minutes instanceof Error) {
+				throw minutes;
+			}
+			return minutes;
 		},
 		hasFailedSelfTest: async () => options.selfTestFailed ?? false,
 	};
@@ -425,6 +463,8 @@ async function setup(options: SetupOptions = {}) {
 	const shellDir = tempDir();
 	writeFileSync(join(shellDir, "tauri.conf.json"), "{}");
 	writeFileSync(join(shellDir, "Cargo.toml"), "[package]\n");
+	const electronShellDir = tempDir();
+	writeFileSync(join(electronShellDir, "package.json"), "{}\n");
 
 	const deps = {
 		appSecretsEncryptionKey: RING_TEXT,
@@ -435,7 +475,11 @@ async function setup(options: SetupOptions = {}) {
 			findForTask: async () =>
 				state.row === null
 					? null
-					: { app: state.projectDeleted ? null : app, build: state.row },
+					: {
+							app: state.projectDeleted ? null : app,
+							build: state.row,
+							engine: options.engine ?? "tauri",
+						},
 			findMigrationsCommit: async (_projectId: string, commitSha: string) =>
 				options.rebuild?.migrationsCommit ?? commitSha,
 			transition: async (_buildId: string, change: DesktopBuildTransition) => {
@@ -483,6 +527,7 @@ async function setup(options: SetupOptions = {}) {
 							languages: ["en"],
 							networkAllowedHosts: [],
 							organizationId: null,
+							starterTemplateId: null,
 							suspendedReasonCode: state.suspendedReasonCode,
 							templateVersion: "desktop-app@1.0.0",
 							userId: "user-1",
@@ -490,7 +535,7 @@ async function setup(options: SetupOptions = {}) {
 		},
 		runner,
 		sandboxes,
-		shellDir,
+		shellDirs: { electron: electronShellDir, tauri: shellDir },
 		sleep: async (ms: number) => {
 			fakeNow += ms;
 			hooks.onSleep();
@@ -644,6 +689,40 @@ describe("runDesktopBuild", () => {
 		expect(ctx.metering.calls).not.toContain("refund");
 	});
 
+	// The user pays the fixed price. The event keeps the GitHub cost of the run for the admin.
+	it.each<[string, DesktopPlatform, number | Error, number | null]>([
+		[
+			"a Windows run of 8 minutes",
+			"windows",
+			8,
+			8 * DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE.windows,
+		],
+		[
+			"a macOS run of 8 minutes",
+			"macos",
+			8,
+			8 * DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE.macos,
+		],
+		[
+			"a run whose job times GitHub does not give",
+			"windows",
+			new Error("GitHub list jobs answered 502"),
+			null,
+		],
+	])("settles %s at the fixed price and records the run cost", async (_label, platform, billedMinutes, costUsdMicros) => {
+		const ctx = await setup({ billedMinutes, platform });
+
+		const result = await ctx.run();
+
+		expect(result).toEqual({ errorCode: null, outcome: "ready" });
+		expect(ctx.metering.settlements).toEqual([
+			expect.objectContaining({
+				costUsdMicros,
+				finalCredits: DESKTOP_BUILD_CREDITS_CENTI,
+			}),
+		]);
+	});
+
 	// An installed app refuses a database that ran a file it does not embed.
 	// The old commit lacks 0002, which a newer ready build froze.
 	it("embeds every frozen migration in a rebuild of an older commit", async () => {
@@ -686,10 +765,24 @@ describe("runDesktopBuild", () => {
 	});
 
 	// A failed self-test fails again on a retry, so the user must not read "Try again".
-	it.each([
-		["another step", false, "ci_failed"],
-		["the self-test step", true, "self_test_failed"],
-	] as const)("fails a CI run whose %s failed, releases the hold, and deletes the input", async (_label, selfTestFailed, errorCode) => {
+	// It is a fault of the app migrations, so it pays the fixed price. Another CI
+	// failure is refunded, and the event keeps the GitHub cost (8 Windows minutes).
+	it.each<[string, boolean, DesktopBuildErrorCode, number[], number[]]>([
+		[
+			"another step",
+			false,
+			"ci_failed",
+			[],
+			[8 * DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE.windows],
+		],
+		[
+			"the self-test step",
+			true,
+			"self_test_failed",
+			[8 * DESKTOP_BUILD_RUNNER_USD_MICROS_PER_MINUTE.windows],
+			[],
+		],
+	])("fails a CI run whose %s failed, ends the hold, and deletes the input", async (_label, selfTestFailed, errorCode, settledCosts, refundCosts) => {
 		const ctx = await setup({
 			runs: [{ conclusion: "failure", status: "completed" }],
 			selfTestFailed,
@@ -699,7 +792,15 @@ describe("runDesktopBuild", () => {
 
 		expect(result).toEqual({ errorCode, outcome: "failed" });
 		expect(ctx.state.row?.status).toBe("failed");
-		expect(ctx.metering.refundReasons).toEqual(["desktop_build_failed"]);
+		expect(ctx.metering.settlements).toEqual(
+			settledCosts.map((costUsdMicros) =>
+				expect.objectContaining({
+					costUsdMicros,
+					finalCredits: DESKTOP_BUILD_CREDITS_CENTI,
+				}),
+			),
+		);
+		expect(ctx.metering.refundCosts).toEqual(refundCosts);
 		expect(ctx.objects.size).toBe(0);
 		expect(ctx.cancels).toEqual([]);
 	});
@@ -930,6 +1031,46 @@ describe("runDesktopBuild", () => {
 			}),
 		).toBe(true);
 		expect(ctx.metering.calls).toContain("settle");
+	});
+
+	// An Electron Mac app installs from the disk image. CI gets no update URL,
+	// and the stored signature covers the disk image in the Electron format.
+	it("builds Electron macOS: the Electron shell input, 1 staging URL, and a signed disk image without an archive", async () => {
+		const ctx = await setup({ engine: "electron", platform: "macos" });
+
+		const result = await ctx.run();
+
+		expect(result).toEqual({ errorCode: null, outcome: "ready" });
+		expect(ctx.dispatches).toHaveLength(1);
+		expect(ctx.dispatches[0]).toMatchObject({
+			engine: "electron",
+			outputUrl: expect.stringMatching(/\/staging\/.+\.dmg$/),
+			platform: "macos",
+		});
+		expect(ctx.dispatches[0]).not.toHaveProperty("updateUrl");
+		const inputTar = gunzipSync(ctx.inputArchive ?? new Uint8Array()).toString(
+			"latin1",
+		);
+		expect(inputTar).toContain("shell/wandit.desktop.json");
+		expect(inputTar).not.toContain("src-tauri/");
+		const ready = ctx.transitions.find((change) => change.to === "ready");
+		if (ready?.to !== "ready") {
+			throw new Error("The build did not write ready");
+		}
+		expect(ready.updateArchiveKey).toBeNull();
+		expect(ready.installerKey.endsWith("/stock-manager-1.0.3.dmg")).toBe(true);
+		// The input and the staged disk image are gone.
+		expect([...ctx.objects.keys()]).toEqual([ready.installerKey]);
+		const uploaded = join(tempDir(), "update.dmg");
+		writeFileSync(uploaded, ctx.objects.get(ready.installerKey) ?? "");
+		expect(
+			await verifyElectronUpdateSignature({
+				filePath: uploaded,
+				publicKey: ctx.app.updaterPublicKey,
+				signature: ready.updaterSignature,
+				version: "1.0.3",
+			}),
+		).toBe(true);
 	});
 
 	it.each([

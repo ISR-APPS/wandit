@@ -5,12 +5,14 @@
 
 import type {
 	AppLanguage,
+	BuilderThinking,
+	BuilderTurnAction,
 	BuilderTurnMode,
 	ComposerMetadata,
 	CreateAppProjectRequest,
-	TargetPlatform,
 	UploadAttachmentResponse,
 } from "@wandit/contracts";
+import { type AppTypeChoice, toAppTypeTarget } from "@/lib/app-type-choice";
 
 /** Inputs of one create: the prompt box output, the UI locale, and the dashboard picks. */
 export type CreateAppProjectInput = {
@@ -21,17 +23,22 @@ export type CreateAppProjectInput = {
 	attachments: UploadAttachmentResponse[] | undefined;
 	/** UI locale of the user. The agent gets it as a hint for the app language only. */
 	locale: AppLanguage;
-	/** The app type chip pick: `web` or `mobile`. The server picks the template from it. */
-	targetPlatform: TargetPlatform;
+	/** The app type menu pick. It sets the target platform and, for "desktop-electron", the desktop engine. */
+	appType: AppTypeChoice;
 	/** The Plan chip: `plan` makes the first turn interview the user and plan; `build` builds at once. */
 	mode: BuilderTurnMode;
-	/** Model id of the first turn, from the model menu. Absent: the deploy default. */
+	/** Model id of the first turn, from the model menu. Absent: the server picks V2_DEFAULT_MODEL for a paid owner, else STANDARD_MODEL_IDS[0]. */
 	model?: string;
+	/** Thinking level of the first turn, from sentThinkingOf. Absent runs "balanced". */
+	thinking?: BuilderThinking;
+	/** The @-tag of the sources menu for the first turn. Absent: no forced action. */
+	action?: BuilderTurnAction;
 };
 
 /**
  * Maps the uploaded assets to `FileRef`s and sends the UI locale as the app
  * language hint. An empty attachment list is left out, like the V1 create.
+ * `desktopEngine` goes only with the app type "desktop-electron".
  */
 export function toCreateAppProjectBody(
 	input: CreateAppProjectInput,
@@ -46,9 +53,11 @@ export function toCreateAppProjectBody(
 					filename: attachment.filename,
 				}))
 			: undefined,
-		targetPlatform: input.targetPlatform,
+		...toAppTypeTarget(input.appType),
 		languages: [input.locale],
 		mode: input.mode,
 		model: input.model,
+		thinking: input.thinking,
+		action: input.action,
 	};
 }

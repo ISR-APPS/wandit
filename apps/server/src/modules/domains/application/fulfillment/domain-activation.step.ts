@@ -132,7 +132,14 @@ export class DomainActivationStep {
 		// A soft-deleted project counts as no project: it gets no new live host.
 		if (!serving) {
 			if (row.paymentOrderId) {
-				return this.activateAndComplete(row, null);
+				const result = await this.activateAndComplete(row, null);
+
+				// A paid row with no live project serves nothing, but its hostnames cost money. A relink creates them again.
+				if (result.processed) {
+					await bestEffortDeleteCustomHostname(result.row, this.dependencies);
+				}
+
+				return result;
 			}
 
 			// Fail the row first. A new attach can delete this row and adopt its

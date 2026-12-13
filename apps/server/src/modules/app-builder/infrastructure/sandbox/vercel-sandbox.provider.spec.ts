@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { ServiceUnavailableException } from "@nestjs/common";
 import { APIError, type NetworkPolicy } from "@vercel/sandbox";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +17,8 @@ import { FakeSandboxSessionsRepository } from "../persistence/fake-sandbox-sessi
 import { GLOBAL_ALLOWED_HOSTS, SANDBOX_DENIED_RANGES } from "./network-policy";
 import type { TemplateInit } from "./template-init";
 import {
+	buildDevServerLoopScript,
+	MAX_LIVE_SANDBOX_CACHE,
 	type VercelGetOrCreateParams,
 	type VercelGetParams,
 	type VercelListSnapshotsParams,
@@ -41,6 +44,7 @@ type FakeRunParams = {
 	detached?: boolean;
 	env?: Record<string, string>;
 	signal?: AbortSignal;
+	sudo?: boolean;
 	timeoutMs?: number;
 };
 
@@ -215,6 +219,7 @@ class FakeVercelSandbox implements VercelSandboxInstance {
 }
 
 class FakeVercelSdk implements VercelSandboxSdk {
+	readonly getCalls: VercelGetParams[] = [];
 	readonly getOrCreateCalls: VercelGetOrCreateParams[] = [];
 	readonly instances = new Map<string, FakeVercelSandbox>();
 	private readonly gone = new Set<string>();
@@ -226,8 +231,10 @@ class FakeVercelSdk implements VercelSandboxSdk {
 	listFailWith: Error | null = null;
 	/** When set, a create from a snapshot `source` answers this HTTP status. 404 is a deleted snapshot. */
 	rejectSnapshotSourceWith: number | null = null;
-	/** When set, each new sandbox answers its first `pnpm` command with it: the failed-install path. */
-	pnpmResult: FakeFinished | null = null;
+	/** HTTP statuses the next `getOrCreate` calls answer, one per call, before a normal answer. */
+	readonly rejectNextWith: number[] = [];
+	/** Command name → the answer of its first run in each new sandbox: a failed-step path. */
+	readonly firstResults = new Map<string, FakeFinished>();
 
 	listSnapshots(
 		params: VercelListSnapshotsParams,
@@ -247,6 +254,7 @@ class FakeVercelSdk implements VercelSandboxSdk {
 	}
 
 	get(params: VercelGetParams): Promise<VercelSandboxInstance> {
+		this.getCalls.push(params);
 		const instance = params.name ? this.instances.get(params.name) : undefined;
 		if (!instance || (params.name && this.gone.has(params.name))) {
 			return Promise.reject(
@@ -262,6 +270,12 @@ class FakeVercelSdk implements VercelSandboxSdk {
 		params: VercelGetOrCreateParams,
 	): Promise<VercelSandboxInstance> {
 		this.getOrCreateCalls.push(params);
+		const rejectStatus = this.rejectNextWith.shift();
+		if (rejectStatus !== undefined) {
+			throw new APIError(new Response(null, { status: rejectStatus }), {
+				message: "vendor unavailable",
+			});
+		}
 		const name = params.name;
 		const existing = name ? this.instances.get(name) : undefined;
 		if (existing && !existing.deleted && !(name && this.gone.has(name))) {
@@ -283,8 +297,8 @@ class FakeVercelSdk implements VercelSandboxSdk {
 			params.ports ?? [],
 			params.networkPolicy,
 		);
-		if (this.pnpmResult) {
-			created.respondTo("pnpm", this.pnpmResult);
+		for (const [cmd, result] of this.firstResults) {
+			created.respondTo(cmd, result);
 		}
 		if (name) {
 			this.instances.set(name, created);
@@ -584,11 +598,11 @@ describe("VercelSandboxProvider.getOrCreate", () => {
 
 	it("installs the restored lockfile before the dev server starts, and a failed install still starts", async () => {
 		const { logger, provider, sdk, sessions } = setup();
-		sdk.pnpmResult = {
+		sdk.firstResults.set("pnpm", {
 			exitCode: 1,
 			stderr: () => Promise.resolve(""),
 			stdout: () => Promise.resolve("ERR_PNPM_FETCH_404"),
-		};
+		});
 
 		await provider.getOrCreate("p1", OPTIONS);
 
@@ -752,17 +766,67 @@ describe("VercelSandboxProvider template snapshot boot", () => {
 		);
 	});
 
-	it("rethrows a vendor 5xx on the snapshot boot and makes no image boot", async () => {
-		const { provider, sdk, templateInit } = setup();
-		sdk.readySnapshot = READY;
-		sdk.rejectSnapshotSourceWith = 500;
+	it("retries a vendor 5xx on the snapshot boot, then rethrows it as sandbox_unavailable with no image boot", async () => {
+		vi.useFakeTimers();
+		try {
+			const { provider, sdk, templateInit } = setup();
+			sdk.readySnapshot = READY;
+			sdk.rejectSnapshotSourceWith = 500;
 
-		await expect(provider.getOrCreate("p1", WITH_KEY)).rejects.toBeInstanceOf(
-			APIError,
-		);
+			const failed = expect(
+				provider.getOrCreate("p1", WITH_KEY),
+			).rejects.toMatchObject({ code: "sandbox_unavailable" });
+			await vi.runAllTimersAsync();
+			await failed;
 
-		expect(sdk.getOrCreateCalls).toHaveLength(1);
-		expect(templateInit.applied).toEqual([]);
+			expect(
+				sdk.getOrCreateCalls.map((call) => call.source?.snapshotId),
+			).toEqual([
+				"snap-ready",
+				"snap-ready",
+				"snap-ready",
+				"snap-ready",
+				"snap-ready",
+			]);
+			expect(templateInit.applied).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// A rate limit or a vendor blip at boot must not fail the turn, and a 429
+	// is not a refused snapshot.
+	it.each([
+		429, 503,
+	])("boots from the snapshot after one vendor %i", async (status) => {
+		vi.useFakeTimers();
+		try {
+			const { logger, provider, sdk, templateInit } = setup();
+			sdk.readySnapshot = READY;
+			sdk.rejectNextWith.push(status);
+
+			const booted = provider.getOrCreate("p1", WITH_KEY);
+			await vi.runAllTimersAsync();
+			await booted;
+
+			expect(
+				sdk.getOrCreateCalls.map((call) => call.source?.snapshotId),
+			).toEqual(["snap-ready", "snap-ready"]);
+			expect(templateInit.applied).toEqual([]);
+			expect(logger.warn).toHaveBeenCalledWith(
+				"sandbox.lifecycle.boot-retry",
+				expect.objectContaining({ status: String(status) }),
+			);
+			const retryCall = logger.warn.mock.calls.find(
+				(call) => call[0] === "sandbox.lifecycle.boot-retry",
+			);
+			const delayMs = Number(retryCall?.[1]?.delayMs);
+			// +/- 25% jitter around the 2000 ms base wait.
+			expect(delayMs).toBeGreaterThanOrEqual(1500);
+			expect(delayMs).toBeLessThanOrEqual(2500);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("resumes a stopped sandbox and logs no warning when no archive is packed", async () => {
@@ -836,9 +900,17 @@ describe("VercelSandboxProvider.ensureTemplateSnapshot", () => {
 		expect(sdk.getOrCreateCalls).toEqual([]);
 	});
 
-	it("builds the template and the harness in a sandbox with no secret, then snapshots it", async () => {
+	it("installs agent-browser, then builds the template and the harness under the npm registry only, then snapshots it", async () => {
 		const { provider, sdk, templateInit } = setup();
 		const { harness, prepared } = harnessFake();
+		const apply = templateInit.apply.bind(templateInit);
+		let policyAtApply: NetworkPolicy | undefined;
+		templateInit.apply = (sandbox, options) => {
+			policyAtApply = sdk.instances.get(
+				sandbox.providerSandboxId,
+			)?.sessionPolicy;
+			return apply(sandbox, options);
+		};
 
 		const outcome = await provider.ensureTemplateSnapshot(TEMPLATE, harness);
 
@@ -852,6 +924,23 @@ describe("VercelSandboxProvider.ensureTemplateSnapshot", () => {
 		expect(params?.image).toBe("registry.test/wandit/sandbox:1");
 		expect(params?.env).toBeUndefined();
 		expect(params?.networkPolicy).toEqual({
+			allow: [
+				"registry.npmjs.org",
+				"archive.ubuntu.com",
+				"security.ubuntu.com",
+				"googlechromelabs.github.io",
+				"storage.googleapis.com",
+			],
+			subnets: { deny: [...SANDBOX_DENIED_RANGES] },
+		});
+		// Only the apt rewrite runs as root: a root install puts Chrome under /root.
+		expect(
+			sdk.instances
+				.get(name ?? "")
+				?.commands.map(({ cmd, sudo }) => `${cmd}${sudo ? " (sudo)" : ""}`),
+		).toEqual(["sed (sudo)", "npm", "agent-browser", "git"]);
+		// Security: template install code never reaches the Chrome and apt hosts.
+		expect(policyAtApply).toEqual({
 			allow: ["registry.npmjs.org"],
 			subnets: { deny: [...SANDBOX_DENIED_RANGES] },
 		});
@@ -895,6 +984,24 @@ describe("VercelSandboxProvider.ensureTemplateSnapshot", () => {
 		expect(outcome).toBe("built");
 		expect(crashed?.deleted).toBe(true);
 		expect(sdk.instances.get(name)).not.toBe(crashed);
+	});
+
+	it("deletes the builder and takes no snapshot when the agent-browser install fails", async () => {
+		const { provider, sdk, templateInit } = setup();
+		sdk.firstResults.set("agent-browser", {
+			exitCode: 1,
+			stderr: () => Promise.resolve("E: Unable to fetch some archives"),
+			stdout: () => Promise.resolve(""),
+		});
+
+		await expect(
+			provider.ensureTemplateSnapshot(TEMPLATE, harnessFake().harness),
+		).rejects.toThrow("Unable to fetch some archives");
+
+		const sandbox = sdk.instances.get(sdk.listedNames[0] ?? "");
+		expect(sandbox?.deleted).toBe(true);
+		expect(sandbox?.snapshotExpiration).toBeNull();
+		expect(templateInit.applied).toEqual([]);
 	});
 
 	it("deletes the sandbox and takes no snapshot when a build step fails", async () => {
@@ -1708,5 +1815,58 @@ describe("VercelSandboxProvider egress policy", () => {
 				deniedRanges: ["10.0.0.0/8"],
 			}),
 		).rejects.toThrow(/empty allowedHosts/);
+	});
+
+	it("strips LLM proxy auth tokens from the bootServices dev server env while keeping them on sandbox create", async () => {
+		const { provider, sdk } = setup();
+
+		await provider.getOrCreate("p1", {
+			...OPTIONS,
+			env: {
+				...OPTIONS.env,
+				ANTHROPIC_CUSTOM_HEADERS: "X-Wandit-Run: run-1",
+			},
+		});
+
+		const createEnv = sdk.getOrCreateCalls[0]?.env ?? {};
+		expect(createEnv.ANTHROPIC_AUTH_TOKEN).toBe("run-token");
+
+		const devCommand = sdk.instances
+			.get("p1")
+			?.commands.find(
+				(command) =>
+					command.detached === true && command.args?.[1]?.includes("pnpm dev"),
+			);
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
+		expect(devCommand?.env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS");
+		expect(devCommand?.env?.ANTHROPIC_API_KEY).toBe("");
+		expect(devCommand?.env?.WANDIT_PREVIEW_HOST).toBe("p1-3000.vercel.run");
+	});
+
+	it("evicts the oldest live sandbox handle past MAX_LIVE_SANDBOX_CACHE", async () => {
+		const { provider, sdk } = setup();
+
+		for (let i = 0; i <= MAX_LIVE_SANDBOX_CACHE; i += 1) {
+			await provider.getOrCreate(`p-${i}`, OPTIONS);
+		}
+		sdk.getCalls.length = 0;
+
+		// p-0 was evicted from the LRU cache, so stop must look it up via sdk.get.
+		await provider.stop("p-0");
+		expect(sdk.getCalls.map((call) => call.name)).toEqual(["p-0"]);
+
+		// The newest project stayed cached, so stop does not call sdk.get.
+		sdk.getCalls.length = 0;
+		await provider.stop(`p-${MAX_LIVE_SANDBOX_CACHE}`);
+		expect(sdk.getCalls).toEqual([]);
+	});
+
+	it("generates a syntactically valid bash dev-server loop with flock and crash cap", () => {
+		const script = buildDevServerLoopScript("pnpm run dev");
+		const check = spawnSync("bash", ["-n", "-c", script], { timeout: 5_000 });
+		expect(check.status).toBe(0);
+		expect(script).toContain("flock");
+		expect(script).toContain("pnpm run dev");
 	});
 });

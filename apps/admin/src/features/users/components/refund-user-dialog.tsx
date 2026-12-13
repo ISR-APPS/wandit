@@ -1,5 +1,5 @@
 /**
- * Confirm dialog of the "Refund last payment" action in the users table.
+ * Confirm dialog of the "Refund last plan payment" action in the users table.
  * Reads the refund preview, then refunds the last Stripe plan payment and cancels the Stripe plan.
  * UserRowActions renders it. It calls useUserRefundPreviewQuery and useRefundUserMutation.
  */
@@ -28,6 +28,7 @@ import {
 	formatMinorAmount,
 } from "@/features/users/lib/formatters";
 import { isApiClientError } from "@/lib/api-client";
+import { formatCreditAmount } from "@/lib/credit-format";
 
 type RefundUserDialogProps = {
 	user: AdminUserSummary;
@@ -48,6 +49,8 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 	const preview = useUserRefundPreviewQuery(user.id);
 	const mutation = useRefundUserMutation();
 	const payment = preview.data?.payment ?? null;
+	// Decimal credits. Null when the preview has no payment.
+	const creditsSpent = preview.data?.creditsSpentSincePayment ?? null;
 	const remainingMinor = payment
 		? payment.amountPaidMinor - payment.amountRefundedMinor
 		: 0;
@@ -107,9 +110,10 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 		// SlickPay and offline payments have no refund API. The server sends no payment then.
 		body = (
 			<p className="text-sm">
-				This user pays through SlickPay or offline. Refund the payment in the
-				SlickPay dashboard, or by hand for an offline payment. Then end the
-				subscription on the user page.
+				The last payment of this user is a SlickPay or offline top-up. Give the
+				money back in the SlickPay dashboard, or by hand for an offline payment.
+				Then use "Reverse top-up" on the Offline billing page to remove its
+				credits.
 			</p>
 		);
 	} else if (!payment) {
@@ -141,7 +145,20 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 							)}
 						/>
 					) : null}
+					{creditsSpent !== null ? (
+						<RefundDetail
+							label="Credits spent since this payment"
+							value={formatCreditAmount(creditsSpent)}
+						/>
+					) : null}
 				</dl>
+				{/* Only a new refund revokes credits. A payment that is refunded in full revokes nothing more. */}
+				{remainingMinor > 0 && creditsSpent !== null && creditsSpent > 0 ? (
+					<p className="text-destructive text-sm">
+						The refund revokes the credits of this payment. The wallet can go
+						below zero.
+					</p>
+				) : null}
 				{nothingLeftToDo ? (
 					<p className="text-sm">
 						This payment is refunded in full and the Stripe subscription is
@@ -169,9 +186,10 @@ function OpenRefundUserDialog({ user, onOpenChange }: RefundUserDialogProps) {
 					<AlertDialogMedia>
 						<RotateCcwIcon aria-hidden="true" />
 					</AlertDialogMedia>
-					<AlertDialogTitle>Refund the last payment?</AlertDialogTitle>
+					<AlertDialogTitle>Refund the last plan payment?</AlertDialogTitle>
 					<AlertDialogDescription>
-						Last Stripe plan payment of {user.name}.
+						Last Stripe plan payment of {user.name}. To refund a card top-up,
+						use the Stripe Dashboard.
 					</AlertDialogDescription>
 				</AlertDialogHeader>
 

@@ -3,9 +3,9 @@
  * `publish.controller.ts` and the MCP tools in `mcp-tools.ts` call it.
  * `publish`, `rollback`, and the owner "Publish anyway" write a `queued` `app_builds` row
  * and start the `publish-app` Trigger task. `unpublish` takes the app down at once.
- * It refuses a suspended project and a phishing slug (WANDIT-181).
+ * It refuses a suspended project, a phishing slug (WANDIT-181), and a non-paid owner.
  * It calls the publish and V1 deployments repositories, the KV pointer writer, and the W4P client.
- * It also calls the commits repository, the credits balance, the task starter, and the audit trail.
+ * It also calls the commits repository, the credits balance, paid owners, the task starter, and the audit trail.
  */
 import {
 	ConflictException,
@@ -36,6 +36,7 @@ import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 
 import { isR2Configured } from "../../../../infrastructure/storage/r2";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import {
 	creditPayerOf,
@@ -130,6 +131,9 @@ export class PublishService {
 			WorkersForPlatformsApi,
 			"deleteScript"
 		> | null,
+		/** Checks whether the payer topped up enough to publish an app live. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	/** `GET .../publish`: the live app, the newest attempt, and the history. */
@@ -168,6 +172,7 @@ export class PublishService {
 		}
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
+		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
 		// The task builds the saved head of `main`. An app with no saved
 		// version has nothing to publish.
@@ -194,7 +199,7 @@ export class PublishService {
 	/**
 	 * `POST .../publish/rollback`. Writes a `queued` row that uploads the
 	 * stored output of an earlier deployment again. Only a row that was live
-	 * once (`superseded` or `unpublished`) can come back.
+	 * once (`superseded` or `unpublished`) and that still has a stored output can come back.
 	 */
 	async rollback(
 		scope: ProjectScope,
@@ -229,8 +234,21 @@ export class PublishService {
 		if (!source || source.projectId !== projectId) {
 			throw new NotFoundException();
 		}
+		// The prune deletes the stored output of a build outside the newest 20 deployments.
+		// A rollback to it would fail late with `source_missing`.
+		const origin =
+			source.sourceBuildId === null
+				? source
+				: await this.publish.findById(source.sourceBuildId);
+		if (origin === null || origin.storedBytes === null) {
+			throw new ConflictException({
+				code: "PUBLISH_ROLLBACK_INVALID",
+				message: "This version is too old to come back",
+			});
+		}
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
+		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
 		const build = await this.queue(scope, projectId, {
 			commitSha: target.commitSha,
@@ -298,6 +316,7 @@ export class PublishService {
 		}
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
+		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
 		// The audit row comes first: the override is the risky decision, and
 		// it must stay on record even when the start below fails.
@@ -499,9 +518,10 @@ export class PublishService {
 		}
 	}
 
-	// WANDIT-181: a suspended project never goes live again until staff
-	// unsuspend it, and a slug that looks like a login, bank, or wallet page
-	// never gets a public host. The task checks both again before it uploads.
+	// WANDIT-181: a suspended project never goes live again until staff or the
+	// `app-hosting` meter lift the suspension. A slug that looks like a login,
+	// bank, or wallet page never gets a public host. The task checks both again
+	// before it uploads.
 	private async assertPublishable(projectId: string): Promise<void> {
 		const project = await this.publish.findProject(projectId);
 		if (project === null) {
@@ -510,7 +530,11 @@ export class PublishService {
 		if (project.suspendedReasonCode !== null) {
 			throw new ForbiddenException({
 				code: "PROJECT_SUSPENDED",
-				message: "Wandit staff suspended this app. Contact support.",
+				// The `app-hosting` meter or staff set `billing`. A top-up lifts only the meter stop, so the text names support.
+				message:
+					project.suspendedReasonCode === "billing"
+						? "This app is offline because the account has no credits left. Add credits. If the app is still offline one hour after the top-up, contact support."
+						: "Wandit staff suspended this app. Contact support.",
 			});
 		}
 		const live = await this.publish.findLiveDeployment(projectId);
@@ -519,6 +543,17 @@ export class PublishService {
 				code: "SLUG_BLOCKED",
 				message:
 					"This app name looks like a login, bank, or wallet page, so it cannot get a public address. Rename the app. If this is a mistake, contact support.",
+			});
+		}
+	}
+
+	// Product rule: only a paid owner can publish an app to a public host.
+	private async assertPaidOwner(scope: ProjectScope): Promise<void> {
+		const payer = subjectPayer(meteringSubjectFrom(scope));
+		if (!(await this.paidOwners.isPaidOwner(payer))) {
+			throw new ForbiddenException({
+				code: "PAID_OWNER_REQUIRED",
+				message: "Top up $10 or more to publish your app live.",
 			});
 		}
 	}

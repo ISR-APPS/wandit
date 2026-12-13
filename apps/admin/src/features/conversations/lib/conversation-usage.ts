@@ -1,3 +1,8 @@
+/**
+ * Sums the AI call rows of the admin chat page per chat message: tokens, cost, models, and gateway ids.
+ * The transcript, message row, message usage, and usage breakdown components call it.
+ * It reads usage from message metadata with aiChatMessageUsageSchema from @wandit/contracts.
+ */
 import { aiChatMessageUsageSchema } from "@wandit/contracts";
 
 import type { AiCall } from "@/features/conversations/api/conversations.dto";
@@ -88,8 +93,12 @@ export function groupCallsByMessageId(
 	return grouped;
 }
 
+/**
+ * True for a generation row or a provider_call row. These rows split the cost of their event row.
+ * A total reads the event rows. It reads these rows only when no event row has that metric.
+ */
 export function isGenerationReferenceCall(call: AiCall): boolean {
-	return call.gatewayGenerationId !== null && call.creditsCenti === null;
+	return call.rowKind !== "event";
 }
 
 export function getMessageMetadataUsage(

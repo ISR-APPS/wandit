@@ -64,6 +64,10 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 // One 429 never stalls a call for more than 60 s.
 const MAX_RETRY_AFTER_MS = 60_000;
+// Cap concurrent Cloudflare fetches per client so burst publishes do not trigger 429 storms.
+const MAX_CONCURRENT_REQUESTS = 5;
+// Hard ceiling on listScripts pagination so a broken result_info cannot loop forever.
+const MAX_LIST_PAGES = 1_000;
 // The API body limit is 100 MB on the Free and Pro plans. Half of it
 // leaves room for the multipart framing and bounds the memory. One asset
 // is at most 25 MiB, so at most 34 MiB in base64: one file always fits.
@@ -74,6 +78,17 @@ const MAX_UPLOAD_REQUEST_BYTES = 50 * 1024 * 1024;
 const SCRIPT_NOT_FOUND_CODE = 10007;
 
 const namespaceScriptListSchema = z.array(namespaceScriptSchema);
+
+// Pagination metadata Cloudflare returns on paged v4 list endpoints.
+const cloudflareResultInfoSchema = z.object({
+	count: z.number().int().nonnegative().optional(),
+	page: z.number().int().positive().optional(),
+	per_page: z.number().int().positive().optional(),
+	total_count: z.number().int().nonnegative().optional(),
+	total_pages: z.number().int().nonnegative().optional(),
+});
+
+type CloudflareResultInfo = z.infer<typeof cloudflareResultInfoSchema>;
 
 /**
  * One failed W4P call. The message never carries the token, a jwt, or a
@@ -169,6 +184,9 @@ type UploadPart = {
  * composes it by hand, like the Supabase client.
  */
 export class WorkersForPlatformsClient {
+	private activeRequests = 0;
+	private readonly waitQueue: (() => void)[] = [];
+
 	constructor(private readonly deps: WorkersForPlatformsClientDeps) {}
 
 	/** Sends the manifest and answers the jwt plus the buckets Cloudflare still needs. */
@@ -294,25 +312,39 @@ export class WorkersForPlatformsClient {
 		return { etag: script.etag, scriptName: script.id };
 	}
 
-	// LIMIT: one list call answers every script of the namespace; the API
-	// has no page parameters. Upgrade: page when the API adds page
-	// parameters, or list one tag shard per call.
-	/** Lists the scripts of the namespace; `tag` keeps only the scripts that carry that exact tag. */
+	// LIMIT: stops after 1,000 pages per listScripts call. Upgrade: stream pages with an async iterator.
+	/** Lists all scripts of the namespace across pages; `tag` keeps only scripts with that exact tag. */
 	async listScripts(tag?: string): Promise<AppWorkerScript[]> {
-		const query =
-			tag === undefined ? "" : `?tags=${encodeURIComponent(`${tag}:yes`)}`;
-		const scripts = await this.request({
-			method: "GET",
-			path: `${this.namespacePath()}/scripts${query}`,
-			bearer: this.deps.token,
-			schema: namespaceScriptListSchema,
-			timeoutMs: REQUEST_TIMEOUT_MS,
-		});
-		return scripts.map((item) => ({
-			createdOn: item.created_on,
-			scriptName: item.script.id,
-			tags: item.script.tags ?? [],
-		}));
+		const collected: AppWorkerScript[] = [];
+		for (let page = 1; page <= MAX_LIST_PAGES; page += 1) {
+			const params = new URLSearchParams();
+			if (tag !== undefined) {
+				params.set("tags", `${tag}:yes`);
+			}
+			if (page > 1) {
+				params.set("page", String(page));
+			}
+			const queryString = params.toString();
+			const query = queryString === "" ? "" : `?${queryString}`;
+			const { result: scripts, resultInfo } = await this.requestEnvelope({
+				method: "GET",
+				path: `${this.namespacePath()}/scripts${query}`,
+				bearer: this.deps.token,
+				schema: namespaceScriptListSchema,
+				timeoutMs: REQUEST_TIMEOUT_MS,
+			});
+			for (const item of scripts) {
+				collected.push({
+					createdOn: item.created_on,
+					scriptName: item.id,
+					tags: item.tags ?? [],
+				});
+			}
+			if (!hasNextPage(page, scripts.length, resultInfo)) {
+				break;
+			}
+		}
+		return collected;
 	}
 
 	/** Deletes the Worker of one project. Answers "missing" on a 404 with the script-not-found code. */
@@ -368,66 +400,102 @@ export class WorkersForPlatformsClient {
 	 * Another 4xx throws at once.
 	 */
 	private async request<T>(plan: RequestPlan<T>): Promise<T> {
+		const { result } = await this.requestEnvelope(plan);
+		return result;
+	}
+
+	/** Executes one API call behind the client concurrency cap and returns both result and pagination metadata. */
+	private async requestEnvelope<T>(
+		plan: RequestPlan<T>,
+	): Promise<{ result: T; resultInfo: CloudflareResultInfo | null }> {
 		const url = `${CLOUDFLARE_API_BASE_URL}${plan.path}`;
 		for (let attempt = 1; ; attempt += 1) {
-			let response: Response;
+			let sleepMs: number | null = null;
+			await this.acquireSlot();
 			try {
-				response = await this.deps.fetch(url, {
-					method: plan.method,
-					headers: {
-						accept: "application/json",
-						authorization: `Bearer ${plan.bearer}`,
-						...(plan.json === undefined
-							? {}
-							: { "content-type": "application/json" }),
-					},
-					body:
-						plan.form ??
-						(plan.json === undefined ? undefined : JSON.stringify(plan.json)),
-					signal: AbortSignal.timeout(plan.timeoutMs),
-				});
-			} catch (error) {
-				// A network failure or a timeout retries like a 5xx.
-				if (attempt === MAX_ATTEMPTS) {
-					throw new WorkersForPlatformsError(
-						`cloudflare ${plan.method} ${plan.path} failed: ${getErrorMessage(error)}`,
-						null,
-						null,
-						[],
-					);
+				let response: Response;
+				try {
+					response = await this.deps.fetch(url, {
+						method: plan.method,
+						headers: {
+							accept: "application/json",
+							authorization: `Bearer ${plan.bearer}`,
+							...(plan.json === undefined
+								? {}
+								: { "content-type": "application/json" }),
+						},
+						body:
+							plan.form ??
+							(plan.json === undefined ? undefined : JSON.stringify(plan.json)),
+						signal: AbortSignal.timeout(plan.timeoutMs),
+					});
+				} catch (error) {
+					// A network failure or a timeout retries like a 5xx.
+					if (attempt === MAX_ATTEMPTS) {
+						throw new WorkersForPlatformsError(
+							`cloudflare ${plan.method} ${plan.path} failed: ${getErrorMessage(error)}`,
+							null,
+							null,
+							[],
+						);
+					}
+					this.logRetry(null, attempt, plan.path);
+					sleepMs = retryBackoffMs(attempt);
+					response = new Response(null);
 				}
-				this.logRetry(null, attempt, plan.path);
-				await this.deps.sleep(retryBackoffMs(attempt));
-				continue;
+				if (sleepMs === null) {
+					if (response.ok) {
+						return await this.parseEnvelope(response, plan);
+					}
+					// A 429 and a 5xx are retryable; another 4xx is a final answer.
+					const retryable = response.status === 429 || response.status >= 500;
+					if (!retryable || attempt === MAX_ATTEMPTS) {
+						throw new WorkersForPlatformsError(
+							`cloudflare ${plan.method} ${plan.path} answered ${response.status}`,
+							response.status,
+							response.headers.get("cf-ray"),
+							await readErrors(response),
+						);
+					}
+					this.logRetry(response.status, attempt, plan.path);
+					// An unread body holds the socket until garbage collection.
+					await response.body?.cancel();
+					sleepMs =
+						response.status === 429
+							? (retryAfterMs(response) ?? retryBackoffMs(attempt))
+							: retryBackoffMs(attempt);
+				}
+			} finally {
+				this.releaseSlot();
 			}
-			if (response.ok) {
-				return this.parseResult(response, plan);
-			}
-			// A 429 and a 5xx are retryable; another 4xx is a final answer.
-			const retryable = response.status === 429 || response.status >= 500;
-			if (!retryable || attempt === MAX_ATTEMPTS) {
-				throw new WorkersForPlatformsError(
-					`cloudflare ${plan.method} ${plan.path} answered ${response.status}`,
-					response.status,
-					response.headers.get("cf-ray"),
-					await readErrors(response),
-				);
-			}
-			this.logRetry(response.status, attempt, plan.path);
-			// An unread body holds the socket until garbage collection.
-			await response.body?.cancel();
-			await this.deps.sleep(
-				response.status === 429
-					? (retryAfterMs(response) ?? retryBackoffMs(attempt))
-					: retryBackoffMs(attempt),
-			);
+			// Sleep outside the concurrency slot so retries do not starve other calls.
+			await this.deps.sleep(sleepMs);
 		}
 	}
 
-	private async parseResult<T>(
+	private async acquireSlot(): Promise<void> {
+		if (this.activeRequests < MAX_CONCURRENT_REQUESTS) {
+			this.activeRequests += 1;
+			return;
+		}
+		await new Promise<void>((resolve) => {
+			this.waitQueue.push(resolve);
+		});
+	}
+
+	private releaseSlot(): void {
+		const next = this.waitQueue.shift();
+		if (next !== undefined) {
+			next();
+			return;
+		}
+		this.activeRequests -= 1;
+	}
+
+	private async parseEnvelope<T>(
 		response: Response,
 		plan: RequestPlan<T>,
-	): Promise<T> {
+	): Promise<{ result: T; resultInfo: CloudflareResultInfo | null }> {
 		const requestId = response.headers.get("cf-ray");
 		const text = await response.text();
 		// The OpenAPI file says the delete answers 200 with no body. An empty
@@ -440,7 +508,9 @@ export class WorkersForPlatformsClient {
 				// A non-JSON body fails the envelope schema below.
 				body = null;
 			}
-			const parsed = cloudflareEnvelopeSchema(plan.schema).safeParse(body);
+			const parsed = cloudflareEnvelopeSchema(plan.schema)
+				.extend({ result_info: cloudflareResultInfoSchema.nullish() })
+				.safeParse(body);
 			if (!parsed.success) {
 				throw new WorkersForPlatformsError(
 					`cloudflare ${plan.method} ${plan.path} returned an unexpected body`,
@@ -458,7 +528,10 @@ export class WorkersForPlatformsClient {
 				);
 			}
 			if (parsed.data.result !== null) {
-				return parsed.data.result;
+				return {
+					result: parsed.data.result,
+					resultInfo: parsed.data.result_info ?? null,
+				};
 			}
 		}
 		// A null result is valid only when the plan schema accepts null (the delete).
@@ -471,7 +544,7 @@ export class WorkersForPlatformsClient {
 				[],
 			);
 		}
-		return nullResult.data;
+		return { result: nullResult.data, resultInfo: null };
 	}
 
 	private logRetry(status: number | null, attempt: number, path: string): void {
@@ -581,17 +654,43 @@ async function readErrors(response: Response): Promise<CloudflareApiError[]> {
 	}
 }
 
-// Cloudflare sends `Retry-After` in seconds. Null when absent or not a
-// number; the caller then uses the backoff.
+// Decides whether `listScripts` must fetch the next page from Cloudflare `result_info`.
+function hasNextPage(
+	page: number,
+	pageItemCount: number,
+	resultInfo: CloudflareResultInfo | null,
+): boolean {
+	if (resultInfo === null || pageItemCount === 0) {
+		return false;
+	}
+	if (resultInfo.total_pages !== undefined) {
+		return page < resultInfo.total_pages;
+	}
+	if (
+		resultInfo.per_page !== undefined &&
+		resultInfo.total_count !== undefined
+	) {
+		return page * resultInfo.per_page < resultInfo.total_count;
+	}
+	return false;
+}
+
+// Cloudflare sends `Retry-After` in seconds or as an HTTP-date. Null when
+// absent or unparseable; the caller then uses exponential backoff.
 function retryAfterMs(response: Response): number | null {
-	const seconds = Number.parseInt(
-		response.headers.get("retry-after") ?? "",
-		10,
-	);
-	if (Number.isNaN(seconds) || seconds < 0) {
+	const header = response.headers.get("retry-after")?.trim() ?? "";
+	if (header === "") {
 		return null;
 	}
-	return Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS);
+	if (/^\d+$/.test(header)) {
+		const seconds = Number.parseInt(header, 10);
+		return Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS);
+	}
+	const retryAtMs = Date.parse(header);
+	if (Number.isNaN(retryAtMs)) {
+		return null;
+	}
+	return Math.min(Math.max(0, retryAtMs - Date.now()), MAX_RETRY_AFTER_MS);
 }
 
 // The backoff after a 5xx or a thrown fetch: 1 s, 2 s, 4 s, 8 s.

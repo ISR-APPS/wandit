@@ -9,7 +9,9 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type {
 	AppLanguage,
+	BuilderTurnAction,
 	ComposerMetadata,
+	DesktopEngine,
 	FileRef,
 	ListProjectsQuery,
 	PaginatedResult,
@@ -100,6 +102,9 @@ export type ProjectQueryRow = {
 	createdAt: Date;
 	// "v1_page" or "v2_app" (D11); the row carries it, never a derivation.
 	engine: ProjectEngine;
+	// Native shell of a desktop app. Null on other rows, and on an older
+	// desktop row, where it means "tauri".
+	desktopEngine: DesktopEngine | null;
 	// App template stack id, for example "web-app"; null on V1 rows.
 	framework: string | null;
 	hideWanditBadge: boolean;
@@ -113,6 +118,8 @@ export type ProjectQueryRow = {
 	pendingDeploymentCount: number;
 	previewImageUrl: string | null;
 	prompt: string;
+	// Id of the starter template of a V2 project; null on V1 rows and on a project from a prompt.
+	starterTemplateId: string | null;
 	// "web" or "mobile" on V2 rows; null on V1 rows.
 	targetPlatform: TargetPlatform | null;
 	// The caller's role and the project's workspace. Null when the project's
@@ -290,11 +297,17 @@ export class ProjectsRepository {
 			model: string | null;
 			/** Device family the app targets, from the create body. */
 			targetPlatform: TargetPlatform;
+			/** Native shell of a desktop app: `projects.desktop_engine`. Null for a web or mobile app. */
+			desktopEngine: DesktopEngine | null;
 			/** Template archive prefix from `TEMPLATE_PROFILES`: "web-app" or "mobile-app". */
 			framework: string;
 			/** First line of `templates/<framework>/template_version`, for example "mobile-app@1.0.0". */
 			templateVersion: string;
+			/** Catalog id of the starter template the project starts from. Absent for a project from a prompt. */
+			starterTemplateId?: string;
 		};
+		/** The @-tag of the first V2 turn, already checked by `createAppProjectRequestSchema`. */
+		action?: BuilderTurnAction;
 		attachments?: FileRef[];
 		chatId: string;
 		composer?: ComposerMetadata;
@@ -319,9 +332,11 @@ export class ProjectsRepository {
 					// defaults keep the V1 shape.
 					...(input.app
 						? {
+								desktopEngine: input.app.desktopEngine,
 								engine: "v2_app" as const,
 								framework: input.app.framework,
 								languages: [...input.app.languages],
+								starterTemplateId: input.app.starterTemplateId ?? null,
 								targetPlatform: input.app.targetPlatform,
 								templateVersion: input.app.templateVersion,
 							}
@@ -372,6 +387,10 @@ export class ProjectsRepository {
 										type: "text",
 									},
 								]
+							: []),
+						// The `turnActionDataPartSchema` shape, after the text, as in `insertTurnUserMessage`.
+						...(input.action !== undefined
+							? [{ data: input.action, id: "action", type: "data-action" }]
 							: []),
 					],
 					role: "user",
@@ -480,6 +499,58 @@ export class ProjectsRepository {
 		return row ?? null;
 	}
 
+	// Writes the dashboard thumbnail URL of a live `v2_app` project. The
+	// `capture-project-thumbnail` task calls it after each committed turn.
+	// Answers false when no row changed: the project is gone or not V2.
+	async setPreviewImageUrl(
+		projectId: string,
+		previewImageUrl: string,
+	): Promise<boolean> {
+		const rows = await this.db
+			.update(projects)
+			.set({
+				previewImageUrl,
+				// A background capture is not a user edit. The dashboard orders by
+				// `updatedAt`, so the column keeps its value.
+				updatedAt: sql`${projects.updatedAt}`,
+			})
+			.where(
+				and(
+					eq(projects.id, projectId),
+					eq(projects.engine, "v2_app"),
+					isNull(projects.deletedAt),
+				),
+			)
+			.returning({ id: projects.id });
+
+		return rows.length > 0;
+	}
+
+	/**
+	 * Sets `starter_template_id` to NULL when it still holds `starterTemplateId`.
+	 * `AppProjectsService` and the `apply-starter-template` task call it after a
+	 * failed apply. The project then behaves as a project with no starter template.
+	 */
+	async clearStarterTemplateId(
+		projectId: string,
+		starterTemplateId: string,
+	): Promise<void> {
+		await this.db
+			.update(projects)
+			.set({
+				starterTemplateId: null,
+				// A background write is not a user edit. The dashboard orders by
+				// `updatedAt`, so the column keeps its value.
+				updatedAt: sql`${projects.updatedAt}`,
+			})
+			.where(
+				and(
+					eq(projects.id, projectId),
+					eq(projects.starterTemplateId, starterTemplateId),
+				),
+			);
+	}
+
 	// Shared SELECT builder used by list/get/update.
 	private firstMessagesSelect() {
 		// Get the first user message text for each project.
@@ -545,6 +616,7 @@ export class ProjectsRepository {
 			.select({
 				activeSlug: deploymentAgg.activeSlug,
 				createdAt: projects.createdAt,
+				desktopEngine: projects.desktopEngine,
 				engine: projects.engine,
 				framework: projects.framework,
 				hideWanditBadge: projects.hideWanditBadge,
@@ -558,6 +630,7 @@ export class ProjectsRepository {
 				pendingDeploymentCount: sql<number>`coalesce(${deploymentAgg.pendingDeploymentCount}, 0)::int`,
 				previewImageUrl: projects.previewImageUrl,
 				prompt: sql<string>`coalesce(${firstMessages.prompt}, '')`,
+				starterTemplateId: projects.starterTemplateId,
 				targetPlatform: projects.targetPlatform,
 				templateVersion: projects.templateVersion,
 				tiktokPixelId: projects.tiktokPixelId,

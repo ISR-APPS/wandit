@@ -78,9 +78,12 @@ export type SettingsPanelProps = {
 	onOpenSecrets: (() => void) | undefined;
 };
 
-/** Pill frame of a cap field with its credits addon. The read-only project URL has its own tinted frame. */
+/**
+ * Pill frame of a field with an addon: a cap field, and the read-only project URL with a tint.
+ * The focus ring and the red invalid border are those of the kit group.
+ */
 const INPUT_GROUP_CLASS =
-	"h-10 rounded-full border-night/[0.12] bg-white shadow-none dark:border-white/[0.12] dark:bg-white/[0.04]";
+	"h-9 rounded-full border-night/[0.12] bg-white shadow-none dark:border-white/[0.12] dark:bg-white/[0.04]";
 
 export function SettingsPanel({ project, onOpenSecrets }: SettingsPanelProps) {
 	const { t } = useTranslation();
@@ -233,7 +236,10 @@ function ProjectSection({
 					{/* The project URL is the builder link, not the published domain. A URL reads left to right in every locale. */}
 					<InputGroup
 						dir="ltr"
-						className="h-10 rounded-full border-night/[0.12] bg-night/[0.025] shadow-none dark:border-white/[0.12] dark:bg-white/[0.03]"
+						className={cn(
+							INPUT_GROUP_CLASS,
+							"bg-night/[0.025] dark:bg-white/[0.03]",
+						)}
 					>
 						<InputGroupAddon className="ps-4">
 							<InputGroupText className="font-mono text-[12.5px] text-night/45 dark:text-foreground/45">
@@ -310,14 +316,14 @@ function SpendingLimits({ projectId }: { projectId: string }) {
 	// A save writes new caps into the query. The new key resets the drafts to the stored values.
 	return (
 		<SpendingLimitsForm
-			key={`${caps.data.perTurnCapCredits}:${caps.data.monthlyCapCredits}`}
+			key={`${caps.data.perTurnCapCredits}:${caps.data.monthlyCapCredits}:${caps.data.appAiMonthlyCapCredits}`}
 			projectId={projectId}
 			caps={caps.data}
 		/>
 	);
 }
 
-/** The two cap fields in credits (2 decimals at most), and Save. Save is on only for a valid change. */
+/** The three cap fields in credits (2 decimals at most), and Save. Save is on only for a valid change. */
 function SpendingLimitsForm({
 	projectId,
 	caps,
@@ -330,6 +336,7 @@ function SpendingLimitsForm({
 	const update = useUpdateCostCaps(projectId);
 	const perTurnId = useId();
 	const monthlyId = useId();
+	const appAiMonthlyId = useId();
 	const errorId = useId();
 	const [perTurnCredits, setPerTurnCredits] = useState(() =>
 		costCapToDraft(caps.perTurnCapCredits),
@@ -337,16 +344,38 @@ function SpendingLimitsForm({
 	const [monthlyCredits, setMonthlyCredits] = useState(() =>
 		costCapToDraft(caps.monthlyCapCredits),
 	);
-	const body = toCostCapsBody({ perTurnCredits, monthlyCredits });
-	// Each field alone, with "" in the other one, so only the wrong field is marked invalid.
+	const [appAiMonthlyCredits, setAppAiMonthlyCredits] = useState(() =>
+		costCapToDraft(caps.appAiMonthlyCapCredits),
+	);
+	const body = toCostCapsBody({
+		perTurnCredits,
+		monthlyCredits,
+		appAiMonthlyCredits,
+	});
+	// Each field alone, with "" in the other ones, so only the wrong field is marked invalid.
 	const isPerTurnValid =
-		toCostCapsBody({ perTurnCredits, monthlyCredits: "" }) !== null;
+		toCostCapsBody({
+			perTurnCredits,
+			monthlyCredits: "",
+			appAiMonthlyCredits: "",
+		}) !== null;
 	const isMonthlyValid =
-		toCostCapsBody({ perTurnCredits: "", monthlyCredits }) !== null;
+		toCostCapsBody({
+			perTurnCredits: "",
+			monthlyCredits,
+			appAiMonthlyCredits: "",
+		}) !== null;
+	const isAppAiMonthlyValid =
+		toCostCapsBody({
+			perTurnCredits: "",
+			monthlyCredits: "",
+			appAiMonthlyCredits,
+		}) !== null;
 	const isChanged =
 		body !== null &&
 		(body.perTurnCapCredits !== caps.perTurnCapCredits ||
-			body.monthlyCapCredits !== caps.monthlyCapCredits);
+			body.monthlyCapCredits !== caps.monthlyCapCredits ||
+			body.appAiMonthlyCapCredits !== caps.appAiMonthlyCapCredits);
 
 	return (
 		<form
@@ -416,6 +445,37 @@ function SpendingLimitsForm({
 						{t("appBuilder.settings.monthlyHelp")}
 					</FieldDescription>
 				</Field>
+				<Field className="gap-2">
+					<FieldLabel
+						htmlFor={appAiMonthlyId}
+						className={PANEL_FIELD_LABEL_CLASS}
+					>
+						{t("appBuilder.settings.appAiMonthlyLimit")}
+					</FieldLabel>
+					<InputGroup className={INPUT_GROUP_CLASS}>
+						<InputGroupInput
+							id={appAiMonthlyId}
+							type="number"
+							inputMode="decimal"
+							min={0.01}
+							step={0.01}
+							value={appAiMonthlyCredits}
+							placeholder={t("appBuilder.settings.appAiMonthlyDefault")}
+							aria-invalid={!isAppAiMonthlyValid}
+							aria-describedby={isAppAiMonthlyValid ? undefined : errorId}
+							className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
+							onChange={(event) => setAppAiMonthlyCredits(event.target.value)}
+						/>
+						<InputGroupAddon align="inline-end" className="pe-4">
+							<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
+								{t("appBuilder.settings.creditsUnit")}
+							</InputGroupText>
+						</InputGroupAddon>
+					</InputGroup>
+					<FieldDescription className={PANEL_HINT_CLASS}>
+						{t("appBuilder.settings.appAiMonthlyHelp")}
+					</FieldDescription>
+				</Field>
 			</div>
 			<div className="flex items-center justify-between gap-3">
 				<p
@@ -427,7 +487,7 @@ function SpendingLimitsForm({
 				</p>
 				<Button
 					type="submit"
-					className={cn(PANEL_PRIMARY_BUTTON_CLASS, "h-10 px-5")}
+					className={PANEL_PRIMARY_BUTTON_CLASS}
 					disabled={!isChanged || update.isPending}
 				>
 					{t("appBuilder.settings.limitsSave")}
@@ -455,7 +515,13 @@ function DeleteZone({
 	const deleteProject = useDeleteProject();
 
 	return (
-		<section className="flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-destructive/25 bg-destructive/[0.03] p-5 dark:border-destructive/30 dark:bg-destructive/[0.06]">
+		// The card face of the other sections. The red hairline marks the danger.
+		<section
+			className={cn(
+				PANEL_CARD_CLASS,
+				"flex flex-wrap items-center justify-between gap-4 border-destructive/25 p-5 dark:border-destructive/30",
+			)}
+		>
 			<div className="min-w-0 max-w-md">
 				<h2 className="font-grotesk font-semibold text-[15px] text-destructive">
 					{t("appBuilder.settings.deleteTitle")}
@@ -468,7 +534,7 @@ function DeleteZone({
 				<AlertDialogTrigger asChild>
 					<Button
 						variant="destructive"
-						className="h-10 px-5 font-grotesk font-semibold"
+						className="font-grotesk text-[13px]"
 						disabled={!canDelete || deleteProject.isPending}
 					>
 						{t("appBuilder.settings.delete")}

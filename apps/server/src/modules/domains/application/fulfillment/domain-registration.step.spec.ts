@@ -1,4 +1,8 @@
-import { DOMAIN_TLD_CATALOG, type Registrant } from "@wandit/contracts";
+import {
+	DOMAIN_TLD_CATALOG,
+	type DomainPriceSnapshot,
+	type Registrant,
+} from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -35,6 +39,17 @@ const registrant = {
 	phone: "+213555123456",
 } satisfies Registrant;
 
+/** The live registrar quote of the fake checkAvailability, in USD. */
+const fakeWholesaleUsd = 8;
+
+const priceSnapshot = {
+	chargedAmountCents: 1_000,
+	chargedCurrency: "usd",
+	quotedWholesaleUsd: fakeWholesaleUsd,
+	tld: "com",
+	wholesaleCeilingUsd: DOMAIN_TLD_CATALOG.com.wholesaleCeilingUsd,
+} satisfies DomainPriceSnapshot;
+
 function makeRow(
 	overrides: Partial<DomainFulfillmentRow> = {},
 ): DomainFulfillmentRow {
@@ -47,6 +62,7 @@ function makeRow(
 		isPrimary: false,
 		name: "example.com",
 		paymentOrderId: orderId,
+		priceSnapshot,
 		projectId: "44444444-4444-4444-8444-444444444444",
 		provider: "namecom",
 		providerDomainId: null,
@@ -78,7 +94,7 @@ function setup() {
 			return names.map((name) => ({
 				available: true,
 				name,
-				wholesalePriceUsd: 8,
+				wholesalePriceUsd: fakeWholesaleUsd,
 			}));
 		},
 	);
@@ -227,6 +243,38 @@ describe("DomainRegistrationStep", () => {
 			new TerminalDomainFulfillmentError(
 				"Domain is not in the supported catalog",
 			),
+		);
+		expect(register).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{
+			label: "a live quote above the checkout quote",
+			liveWholesaleUsd: 34,
+			row: makeRow({
+				name: "example.shop",
+				priceSnapshot: {
+					...priceSnapshot,
+					chargedAmountCents: 399,
+					quotedWholesaleUsd: 1.99,
+					tld: "shop",
+					wholesaleCeilingUsd: DOMAIN_TLD_CATALOG.shop.wholesaleCeilingUsd,
+				} satisfies DomainPriceSnapshot,
+			}),
+		},
+		{
+			label: "a missing price snapshot",
+			liveWholesaleUsd: fakeWholesaleUsd,
+			row: makeRow({ priceSnapshot: null }),
+		},
+	])("refuses $label before register", async ({ liveWholesaleUsd, row }) => {
+		const { checkAvailability, register, step } = setup();
+		checkAvailability.mockResolvedValueOnce([
+			{ available: true, name: row.name, wholesalePriceUsd: liveWholesaleUsd },
+		]);
+
+		await expect(step.execute(row, orderId)).rejects.toEqual(
+			new TerminalDomainFulfillmentError("Domain price changed after checkout"),
 		);
 		expect(register).not.toHaveBeenCalled();
 	});

@@ -52,7 +52,7 @@ export function DomainsPanel({ projectId, access }: DomainsPanelProps) {
 				text={getApiErrorMessage(publishStatus.error)}
 			/>
 		) : (
-			<Skeleton className="h-[68px] rounded-[20px]" />
+			<Skeleton className="h-[68px] rounded-[20px] bg-night/[0.06] dark:bg-white/[0.07]" />
 		);
 	}
 
@@ -83,7 +83,7 @@ export function DomainsPanel({ projectId, access }: DomainsPanelProps) {
 							"truncate text-night dark:text-foreground",
 							live
 								? "font-medium font-mono text-[13.5px]"
-								: "font-grotesk font-semibold text-[14px]",
+								: "font-grotesk font-medium text-[14px]",
 						)}
 						dir={live ? "ltr" : undefined}
 					>
@@ -115,6 +115,8 @@ export function DomainsPanel({ projectId, access }: DomainsPanelProps) {
 			)}
 			{isProjectWorkspaceActive ? (
 				<DomainsSection
+					// The face of the other panel cards: the same corner and the same hairline.
+					className={PANEL_CARD_CLASS}
 					projectId={projectId}
 					isPublished={live !== null}
 					canManageDomains={canManageDomains}

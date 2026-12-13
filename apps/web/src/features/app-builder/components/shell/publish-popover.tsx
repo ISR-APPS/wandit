@@ -2,7 +2,7 @@
  * Publish button of the top bar and its popover. Rendered by components/shell/top-bar.tsx.
  * A web app shows its publish status (appPublishQuery, WANDIT-178) with Publish,
  * Unpublish, Roll back, the gate findings of publish-gate-findings.tsx, "Publish
- * anyway" (WANDIT-190), and a staff suspension (WANDIT-181). A mobile app shows the
+ * anyway" (WANDIT-190), and a staff or billing suspension (WANDIT-181). A mobile app shows the
  * Android APK card of android-build-card.tsx (mobileBuildsQuery, WANDIT-194), and
  * "Show QR" opens the Expo Go panel of expo-go-popover.tsx under its row. A
  * desktop app shows the desktop card of desktop-build-card.tsx
@@ -109,11 +109,12 @@ export function PublishPopover({
 			<Tooltip>
 				<TooltipTrigger asChild>
 					<PopoverTrigger asChild>
-						{/* On a phone only the rocket shows, so the pill becomes a 36 px circle. */}
+						{/* On a phone only the rocket shows, so the pill becomes a 32 px circle. */}
 						{/* The open look keys on aria-expanded: the tooltip on this button overwrites data-state. */}
 						<Button
 							aria-label={t("appBuilder.publish.cta")}
-							className="group/publish h-9 gap-1.5 rounded-full font-grotesk font-semibold has-[>svg]:px-2.5 aria-expanded:bg-primary/90 sm:has-[>svg]:px-4"
+							// The one ember key of the bar: a top light and an ember glow. It goes one step down on a press.
+							className="group/publish h-8 gap-1.5 rounded-full font-grotesk font-medium text-[13px] shadow-ember hover:bg-ember-deep active:translate-y-px has-[>svg]:px-2 aria-expanded:bg-ember-deep sm:has-[>svg]:px-4 dark:aria-expanded:bg-primary/90 dark:hover:bg-primary/90"
 						>
 							<RocketLaunchIcon aria-hidden weight="fill" className="size-4" />
 							<span className="hidden sm:inline">
@@ -216,7 +217,7 @@ function PublishWebBody({
 	return (
 		<PublishWebTargets
 			status={publishStatus.data}
-			// "Publish anyway" queues a new build too, so the pill spins for it.
+			// "Publish anyway" queues a new build too, so the Publish button spins for it.
 			isPublishPending={
 				publish.isPending || rollback.isPending || override.isPending
 			}
@@ -255,7 +256,7 @@ function BodyPlaceholder({ errorText }: { errorText: string | null }) {
 export type PublishWebTargetsProps = {
 	/** The publish status of the project, from appPublishQuery. */
 	status: AppPublishStatus;
-	/** True while a publish, a rollback, or a "Publish anyway" request runs. The actions are disabled and the Publish pill spins. */
+	/** True while a publish, a rollback, or a "Publish anyway" request runs. The actions are disabled and the Publish button spins. */
 	isPublishPending: boolean;
 	/** True while an unpublish request runs. The actions are disabled, with no spinner. */
 	isUnpublishPending: boolean;
@@ -278,8 +279,9 @@ export type PublishWebTargetsProps = {
 /**
  * The suspension notice, then the web destination card with its Live chip
  * or the running step, the failure text, the gate findings with "Publish
- * anyway", and the live link with Unpublish. Then the earlier versions with
- * Roll back, and the custom domain row at the foot.
+ * anyway", and the live link with Unpublish. A live app with no suspension
+ * gets the hosting note under the card. Then the earlier versions with Roll
+ * back, and the custom domain row at the foot.
  */
 export function PublishWebTargets({
 	status,
@@ -311,7 +313,7 @@ export function PublishWebTargets({
 				deployment.status === "unpublished",
 		)
 		.slice(0, HISTORY_ROWS);
-	// The pill spins while a publish, a rollback, or an override request runs, and while the build it queued runs.
+	// The Publish button spins while a publish, a rollback, or an override request runs. It also spins while the build it queued runs.
 	const isPublishing = isPublishPending || runningBuild !== null;
 	// One publish runs at a time, so every action waits for the running one. An unpublish blocks them too.
 	const isBusy = isPublishing || isUnpublishPending;
@@ -323,11 +325,16 @@ export function PublishWebTargets({
 			<div className="flex flex-col gap-3 px-3 pb-3">
 				{suspension ? (
 					<DestinationError
-						text={t("appBuilder.publish.suspension", {
-							reason: t(
-								`appBuilder.publish.suspensionReasons.${suspension.reasonCode}`,
-							),
-						})}
+						text={
+							// A staff `billing` stop gets this text too, but a top-up lifts only a meter stop. So the text sends a stuck owner to support.
+							suspension.reasonCode === "billing"
+								? t("appBuilder.publish.suspensionBilling")
+								: t("appBuilder.publish.suspension", {
+										reason: t(
+											`appBuilder.publish.suspensionReasons.${suspension.reasonCode}`,
+										),
+									})
+						}
 					/>
 				) : null}
 				<DestinationCard
@@ -425,13 +432,19 @@ export function PublishWebTargets({
 								type="button"
 								disabled={isBusy}
 								onClick={onUnpublish}
-								className="h-7 rounded-full px-2.5 font-grotesk font-medium text-destructive/85 text-xs transition-colors hover:bg-destructive/[0.08] hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
+								className="h-7 rounded-full px-2.5 font-grotesk font-medium text-[13px] text-destructive/85 transition-colors hover:bg-destructive/[0.08] hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
 							>
 								{t("appBuilder.publish.unpublish")}
 							</button>
 						</div>
 					) : null}
 				</DestinationCard>
+				{/* The publish costs no credits, but the `app-hosting` task bills a live app each UTC day. A suspended app pays no fixed fee and gets no traffic. */}
+				{live && suspension === null ? (
+					<p className="ps-1 text-popover-foreground/55 text-xs">
+						{t("appBuilder.publish.hostingNote")}
+					</p>
+				) : null}
 				{earlierDeployments.length > 0 ? (
 					<HistoryList label={t("appBuilder.publish.history")}>
 						{earlierDeployments.map((deployment) => (
@@ -486,7 +499,7 @@ export function PublishWebTargets({
 function LiveChip() {
 	const { t } = useTranslation();
 	return (
-		<span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-success/[0.12] px-2 font-grotesk font-semibold text-[11px] text-success-text">
+		<span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-success/[0.12] px-2 font-grotesk font-medium text-[11px] text-success-text">
 			<span aria-hidden className="size-1.5 rounded-full bg-success" />
 			{t("appBuilder.publish.live")}
 		</span>

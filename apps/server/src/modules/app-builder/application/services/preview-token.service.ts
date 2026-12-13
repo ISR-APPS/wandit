@@ -18,6 +18,7 @@ import {
 	NotFoundException,
 } from "@nestjs/common";
 import {
+	encryptPreviewUpToken,
 	framePreviewHostFor,
 	PREVIEW_TOKEN_QUERY,
 	PREVIEW_TOKEN_TTL_SECONDS,
@@ -111,6 +112,12 @@ export class PreviewTokenService {
 
 		const signingKey = requireV2Env("PREVIEW_TOKEN_SIGNING_KEY", this.v2Env);
 		const domain = requireV2Env("PREVIEW_DOMAIN", this.v2Env);
+		// Private vendor ports (Boat) authenticate with `_port_auth`; encrypt
+		// the token so the base64url claims payload never exposes it to browsers.
+		const upToken =
+			row.previewAuthToken !== null
+				? await encryptPreviewUpToken(row.previewAuthToken, signingKey)
+				: undefined;
 		const claims: PreviewTokenClaims = {
 			// `exp` is unix seconds; the Worker compares it to its own clock.
 			exp: Math.floor(Date.now() / 1000) + PREVIEW_TOKEN_TTL_SECONDS,
@@ -123,6 +130,7 @@ export class PreviewTokenService {
 			// The actor: each collaborator gets an own frame host (workspaces-sharing.md 3.2).
 			uid: scope.actorUserId,
 			up: `https://${row.previewHost}`,
+			...(upToken !== undefined ? { upToken } : {}),
 		};
 		const token = await signPreviewToken(claims, signingKey);
 

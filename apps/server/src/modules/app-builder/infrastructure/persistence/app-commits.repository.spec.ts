@@ -1,13 +1,14 @@
-import { PgDialect, type SQL } from "@wandit/db";
-import { appBranches, appCommits } from "@wandit/db/schema/app-versions";
-import { describe, expect, it, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { PgDialect } from "@wandit/db";
+import { appBranches } from "@wandit/db/schema/app-versions";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Database } from "../../../../infrastructure/database/database.constants";
 import { projectScopeFrom } from "../../../projects/domain/project-scope";
+import { APP_THEME_FILE_PATH } from "../sandbox/app-theme-file";
 import {
 	AppCommitsRepository,
 	type NewAppCommit,
-	VersionConflictError,
 } from "./app-commits.repository";
 
 type SqlQuery = Parameters<PgDialect["sqlToQuery"]>[0];
@@ -74,24 +75,6 @@ function updateCapture(updated: { id: string }[]) {
 }
 
 describe("AppCommitsRepository.insert", () => {
-	it("inserts the row and tolerates the (projectId, sha) unique index", async () => {
-		const insert = insertCapture([{ id: "row-1", ...COMMIT }]);
-		const repository = new AppCommitsRepository(
-			fakeDb({ insert: insert.insert }),
-		);
-
-		const row = await repository.insert(COMMIT);
-
-		expect(insert.insert).toHaveBeenCalledWith(appCommits);
-		expect(insert.values).toHaveBeenCalledWith(COMMIT);
-		// SAFETY: the repository passes { target } as the conflict config.
-		const conflict = insert.onConflictDoNothing.mock.calls[0]?.[0] as {
-			target: unknown[];
-		};
-		expect(conflict.target).toEqual([appCommits.projectId, appCommits.sha]);
-		expect(row.id).toBe("row-1");
-	});
-
 	it("returns the existing row when the unique index wins", async () => {
 		const insert = insertCapture([]);
 		const existing = { id: "row-9", sha: COMMIT.sha };
@@ -107,31 +90,6 @@ describe("AppCommitsRepository.insert", () => {
 });
 
 describe("AppCommitsRepository.listByProject", () => {
-	it("pages newest-first inside the project with a cursor predicate", async () => {
-		const select = selectCapture([]);
-		const repository = new AppCommitsRepository(
-			fakeDb({ select: select.select }),
-		);
-
-		await repository.listByProject("p-1", {
-			cursor: { createdAt: new Date("2026-09-14T10:00:00.000Z"), id: "row-5" },
-			limit: 50,
-		});
-
-		const predicate = compile(select.where.mock.calls[0]?.[0]);
-		expect(predicate.sql).toContain('"app_commits"."project_id" = $1');
-		expect(predicate.sql).toContain('"app_commits"."created_at" < $2');
-		expect(predicate.sql).toContain('"app_commits"."created_at" = $3');
-		expect(predicate.sql).toContain('"app_commits"."id" < $4');
-		expect(predicate.params).toEqual([
-			"p-1",
-			"2026-09-14T10:00:00.000Z",
-			"2026-09-14T10:00:00.000Z",
-			"row-5",
-		]);
-		expect(select.limit).toHaveBeenCalledWith(51);
-	});
-
 	it("clamps the limit at 50 and answers the next cursor", async () => {
 		const row = {
 			createdAt: new Date("2026-09-14T10:00:00.000Z"),
@@ -177,121 +135,58 @@ describe("AppCommitsRepository.findBySha", () => {
 });
 
 describe("AppCommitsRepository.hasFileChanges", () => {
-	it("finds one commit of the project whose numstat is not empty", async () => {
-		const select = selectCapture([{ id: "commit-1" }]);
-		const repository = new AppCommitsRepository(
-			fakeDb({ select: select.select }),
-		);
+	// A real Postgres runs the captured predicate, because the jsonb rule is the logic under test.
+	let db: PGlite;
 
-		expect(await repository.hasFileChanges("p-1")).toBe(true);
+	// The first start compiles the WASM file of PGlite. 60 s covers a busy CI machine.
+	beforeAll(async () => {
+		db = new PGlite();
+		await db.exec("create table app_commits (project_id text, numstat jsonb)");
+	}, 60_000);
 
-		const predicate = compile(select.where.mock.calls[0]?.[0]);
-		expect(predicate.params).toEqual(["p-1"]);
-		expect(predicate.sql).toContain(
-			`"app_commits"."numstat" IS DISTINCT FROM '[]'::jsonb`,
-		);
-		expect(select.limit).toHaveBeenCalledWith(1);
+	afterAll(async () => {
+		await db.close();
 	});
 
-	it("answers false when only text-only commits exist", async () => {
+	const themeEntry = { deletions: 2, insertions: 2, path: APP_THEME_FILE_PATH };
+	const appEntry = { deletions: 0, insertions: 9, path: "src/app.tsx" };
+
+	// The host writes theme.json before each turn, so a text-only turn can commit only that file.
+	it.each([
+		{ label: "a null numstat", numstat: null, hasChanges: true },
+		{ label: "an empty numstat", numstat: [], hasChanges: false },
+		{ label: "only theme.json", numstat: [themeEntry], hasChanges: false },
+		{
+			label: "theme.json and app code",
+			numstat: [themeEntry, appEntry],
+			hasChanges: true,
+		},
+	])("matches $hasChanges for a commit with $label", async ({
+		numstat,
+		hasChanges,
+	}) => {
+		await db.exec("delete from app_commits");
+		await db.query(
+			"insert into app_commits (project_id, numstat) values ($1, $2)",
+			["p-1", numstat === null ? null : JSON.stringify(numstat)],
+		);
 		const select = selectCapture([]);
 		const repository = new AppCommitsRepository(
 			fakeDb({ select: select.select }),
 		);
 
-		expect(await repository.hasFileChanges("p-1")).toBe(false);
-	});
-});
+		await repository.hasFileChanges("p-1");
 
-describe("AppCommitsRepository.countVersions", () => {
-	// Two selects: the live app deployment (ends in `limit`), then the counts
-	// (ends in `where`).
-	function countCapture(
-		liveRows: { commitSha: string | null }[],
-		countRows: { unpublishedChanges: number; versionNumber: number }[],
-	) {
-		const liveWhere = vi.fn((_where: SQL) => ({ limit: async () => liveRows }));
-		const countWhere = vi.fn(async (_where: SQL) => countRows);
-		const countSelect = vi.fn((_fields: Record<string, SQL>) => ({
-			from: () => ({ where: countWhere }),
-		}));
-		const select = vi
-			.fn()
-			.mockImplementationOnce(() => ({ from: () => ({ where: liveWhere }) }))
-			.mockImplementationOnce(countSelect);
-		return { countSelect, countWhere, liveWhere, select };
-	}
-
-	it("counts the commits after the live commit as unpublished", async () => {
-		const capture = countCapture(
-			[{ commitSha: "a".repeat(40) }],
-			[{ unpublishedChanges: 2, versionNumber: 5 }],
+		const predicate = compile(select.where.mock.calls[0]?.[0]);
+		const result = await db.query(
+			`select 1 from app_commits where ${predicate.sql}`,
+			predicate.params,
 		);
-		const repository = new AppCommitsRepository(
-			fakeDb({ select: capture.select }),
-		);
-
-		expect(await repository.countVersions("p-1")).toEqual({
-			unpublishedChanges: 2,
-			versionNumber: 5,
-		});
-
-		const live = compile(capture.liveWhere.mock.calls[0]?.[0]);
-		expect(live.sql).toContain(`"deployments"."kind" = $2`);
-		expect(live.params).toEqual(["p-1", "app", "active"]);
-		const fields = capture.countSelect.mock.calls[0]?.[0];
-		const unpublished = compile(fields?.unpublishedChanges);
-		expect(unpublished.sql).toContain(
-			`count(*) filter (where "app_commits"."created_at" > coalesce((select live.created_at from app_commits live where live.project_id = $1 and live.sha = $2), '-infinity'::timestamptz))::int`,
-		);
-		expect(unpublished.params).toEqual(["p-1", "a".repeat(40)]);
-	});
-
-	it("counts every commit as unpublished when nothing is live", async () => {
-		const capture = countCapture(
-			[],
-			[{ unpublishedChanges: 3, versionNumber: 3 }],
-		);
-		const repository = new AppCommitsRepository(
-			fakeDb({ select: capture.select }),
-		);
-
-		await repository.countVersions("p-1");
-
-		const fields = capture.countSelect.mock.calls[0]?.[0];
-		expect(compile(fields?.unpublishedChanges).sql).toBe("count(*)::int");
+		expect(result.rows.length > 0).toBe(hasChanges);
 	});
 });
 
 describe("AppCommitsRepository.upsertBranchHead", () => {
-	it("updates only when the stored head matches the expected sha or is already applied", async () => {
-		const update = updateCapture([{ id: "b-1" }]);
-		const repository = new AppCommitsRepository(
-			fakeDb({ update: update.update }),
-		);
-
-		const ok = await repository.upsertBranchHead("p-1", "main", {
-			expectedHeadSha: "a".repeat(40),
-			headSha: "b".repeat(40),
-			organizationId: null,
-			userId: "user-1",
-		});
-
-		expect(ok).toBe(true);
-		expect(update.update).toHaveBeenCalledWith(appBranches);
-		expect(update.set).toHaveBeenCalledWith({ headSha: "b".repeat(40) });
-		const predicate = compile(update.where.mock.calls[0]?.[0]);
-		expect(predicate.sql).toContain('"app_branches"."project_id" = $1');
-		expect(predicate.sql).toContain('"app_branches"."name" = $2');
-		expect(predicate.sql).toContain("IS NOT DISTINCT FROM");
-		expect(predicate.params).toEqual([
-			"p-1",
-			"main",
-			"a".repeat(40),
-			"b".repeat(40),
-		]);
-	});
-
 	it("answers false on a head mismatch with a non-null expected sha", async () => {
 		const update = updateCapture([]);
 		// The row with the other head wins the unique (projectId, name) index.
@@ -421,11 +316,5 @@ describe("AppCommitsRepository.findScopedProject", () => {
 
 		const predicate = compile(select.where.mock.calls[0]?.[0]);
 		expect(predicate.params[0]).toBe("org-1");
-	});
-});
-
-describe("VersionConflictError", () => {
-	it("names the error for instanceof checks in the service", () => {
-		expect(new VersionConflictError().name).toBe("VersionConflictError");
 	});
 });

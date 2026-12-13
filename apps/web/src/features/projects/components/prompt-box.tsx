@@ -2,26 +2,26 @@
  * The prompt composer of the dashboard (variant "hero") and the workspace
  * chat pane (variant "compact"). Uploads attachments, picks the mode and the
  * output, then reports the prompt through `onSubmit`. For a V2 create, the
- * mode menu picks the app type, web, mobile, or desktop, through `platformChoice`,
- * the Plan chip of the app-builder feature sets `planChoice`, and its
- * model menu sets `modelChoice`. With `acceptsLongText`, a long paste becomes
+ * mode menu picks the app type, web, mobile, desktop, or desktop 2 (Electron), through `platformChoice`,
+ * the Plan chip of the app-builder feature sets `planChoice`, its sources
+ * menu ("+" or "@") adds files and skills or puts one @-tag in the textarea
+ * (web search, deep search, or clone website for a web app), and its
+ * model menu with its thinking row sets `modelChoice`. With `acceptsLongText`, a long paste becomes
  * a text chip that goes with the prompt (lib/pasted-text.ts).
  * Calls the attachments upload service and the voice dictation hook.
  */
 
 import type { Icon } from "@phosphor-icons/react";
-import { BrainIcon } from "@phosphor-icons/react/Brain";
 import { BrowserIcon } from "@phosphor-icons/react/Browser";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { ChartLineIcon } from "@phosphor-icons/react/ChartLine";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
-import { CpuIcon } from "@phosphor-icons/react/Cpu";
 import { DesktopIcon } from "@phosphor-icons/react/Desktop";
+import { DesktopTowerIcon } from "@phosphor-icons/react/DesktopTower";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { FileTextIcon } from "@phosphor-icons/react/FileText";
 import { FilmScriptIcon } from "@phosphor-icons/react/FilmScript";
-import { FlaskIcon } from "@phosphor-icons/react/Flask";
 import { ImageIcon } from "@phosphor-icons/react/Image";
 import { LayoutIcon } from "@phosphor-icons/react/Layout";
 import { MagicWandIcon } from "@phosphor-icons/react/MagicWand";
@@ -39,10 +39,10 @@ import { TargetIcon } from "@phosphor-icons/react/Target";
 import { TruckIcon } from "@phosphor-icons/react/Truck";
 import { UsersThreeIcon } from "@phosphor-icons/react/UsersThree";
 import {
+	type BuilderTurnAction,
 	builderMessageMaxLength,
 	type ComposerMetadata,
 	projectPromptMaxLength,
-	type TargetPlatform,
 	type UploadAttachmentResponse,
 } from "@wandit/contracts";
 import { formatNumber } from "@wandit/internationalization";
@@ -100,28 +100,22 @@ import { Spark } from "@/components/logo";
 import {
 	type BuilderModelPick,
 	BuilderModelPicker,
+	canSendWithAction,
+	InlineActionTag,
 	PlanModeToggle,
+	PromptSourcesMenu,
+	usePromptSources,
 } from "@/features/app-builder";
 import { useSession } from "@/features/auth";
 import { ConnectorsDialog } from "@/features/connectors";
 import { KeycapButton } from "@/features/landing";
+import type { AppTypeChoice } from "@/lib/app-type-choice";
 import { useDictionary, useTranslation } from "@/lib/i18n";
-import {
-	BUILDER_MODEL_STORAGE_KEY,
-	BUILDER_MODELS,
-	BUILDER_REASONING_LEVELS,
-	BUILDER_REASONING_STORAGE_KEY,
-	DEFAULT_BUILDER_MODEL,
-	DEFAULT_BUILDER_REASONING,
-	getBuilderModelOption,
-	getBuilderReasoningOption,
-	readStoredBuilderModel,
-	readStoredBuilderReasoning,
-} from "@/lib/model-labels";
 import {
 	ATTACHMENT_ACCEPT,
 	AttachmentUploadError,
 	attachmentMaxBytesFor,
+	BUILDER_ATTACHMENT_ACCEPT,
 	uploadAttachment,
 } from "../api/attachments.services";
 import { MAX_VISIBLE_SKILLS } from "../lib/constants";
@@ -226,6 +220,11 @@ export type ComposerAttachment = {
 /** Contract §7.2 allowlist mirrored client-side for instant feedback. */
 const ALLOWED_ATTACHMENT_TYPES = new Set(ATTACHMENT_ACCEPT.split(","));
 
+/** The same list for a V2 create: no video or audio, which the builder routes refuse. */
+const ALLOWED_BUILDER_ATTACHMENT_TYPES = new Set(
+	BUILDER_ATTACHMENT_ACCEPT.split(","),
+);
+
 /** createProject caps `attachments` at 6 (contract Appendix C). */
 const MAX_ATTACHMENTS = 6;
 
@@ -255,9 +254,13 @@ function effectiveMediaType(file: File): string {
 	return EXTENSION_MEDIA_TYPES[extension] ?? file.type;
 }
 
-function toComposerAttachment(file: File): ComposerAttachment {
+/** `allowedTypes` is `ALLOWED_ATTACHMENT_TYPES`, or the builder list for a V2 create. */
+function toComposerAttachment(
+	file: File,
+	allowedTypes: ReadonlySet<string>,
+): ComposerAttachment {
 	const mediaType = effectiveMediaType(file);
-	const unsupported = !ALLOWED_ATTACHMENT_TYPES.has(mediaType);
+	const unsupported = !allowedTypes.has(mediaType);
 	const tooLarge = file.size > attachmentMaxBytesFor(mediaType);
 	return {
 		id: crypto.randomUUID(),
@@ -285,10 +288,12 @@ const ROUTE_MODES: readonly RouteModeDef[] = [
 
 // Non-copy app type config of a V2 create: id + icon, the icons of the project
 // card. Label/description live in the `projects.promptBox.platforms` namespace.
-const PLATFORM_MODES: readonly { id: TargetPlatform; icon: Icon }[] = [
+const PLATFORM_MODES: readonly { id: AppTypeChoice; icon: Icon }[] = [
 	{ id: "web", icon: BrowserIcon },
 	{ id: "mobile", icon: DeviceMobileIcon },
 	{ id: "desktop", icon: DesktopIcon },
+	// "Desktop app 2": the experimental Electron engine.
+	{ id: "desktop-electron", icon: DesktopTowerIcon },
 ];
 
 // The hero chips copy the landing pills. A chip at rest has a soft night tint.
@@ -1194,123 +1199,6 @@ function ModePicker<Id extends string>({
 	);
 }
 
-// Dev-only chip next to the mode picker. It overrides the page-builder model
-// and its reasoning effort per message (composer options.builderModel and
-// options.builderReasoning). One icon chip holds both pickers, so the dev
-// controls take one slot of the toolbar. Hidden outside local dev builds.
-function BuilderSettingsPicker({
-	model,
-	onModelChange,
-	reasoning,
-	onReasoningChange,
-	isHero,
-}: {
-	/** Id of a BUILDER_MODELS row. "default" lets the server pick. */
-	model: string;
-	onModelChange: (id: string) => void;
-	/** Id of a BUILDER_REASONING_LEVELS row. "auto" sends nothing, so the provider decides. */
-	reasoning: string;
-	onReasoningChange: (id: string) => void;
-	isHero: boolean;
-}) {
-	const selectedModel = getBuilderModelOption(model);
-	const selectedReasoning = getBuilderReasoningOption(reasoning);
-	// The chip has no text, so a dot tells the developer that a pick is not the default.
-	const isOverridden =
-		model !== DEFAULT_BUILDER_MODEL.id ||
-		reasoning !== DEFAULT_BUILDER_REASONING.id;
-	const chipLabel = `Builder (dev): model ${selectedModel.label}, reasoning ${selectedReasoning.label}`;
-
-	return (
-		<DropdownMenu>
-			<Tooltip>
-				<TooltipTrigger asChild>
-					<DropdownMenuTrigger asChild>
-						<Button
-							type="button"
-							variant="outline"
-							size="icon-sm"
-							aria-label={chipLabel}
-							className={cn(
-								"relative",
-								isHero
-									? HERO_ICON_CHIP_CLASS
-									: // aria-expanded, not data-state: the tooltip on this button overwrites data-state.
-										"size-[30px] rounded-full border-border bg-transparent text-muted-foreground shadow-none transition-colors hover:border-primary/25 hover:bg-accent/70 hover:text-foreground aria-expanded:border-primary/30 aria-expanded:bg-primary/10 aria-expanded:text-foreground",
-							)}
-						>
-							<FlaskIcon
-								aria-hidden
-								weight="duotone"
-								className={isHero ? "size-[18px]" : "size-4"}
-							/>
-							{isOverridden ? (
-								<span
-									aria-hidden
-									className="absolute end-0.5 top-0.5 size-2 rounded-full bg-ember ring-2 ring-paper dark:ring-card"
-								/>
-							) : null}
-						</Button>
-					</DropdownMenuTrigger>
-				</TooltipTrigger>
-				<TooltipContent>{chipLabel}</TooltipContent>
-			</Tooltip>
-			<DropdownMenuContent
-				align="start"
-				sideOffset={8}
-				collisionPadding={12}
-				className="w-64"
-			>
-				<DropdownMenuLabel>Builder (dev)</DropdownMenuLabel>
-				{/* Each setting opens its own list, so the menu stays two rows tall. */}
-				<DropdownMenuSub>
-					<DropdownMenuSubTrigger>
-						<CpuIcon aria-hidden weight="duotone" />
-						<span className="flex-1">Model</span>
-						<span className="max-w-28 truncate font-normal font-sans text-muted-foreground text-xs">
-							{selectedModel.label}
-						</span>
-					</DropdownMenuSubTrigger>
-					<DropdownMenuSubContent sideOffset={10} className="w-56">
-						<DropdownMenuRadioGroup value={model} onValueChange={onModelChange}>
-							{BUILDER_MODELS.map((option) => (
-								<DropdownMenuRadioItemBare key={option.id} value={option.id}>
-									<span className="min-w-0 flex-1 truncate">
-										{option.label}
-									</span>
-									<RowCheck />
-								</DropdownMenuRadioItemBare>
-							))}
-						</DropdownMenuRadioGroup>
-					</DropdownMenuSubContent>
-				</DropdownMenuSub>
-				<DropdownMenuSub>
-					<DropdownMenuSubTrigger>
-						<BrainIcon aria-hidden weight="duotone" />
-						<span className="flex-1">Reasoning</span>
-						<span className="font-normal font-sans text-muted-foreground text-xs">
-							{selectedReasoning.label}
-						</span>
-					</DropdownMenuSubTrigger>
-					<DropdownMenuSubContent sideOffset={10} className="w-44">
-						<DropdownMenuRadioGroup
-							value={reasoning}
-							onValueChange={onReasoningChange}
-						>
-							{BUILDER_REASONING_LEVELS.map((level) => (
-								<DropdownMenuRadioItemBare key={level.id} value={level.id}>
-									<span className="min-w-0 flex-1 truncate">{level.label}</span>
-									<RowCheck />
-								</DropdownMenuRadioItemBare>
-							))}
-						</DropdownMenuRadioGroup>
-					</DropdownMenuSubContent>
-				</DropdownMenuSub>
-			</DropdownMenuContent>
-		</DropdownMenu>
-	);
-}
-
 // Same calm, no-bounce ease as the chat tray's TRAY_EASE — the settings
 // wizard is composer chrome, so its motion stays quiet.
 const STEP_EASE = [0.32, 0.72, 0, 1] as const;
@@ -1673,11 +1561,13 @@ export type PromptBoxProps = {
 	/** A `false` return or rejected Promise means nothing was sent, so the box
 	 * keeps its draft even with clearOnSubmit. The composer metadata mirrors the
 	 * current mode/output/skills/option UI state; attachments are the
-	 * successfully uploaded assets (empty when disabled or not attached). */
+	 * successfully uploaded assets (empty when disabled or not attached).
+	 * `action` is the @-tag of the sources menu, only for a V2 create. */
 	onSubmit: (
 		prompt: string,
 		composer: ComposerMetadata,
 		attachments: UploadAttachmentResponse[],
+		action?: BuilderTurnAction,
 		// biome-ignore lint/suspicious/noConfusingVoidType: void keeps fire-and-forget callers assignable
 	) => void | boolean | Promise<void | boolean>;
 	/** Enables the "+" attach flow (upload to R2, chips, submit forwarding).
@@ -1689,12 +1579,12 @@ export type PromptBoxProps = {
 	showBanner?: boolean;
 	/** Legacy prop kept for call sites; the composer always exposes modes. */
 	showModes?: boolean;
-	/** Set only for a V2 create. The mode menu then lists web app, mobile app,
-	 * and desktop app instead of the V1 modes, and the "+" menu shows no connectors. */
+	/** Set only for a V2 create. The mode menu then lists web app, mobile app, desktop app,
+	 * and desktop app 2 instead of the V1 modes, and the "+" menu shows no connectors. */
 	platformChoice?: {
 		/** App type of the new project. The caller owns this state. */
-		value: TargetPlatform;
-		onChange: (platform: TargetPlatform) => void;
+		value: AppTypeChoice;
+		onChange: (appType: AppTypeChoice) => void;
 	};
 	/** The Plan chip of a V2 create. It shows only with `platformChoice`. */
 	planChoice?: {
@@ -1733,12 +1623,14 @@ export type PromptBoxProps = {
 	 * turns a long paste into a text chip. False or absent keeps the V1 limit
 	 * and pastes into the textarea, because the V1 routes refuse a longer prompt. */
 	acceptsLongText?: boolean;
-	/** Reports the dev builder pick as a gateway model id (or "default") so
-	 * chat chrome can use it only when the transcript has no build truth yet. */
-	onBuilderModelChange?: (modelId: string) => void;
 	className?: string;
 };
 
+/**
+ * The prompt box. With `platformChoice` it is a V2 create: the sources menu,
+ * the app type menu, the Plan chip, and the model menu replace the V1 "+"
+ * menu, mode menu, connectors, and output settings.
+ */
 export function PromptBox({
 	onSubmit,
 	attachmentsEnabled = false,
@@ -1757,7 +1649,6 @@ export function PromptBox({
 	submitOverride,
 	onValueChange,
 	acceptsLongText = false,
-	onBuilderModelChange,
 	className,
 }: PromptBoxProps) {
 	const { t, locale } = useTranslation();
@@ -1780,38 +1671,6 @@ export function PromptBox({
 		useState<GenerationOutputId | null>(initialOutput?.id ?? null);
 	const [outputOptions, setOutputOptions] =
 		useState<Record<string, string>>(initialOptions);
-	// Dev-only builder override (see BUILDER_MODELS); localStorage-backed so
-	// the choice survives the remounts between hero and chat composers.
-	const [builderModel, setBuilderModelState] = useState(() =>
-		readStoredBuilderModel(initialComposer?.options?.builderModel),
-	);
-	const setBuilderModel = useCallback(
-		(id: string) => {
-			const selection = getBuilderModelOption(id);
-			setBuilderModelState(selection.id);
-			try {
-				window.localStorage.setItem(BUILDER_MODEL_STORAGE_KEY, selection.id);
-			} catch {
-				// Private-mode storage failures just lose persistence, not the pick.
-			}
-			onBuilderModelChange?.(selection.gatewayModelId);
-		},
-		[onBuilderModelChange],
-	);
-	// Dev-only builder reasoning override; same localStorage persistence
-	// pattern as the model pick. "auto" = send nothing, provider decides.
-	const [builderReasoning, setBuilderReasoningState] = useState(() =>
-		readStoredBuilderReasoning(initialComposer?.options?.builderReasoning),
-	);
-	const setBuilderReasoning = useCallback((id: string) => {
-		const selection = getBuilderReasoningOption(id);
-		setBuilderReasoningState(selection.id);
-		try {
-			window.localStorage.setItem(BUILDER_REASONING_STORAGE_KEY, selection.id);
-		} catch {
-			// Private-mode storage failures just lose persistence, not the pick.
-		}
-	}, []);
 	const [selectedSkillIds, setSelectedSkillIds] = useState<SkillFileId[]>(() =>
 		(initialComposer?.skills ?? []).filter((id): id is SkillFileId =>
 			Boolean(getSkillFile(id as SkillFileId)),
@@ -1823,9 +1682,70 @@ export function PromptBox({
 	const [isLocallySubmitting, setIsLocallySubmitting] = useState(false);
 	const [connectorsOpen, setConnectorsOpen] = useState(false);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	// The whole box. The dashboard opens the sources menu under it.
+	const boxRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const submitInFlightRef = useRef(false);
 	const fileDragDepthRef = useRef(0);
+	// Product rule: only a web app can copy a web page. The constant removes the
+	// clone row from the production bundle.
+	const canCloneSite =
+		__V2_BUILDER_IN_BUILD__ && platformChoice?.value === "web";
+	// A V2 create refuses video and audio: no builder model or agent tool opens them.
+	const isBuilderCreate =
+		__V2_BUILDER_IN_BUILD__ && platformChoice !== undefined;
+	const sources = usePromptSources({
+		draft: value,
+		setDraft: (next) => {
+			setValue(next);
+			onValueChange?.(joinPastedText(next, pastedTexts));
+		},
+		textareaRef,
+		canCloneSite,
+		filesBlockedReason: !attachmentsEnabled
+			? t("projects.promptBox.attachments.signInFirst")
+			: attachments.length >= MAX_ATTACHMENTS
+				? t("appBuilder.chat.sourcesMenu.filesFull", { max: MAX_ATTACHMENTS })
+				: null,
+		onAddFiles: () => fileInputRef.current?.click(),
+		// A Plan turn has no capture tool, so the clone needs a build turn.
+		onPickClone: () => planChoice?.onChange(false),
+		skills: {
+			title: pb.addSkillLabel,
+			hint: pb.addSkillHint,
+			groups: SKILL_FILE_GROUPS.map((group) => ({
+				id: group.id,
+				label: pb.skillGroups[group.id].label,
+				skills: group.skills.map((skill) => ({
+					id: skill.id,
+					label: pb.skills[skill.id].label,
+					hint: pb.skills[skill.id].description,
+					isSelected: selectedSkillIds.includes(skill.id),
+				})),
+			})),
+			// No focus move here: the menu stays open for the next pick.
+			onToggle: (skillId) => {
+				const skill = ALL_SKILL_FILES.find((entry) => entry.id === skillId);
+				if (!skill) return;
+				setSelectedSkillIds((current) =>
+					current.includes(skill.id)
+						? current.filter((id) => id !== skill.id)
+						: [...current, skill.id],
+				);
+			},
+		},
+	});
+	// Only a web app can copy a web page. The ModePicker and the heading token
+	// both change the app type, so the rule watches canCloneSite.
+	useEffect(() => {
+		if (!canCloneSite) {
+			sources.setAction((current) =>
+				current?.kind === "clone_site" ? null : current,
+			);
+		}
+	}, [canCloneSite, sources.setAction]);
+	// Only a V2 create has the menu. The tray answer hides the tag, like the chips.
+	const action = platformChoice && !submitOverride ? sources.action : null;
 
 	// Mirror for unmount cleanup — object URLs leak without an explicit revoke.
 	const attachmentsRef = useRef(attachments);
@@ -1863,7 +1783,11 @@ export function PromptBox({
 		hasAttachmentCapacity;
 	// The text the box sends. It is the trimmed draft while no paste chip exists.
 	const prompt = joinPastedText(value, pastedTexts);
-	const hasRequiredInput = prompt.length > 0 || readyAttachments.length > 0;
+	const hasRequiredInput = canSendWithAction(
+		action,
+		prompt.length > 0,
+		readyAttachments.length > 0,
+	);
 	const tooLongText = t("projects.promptBox.attachments.textTooLong", {
 		max: formatNumber(builderMessageMaxLength, locale),
 	});
@@ -1898,6 +1822,7 @@ export function PromptBox({
 		attachedSkills.length,
 		attachments.length,
 		pastedTexts.length,
+		action,
 	]);
 
 	const runUpload = useCallback(async (id: string, file: File) => {
@@ -1929,7 +1854,14 @@ export function PromptBox({
 			if (room <= 0) return;
 			const picked = Array.from(files).slice(0, room);
 			if (picked.length === 0) return;
-			const next = picked.map(toComposerAttachment);
+			const next = picked.map((file) =>
+				toComposerAttachment(
+					file,
+					isBuilderCreate
+						? ALLOWED_BUILDER_ATTACHMENT_TYPES
+						: ALLOWED_ATTACHMENT_TYPES,
+				),
+			);
 			setAttachments((current) =>
 				[...current, ...next].slice(0, MAX_ATTACHMENTS),
 			);
@@ -1939,7 +1871,7 @@ export function PromptBox({
 				}
 			}
 		},
-		[runUpload],
+		[isBuilderCreate, runUpload],
 	);
 
 	const handleFileDragEnter = useCallback(
@@ -2067,18 +1999,6 @@ export function PromptBox({
 			delete options.codMode;
 		}
 
-		// Dev-only builder override: rides as a composer option so each
-		// generate_page call snapshots the picked model — no server restart.
-		if (builderModel !== DEFAULT_BUILDER_MODEL.id) {
-			options.builderModel = builderModel;
-		}
-
-		// Dev-only reasoning override: "auto" is the server default, so only a
-		// real pick is worth sending.
-		if (builderReasoning !== DEFAULT_BUILDER_REASONING.id) {
-			options.builderReasoning = builderReasoning;
-		}
-
 		return {
 			mode: routeMode,
 			output: selectedOutputId ?? undefined,
@@ -2091,6 +2011,9 @@ export function PromptBox({
 		const next = e.target.value;
 		setValue(next);
 		onValueChange?.(joinPastedText(next, pastedTexts));
+		if (platformChoice && !submitOverride) {
+			sources.trackDraft(next, e.target.selectionStart);
+		}
 		resize();
 	};
 
@@ -2152,11 +2075,7 @@ export function PromptBox({
 			return;
 		}
 
-		if (
-			submissionPending ||
-			hasUploadingAttachment ||
-			(prompt.length === 0 && readyAttachments.length === 0)
-		) {
+		if (submissionPending || hasUploadingAttachment || !hasRequiredInput) {
 			return;
 		}
 		const uploadedAttachments = readyAttachments.flatMap((attachment) =>
@@ -2169,13 +2088,15 @@ export function PromptBox({
 				prompt,
 				buildComposer(),
 				uploadedAttachments,
+				action ?? undefined,
 			);
 			if (result !== false) {
-				// The paste chips are part of the draft, so they clear with it.
+				// The paste chips and the tag are part of the draft, so they clear with it.
 				if (clearOnSubmit) {
 					setValue("");
 					setPastedTexts([]);
 					onValueChange?.("");
+					sources.setAction(null);
 					clearAttachments();
 					// A skill applies to the message it was picked for. Dropping the
 					// chips keeps the playbooks out of every later system prompt; the
@@ -2201,6 +2122,8 @@ export function PromptBox({
 		submitOverride?.label ?? t("projects.promptBox.submitLabel");
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+		// The open "@" menu takes Enter and the arrows; Backspace at the start removes the tag.
+		if (platformChoice && !submitOverride && sources.handleKeyDown(e)) return;
 		if (e.key === "Enter" && !e.shiftKey) {
 			e.preventDefault();
 			void handleSubmit();
@@ -2252,6 +2175,7 @@ export function PromptBox({
 	const box = (
 		// biome-ignore lint/a11y/noStaticElementInteractions: file drag-and-drop enhances the existing keyboard-accessible attachment picker
 		<div
+			ref={boxRef}
 			className="group/prompt relative"
 			onDragEnter={handleFileDragEnter}
 			onDragOver={handleFileDragOver}
@@ -2301,7 +2225,9 @@ export function PromptBox({
 						ref={fileInputRef}
 						type="file"
 						multiple
-						accept={ATTACHMENT_ACCEPT}
+						accept={
+							isBuilderCreate ? BUILDER_ATTACHMENT_ACCEPT : ATTACHMENT_ACCEPT
+						}
 						className="hidden"
 						onChange={(event) => {
 							if (event.target.files) handleFilesPicked(event.target.files);
@@ -2310,9 +2236,17 @@ export function PromptBox({
 						}}
 					/>
 				) : null}
+				{action ? (
+					<InlineActionTag
+						action={action}
+						textareaRef={textareaRef}
+						onRemove={() => sources.setAction(null)}
+					/>
+				) : null}
 				<InputGroupTextarea
 					ref={textareaRef}
-					dir="auto"
+					// With a tag, the text takes the UI side, like the tag (InlineActionTag).
+					dir={action ? undefined : "auto"}
 					value={value}
 					onChange={handleChange}
 					onKeyDown={handleKeyDown}
@@ -2345,18 +2279,30 @@ export function PromptBox({
 					)}
 				>
 					<TooltipProvider>
-						<AddContextMenu
-							selectedSkillIds={selectedSkillIds}
-							onToggleSkill={toggleSkillFile}
-							attachmentsEnabled={attachmentsEnabled}
-							onAttach={() => fileInputRef.current?.click()}
-							connectorsEnabled={Boolean(session)}
-							// Product rule: a V2 create offers only files and skills, no connectors.
-							onConnectApps={
-								platformChoice ? undefined : () => setConnectorsOpen(true)
-							}
-							isHero={isHero}
-						/>
+						{/* The constant removes the sources menu from the production bundle. The tray answer hides it, like the chips. */}
+						{__V2_BUILDER_IN_BUILD__ && platformChoice ? (
+							submitOverride ? null : (
+								<PromptSourcesMenu
+									sources={sources}
+									size={isHero ? "md" : "sm"}
+									// The hero box sits mid-page with room below it. The workspace box sits at the screen bottom.
+									belowElementRef={isHero ? boxRef : undefined}
+								/>
+							)
+						) : (
+							<AddContextMenu
+								selectedSkillIds={selectedSkillIds}
+								onToggleSkill={toggleSkillFile}
+								attachmentsEnabled={attachmentsEnabled}
+								onAttach={() => fileInputRef.current?.click()}
+								connectorsEnabled={Boolean(session)}
+								// Product rule: a V2 create offers only files and skills, no connectors.
+								onConnectApps={
+									platformChoice ? undefined : () => setConnectorsOpen(true)
+								}
+								isHero={isHero}
+							/>
+						)}
 						{platformChoice ? (
 							<ModePicker
 								options={PLATFORM_MODES.map((platform) => ({
@@ -2383,7 +2329,13 @@ export function PromptBox({
 						{__V2_BUILDER_IN_BUILD__ && platformChoice && planChoice ? (
 							<PlanModeToggle
 								isPlanMode={planChoice.value}
-								onPlanModeChange={planChoice.onChange}
+								onPlanModeChange={(isOn) => {
+									// A Plan turn has no capture tool, so Plan Mode drops a clone tag.
+									if (isOn && sources.action?.kind === "clone_site") {
+										sources.setAction(null);
+									}
+									planChoice.onChange(isOn);
+								}}
 								disabled={submissionPending || disabled}
 								size={isHero ? "md" : "sm"}
 							/>
@@ -2394,15 +2346,6 @@ export function PromptBox({
 								pick={modelChoice}
 								disabled={submissionPending || disabled}
 								size={isHero ? "md" : "sm"}
-							/>
-						) : null}
-						{import.meta.env.DEV ? (
-							<BuilderSettingsPicker
-								model={builderModel}
-								onModelChange={setBuilderModel}
-								reasoning={builderReasoning}
-								onReasoningChange={setBuilderReasoning}
-								isHero={isHero}
 							/>
 						) : null}
 						{/* A V2 create has no V1 output settings, even if a restored V1 draft holds a mode. */}

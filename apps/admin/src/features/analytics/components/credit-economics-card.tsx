@@ -1,3 +1,8 @@
+/**
+ * Credit economics card of the admin features analytics page: credits before upgrade, provider cost per credit,
+ * billable provider cost, and the provider cost by provenance.
+ * FeaturesAnalyticsPage renders it from the analytics credits data of the admin API.
+ */
 import type { AdminAnalyticsCredits } from "@wandit/contracts";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -76,6 +81,7 @@ function CreditEconomicsItem({
 	);
 }
 
+/** Four items. The first covers all time; the three provider cost items cover the selected range. */
 function CreditEconomicsCard({ credits }: CreditEconomicsCardProps) {
 	return (
 		<Card className="h-full gap-0 overflow-hidden py-0 shadow-none">
@@ -159,7 +165,7 @@ function CreditEconomicsCard({ credits }: CreditEconomicsCardProps) {
 					}
 					description="Where the total spend figure comes from."
 					badge="In range"
-					tooltip="Measured: reconciled from the gateway's actual charge. Contract: the catalog price snapshotted at settlement. Estimate: the reservation estimate, still awaiting reconciliation."
+					tooltip="Measured: the vendor reported this charge. Contract: price table or settle-time cost. Estimate: reservation estimate. The real cost is not known."
 				/>
 			</CardContent>
 		</Card>

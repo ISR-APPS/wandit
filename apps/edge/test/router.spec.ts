@@ -464,20 +464,125 @@ describe("edge router", () => {
 	});
 
 	// The case makes 1,001 KV round trips. On a busy CI runner they took more than the 5 s default.
-	it("forgets every cached pointer once 1,000 hosts fill the isolate memory", async () => {
+	it("evicts the oldest miss under a 404 flood without flushing cached live pointers", async () => {
 		const appEnv = fakeDispatcher(async () => new Response("ok")).env;
-		const first = await dispatch(new Request("https://evict-0.wandit.app/"));
-		// 1,000 more misses: the map reaches its ceiling and clears.
+		await seedApp("live-survivor.wandit.app", appPointer());
+		const liveBefore = await dispatch(
+			new Request("https://live-survivor.wandit.app/"),
+			appEnv,
+		);
+		// Remove from KV so a subsequent 200 proves the isolate cache kept the live pointer.
+		await env.PTR.delete("domain:live-survivor.wandit.app");
+
+		const firstMiss = await dispatch(
+			new Request("https://evict-0.wandit.app/"),
+		);
+		// 1,000 more misses fill the miss LRU cap and evict evict-0, not live-survivor.
 		for (let i = 1; i <= 1_000; i++) {
 			await dispatch(new Request(`https://evict-${i}.wandit.app/`));
 		}
 		await seedApp("evict-0.wandit.app", appPointer());
-		const second = await dispatch(
+		const secondMiss = await dispatch(
 			new Request("https://evict-0.wandit.app/"),
 			appEnv,
 		);
+		const liveAfter = await dispatch(
+			new Request("https://live-survivor.wandit.app/"),
+			appEnv,
+		);
 
-		expect(first.status).toBe(404);
-		expect(second.status).toBe(200);
+		expect(liveBefore.status).toBe(200);
+		expect(firstMiss.status).toBe(404);
+		expect(secondMiss.status).toBe(200);
+		expect(liveAfter.status).toBe(200);
 	}, 30_000);
+
+	it("strips Domain= attributes targeting wandit.app or parent domains on *.wandit.app apps", async () => {
+		await seedApp("cookie-app.wandit.app", appPointer());
+		await seedApp(
+			"www.custom-cookie.example",
+			appPointer({ source: "domain" }),
+		);
+		const cookieHeaders = new Headers();
+		cookieHeaders.append(
+			"set-cookie",
+			"a=1; Domain=wandit.app; Path=/; HttpOnly",
+		);
+		cookieHeaders.append(
+			"set-cookie",
+			"b=2; domain=.WANDIT.APP; Path=/; Secure",
+		);
+		cookieHeaders.append("set-cookie", "c=3; Domain=app; Path=/");
+		cookieHeaders.append(
+			"set-cookie",
+			"d=4; Domain=cookie-app.wandit.app; Path=/",
+		);
+		const { env: appEnv } = fakeDispatcher(
+			async () => new Response("ok", { headers: cookieHeaders }),
+		);
+		const { env: customEnv } = fakeDispatcher(
+			async () =>
+				new Response("ok", {
+					headers: {
+						"set-cookie": "shop=1; Domain=custom-cookie.example; Path=/",
+					},
+				}),
+		);
+
+		const zoneResponse = await dispatch(
+			new Request("https://cookie-app.wandit.app/"),
+			appEnv,
+		);
+		const customResponse = await dispatch(
+			new Request("https://www.custom-cookie.example/"),
+			customEnv,
+		);
+
+		expect(zoneResponse.headers.getSetCookie()).toEqual([
+			"a=1; Path=/; HttpOnly",
+			"b=2; Path=/; Secure",
+			"c=3; Path=/",
+			"d=4; Domain=cookie-app.wandit.app; Path=/",
+		]);
+		expect(customResponse.headers.getSetCookie()).toEqual([
+			"shop=1; Domain=custom-cookie.example; Path=/",
+		]);
+	});
+
+	it("HTML-escapes a crafted reasonCode in the suspended app page", async () => {
+		await env.PTR.put(
+			"domain:xss-suspended.wandit.app",
+			JSON.stringify({
+				kind: "app",
+				projectId: APP_PROJECT_ID,
+				reasonCode: "<script>alert(1)</script>",
+				status: "suspended",
+			}),
+		);
+
+		const response = await dispatch(
+			new Request("https://xss-suspended.wandit.app/"),
+			throwingDispatcher(new Error("dispatcher must not be called")),
+		);
+		const body = await response.text();
+
+		expect(response.status).toBe(410);
+		expect(body).not.toContain("<script>");
+		expect(body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+	});
+
+	it("checks KV before redirecting a non-www custom domain to www", async () => {
+		await seedApp("app.mapped-brand.example", appPointer({ source: "domain" }));
+		const { env: appEnv } = fakeDispatcher(
+			async () => new Response("custom-subdomain-ok"),
+		);
+
+		const response = await dispatch(
+			new Request("https://app.mapped-brand.example/"),
+			appEnv,
+		);
+
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe("custom-subdomain-ok");
+	});
 });

@@ -1,4 +1,10 @@
+/**
+ * Retries failed Stripe webhook events with backoff and dead-letters them after 8 attempts.
+ * The Trigger.dev tasks in retry-billing-webhooks.task.ts call it.
+ * It calls BillingWebhookEventsRepository and StripeWebhookProcessor.
+ */
 import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Sentry } from "@wandit/observability/node";
 import type Stripe from "stripe";
 
 import {
@@ -100,6 +106,14 @@ export class BillingWebhookRetryService {
 				type: row.type,
 			}),
 		);
+
+		// The Trigger.dev worker sends no log line to Sentry. This message is the only alert for a paid event with no grant.
+		// The text stays constant, so Sentry groups all dead-lettered events in one issue.
+		Sentry.captureMessage("Billing webhook dead-lettered", {
+			extra: { attempts: row.attemptCount, lastError: row.error },
+			level: "error",
+			tags: { billingWebhookEventId: row.id, billingWebhookType: row.type },
+		});
 
 		return true;
 	}

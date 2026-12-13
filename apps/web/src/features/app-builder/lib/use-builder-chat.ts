@@ -1,19 +1,26 @@
 /**
- * React hook over the V2 turn stream of one project chat. Owns the useChat
- * instance and exposes the running turn id and its cost estimate. Sends
- * text, files, question answers, approval decisions, and the turn mode as
- * turn requests. A refused send leaves the chat, so the composer can show it
- * again. After a failed stream, `reconnect` replays the running turn.
- * While no stream runs, it polls the running turn and the head. It then
- * follows a turn or a commit of another client, such as a coding agent.
- * A 402 answer opens the credits dialog. Called by use-builder-thread.ts;
- * calls builder-chat-transport.ts, api/app-builder.queries.ts,
- * api/app-builder.services.ts, and the billing dispatch.
+ * React hook over the V2 turn stream of one conversation of a project. Owns
+ * the useChat instance and exposes the running turn id and its cost estimate.
+ * Sends text, files, question answers, approval decisions, the turn mode,
+ * and the thinking level as turn requests. A refused send leaves the chat,
+ * so the composer can show it again. After a failed stream, `reconnect` replays the running turn.
+ * While no stream runs, it polls the running turn, the busy conversation,
+ * and the head. It then follows a turn of this conversation or a commit of
+ * another client, such as a coding agent. A turn of another conversation
+ * never replays here: the hook only reports that conversation as busy.
+ * A 402 answer opens the credits dialog. A 409 model lock answer loads the
+ * conversation list again. At the end frame of a turn it
+ * plays a chime when the user is away. Called by use-builder-thread.ts;
+ * calls builder-chat-transport.ts, turn-end-sound.ts,
+ * api/app-builder.queries.ts, api/app-builder.services.ts, and the billing
+ * dispatch.
  */
 
 import { useChat } from "@ai-sdk/react";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	type BuilderThinking,
+	type BuilderTurnAction,
 	type BuilderTurnMode,
 	type BuilderTurnStatus,
 	createTurnResponseSchema,
@@ -28,6 +35,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { dispatchBillingError } from "@/features/billing";
 import { creditsKeys } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
+import { isApiClientError } from "@/lib/api-client";
 import {
 	activeTurnStateQuery,
 	appBuilderKeys,
@@ -37,10 +46,12 @@ import { cancelTurn, getActiveTurnState } from "../api/app-builder.services";
 import { cloudKeys } from "../api/cloud.queries";
 import type { TurnMessage, TurnMessagePart } from "../api/dto";
 import { githubKeys } from "../api/github.queries";
+import { securityScanKeys } from "../api/security-scan.queries";
 import {
 	createBuilderChatTransport,
 	hydrateTurnMessages,
 } from "./builder-chat-transport";
+import { playTurnEndSoundWhenAway, unlockTurnEndSound } from "./turn-end-sound";
 
 /** What `send` accepts: the draft text plus optional per-turn extras. */
 export type BuilderChatSend = {
@@ -56,23 +67,29 @@ export type BuilderChatSend = {
 	approval?: TurnApprovalAnswer;
 	/** One answer per open `data-question` card, from the request tray. */
 	answers?: TurnQuestionAnswer[];
-	/** Model id from the model menu, a row of `GET /api/v2/models`; absent uses the deploy default. */
+	/** Model id from the model menu, a row of `GET /api/v2/models`; absent uses the locked model of the chat, else the deploy default. */
 	model?: string;
+	/** Thinking level of the thinking row (thinking-level-row.tsx); absent runs "balanced". */
+	thinking?: BuilderThinking;
 	/** `plan` runs the turn in Plan Mode: the agent asks and plans, and changes no file. Absent sends a build turn. */
 	mode?: BuilderTurnMode;
 	/** Elements picked in the preview. They go on the user message as a `data-targets` part. */
 	targets?: PreviewTarget[];
+	/** The @-tag of the sources menu. It goes in the turn body and on the user message as a `data-action` part. */
+	action?: BuilderTurnAction;
 };
 
 /**
  * Injectable seams so specs pass fakes instead of mocking repo modules.
  * `fetch` reaches the SSE transport; `cancelTurn` is the POST cancel call;
  * `getActiveTurnState` is the poll of the running turn and the head.
+ * `playTurnEndSoundWhenAway` is the chime of a turn end; a spec counts its calls.
  */
 export type BuilderChatDeps = {
 	fetch: typeof globalThis.fetch;
 	cancelTurn: typeof cancelTurn;
 	getActiveTurnState: typeof getActiveTurnState;
+	playTurnEndSoundWhenAway: typeof playTurnEndSoundWhenAway;
 };
 
 // The one field of the done frame that the head rule reads. The frame
@@ -83,9 +100,10 @@ const defaultDeps: BuilderChatDeps = {
 	fetch: globalThis.fetch,
 	cancelTurn,
 	getActiveTurnState,
+	playTurnEndSoundWhenAway,
 };
 
-/** Live state and actions of one project chat, as the page consumes them. */
+/** Live state and actions of one conversation, as the page consumes them. */
 export type BuilderChat = {
 	messages: TurnMessage[];
 	status: ChatStatus;
@@ -109,6 +127,12 @@ export type BuilderChat = {
 	/** True while `error` comes from a send that ended before the API admitted its turn. */
 	isSendRefused: boolean;
 	/**
+	 * Id of the conversation that holds the project, or null. It is this
+	 * conversation while its turn streams, else the last answer of the 5 s
+	 * poll. Another conversation cannot send while this value names one.
+	 */
+	busyChatId: string | null;
+	/**
 	 * Aborts the stream, then posts the cancel; rejects with the POST error.
 	 * Before the first frame it waits for the turn id first.
 	 */
@@ -124,15 +148,16 @@ export type BuilderChat = {
 
 /**
  * The `chatId`, `initialMessages`, and `isHistorySettled` inputs come from
- * useBuilderThread (it composes them from useChatByProjectQuery,
- * the paged chatHistoryQuery, and hydrateTurnMessages). While `chatId` is
- * undefined no transport exists and `send` refuses.
+ * useBuilderThread (it composes them from the open conversation of the
+ * page, the paged chatHistoryQuery, and hydrateTurnMessages). While `chatId`
+ * is undefined no transport exists and `send` refuses. A new `chatId`
+ * switches the conversation in place: useChat builds a new chat for it.
  */
 export function useBuilderChat(
 	input: {
 		/** Project the turn routes are scoped to. */
 		projectId: string;
-		/** Resolved chat id; undefined while the by-project query loads. */
+		/** Id of the open conversation; undefined while the conversation list loads. */
 		chatId: string | undefined;
 		/** Hydrated newest history page; reseeds the chat when it changes while idle. */
 		initialMessages: readonly TurnMessage[];
@@ -153,13 +178,13 @@ export function useBuilderChat(
 	} | null>(null);
 	const [isAwaitingTurn, setIsAwaitingTurn] = useState(false);
 	// Chat id of the last send that ended before the API admitted its turn.
-	// A new send, a created frame, a 204, or a project switch clears it.
+	// A new send, a created frame, a 204, or a conversation switch clears it.
 	// A failed reconnect GET keeps it, because useChat then keeps the send error.
 	const [refusedSendChatId, setRefusedSendChatId] = useState<string | null>(
 		null,
 	);
-	// A project switch keeps this hook. A useChat of another chat id starts
-	// with no error, so the flag of the old chat goes.
+	// A project or conversation switch keeps this hook. A useChat of another
+	// chat id starts with no error, so the flag of the old chat goes.
 	if (refusedSendChatId !== null && refusedSendChatId !== chatId) {
 		setRefusedSendChatId(null);
 	}
@@ -172,28 +197,41 @@ export function useBuilderChat(
 	// The follow of another client's turn that runs now, or null. The created
 	// frame of its replay sets `hasReplay`; without it, the GET found no turn.
 	const followRef = useRef<{ hasReplay: boolean } | null>(null);
-	// What the poll rules know about one project. A project switch in place
-	// keeps this hook, so `followStateOf` starts the state of another project again.
+	// What the poll rules know about one conversation. A project or
+	// conversation switch in place keeps this hook, so `followStateOf` starts
+	// the state of another conversation again.
 	const followStateRef = useRef<{
 		projectId: string;
+		/** Id of the conversation of this state; undefined while the conversation list loads. */
+		chatId: string | undefined;
 		/** Ids of the turns whose created frame this hook streamed, and of each followed turn. */
 		streamedTurnIds: Set<string>;
 		/** Head sha of the last poll answer. Undefined until an answer sets the baseline. */
 		headSha: string | null | undefined;
-	}>({ projectId, streamedTurnIds: new Set(), headSha: undefined });
-	const followStateOf = useCallback((id: string) => {
-		if (followStateRef.current.projectId !== id) {
-			followStateRef.current = {
-				projectId: id,
-				streamedTurnIds: new Set(),
-				headSha: undefined,
-			};
-		}
-		return followStateRef.current;
-	}, []);
+	}>({ projectId, chatId, streamedTurnIds: new Set(), headSha: undefined });
+	const followStateOf = useCallback(
+		(ofProjectId: string, ofChatId: string | undefined) => {
+			if (
+				followStateRef.current.projectId !== ofProjectId ||
+				followStateRef.current.chatId !== ofChatId
+			) {
+				followStateRef.current = {
+					projectId: ofProjectId,
+					chatId: ofChatId,
+					streamedTurnIds: new Set(),
+					headSha: undefined,
+				};
+			}
+			return followStateRef.current;
+		},
+		[],
+	);
 	// True when the created frame of the current stream had `queued: true`.
 	// That turn waited behind another turn, which can come from another client.
 	const isQueuedTurnRef = useRef(false);
+	// True from a created frame until the first end frame after it. So one turn
+	// plays the sound one time, also when a replay gives a second end frame.
+	const isTurnEndSoundArmedRef = useRef(false);
 	// Stops and sends that wait for the turn id. `data-turn-created` resolves
 	// them with the id; the end of the request resolves them with null.
 	const turnIdWaitersRef = useRef<((turnId: string | null) => void)[]>([]);
@@ -214,14 +252,15 @@ export function useBuilderChat(
 		[projectId, chatId, deps.fetch],
 	);
 
-	// A finished turn can change nine caches: the versions, the code, the
-	// theme, the project summary, the app backend, the credits, the next
-	// estimate, the chat cost, and the GitHub status. All nine refresh at
-	// once. The code key covers the Code view tree and every open file. The
-	// theme changes on a set_theme call or a theme answer. The Cloud keys
-	// cover the tables, functions, secrets, and every other panel. The backend
-	// state polls on its own. The turn commit moves the head that the GitHub
-	// pull sends back.
+	// A finished turn can change twelve caches: the versions, the code, the
+	// theme, the project summary, the app backend, the credits, the trophies,
+	// the next estimate, the chat cost, the conversation list, the GitHub
+	// status, and the newest security scan. All twelve refresh at once. The code key
+	// covers the Code view tree and every open file. The theme changes on a
+	// set_theme call or a theme answer. The Cloud keys cover the tables,
+	// functions, secrets, and every other panel. The backend state polls on
+	// its own. The turn commit moves the head that the GitHub pull sends
+	// back. A `security_scan` turn stores a new report.
 	const invalidateTurnData = useCallback(() => {
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.versions(projectId),
@@ -241,6 +280,8 @@ export function useBuilderChat(
 			predicate: (query) => query.queryHash !== backendKey,
 		});
 		void queryClient.invalidateQueries({ queryKey: creditsKeys.all });
+		// The action can unlock a trophy. The read stores it, and the toaster shows it.
+		void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 		// The next hold is the median of the settled turns, so it moves too.
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.turnEstimate(projectId),
@@ -248,8 +289,15 @@ export function useBuilderChat(
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.chatCost(projectId, chatId),
 		});
+		// A turn moves its conversation to the top of the list.
+		void queryClient.invalidateQueries({
+			queryKey: appBuilderKeys.chats(projectId),
+		});
 		void queryClient.invalidateQueries({
 			queryKey: githubKeys.status(projectId),
+		});
+		void queryClient.invalidateQueries({
+			queryKey: securityScanKeys.latest(projectId),
 		});
 	}, [queryClient, projectId, chatId]);
 
@@ -289,8 +337,14 @@ export function useBuilderChat(
 				});
 				resolveTurnIdWaiters(created.turnId);
 				// A later poll that still shows this id must not replay the turn.
-				followStateOf(projectId).streamedTurnIds.add(created.turnId);
+				followStateOf(projectId, chatId).streamedTurnIds.add(created.turnId);
+				// The first message of a conversation is its title, and the API
+				// stored it before this frame. So the conversation list loads again.
+				void queryClient.invalidateQueries({
+					queryKey: appBuilderKeys.chats(projectId),
+				});
 				isQueuedTurnRef.current = created.queued === true;
+				isTurnEndSoundArmedRef.current = true;
 				// A turn owns the chat now. A later error is a turn error, not the
 				// error of a refused send.
 				setRefusedSendChatId(null);
@@ -308,8 +362,23 @@ export function useBuilderChat(
 			if (part.type === "data-turn-done") {
 				const { outputCommitSha } = turnDoneCommitSchema.parse(part.data);
 				if (outputCommitSha !== undefined && !isQueuedTurnRef.current) {
-					followStateOf(projectId).headSha = outputCommitSha;
+					followStateOf(projectId, chatId).headSha = outputCommitSha;
 				}
+			}
+			// Product rule: a turn end plays a sound when the user is away from the page.
+			// Only the server writes these two frames, when the turn ended or paused.
+			// A Stop in this tab, a lost stream, and a refused send bring neither frame.
+			// A failed turn brings `data-turn-error`. The `error` chunk after it stops
+			// the read before the done frame.
+			// LIMIT: only an end frame that this tab streams plays the sound. A turn that ends while the stream is down, or in another conversation, is silent. Upgrade: the last ended turn in the poll answer.
+			// LIMIT: each tab decides alone, so two hidden tabs that stream one turn both play. Upgrade: a Web Lock with the turn id as its name.
+			// LIMIT: one flag serves all streams of this chat. When two turns stream at the same time, the second end is silent. Upgrade: a turn id in the end frames, then one flag for each turn id.
+			if (
+				(part.type === "data-turn-done" || part.type === "data-turn-error") &&
+				isTurnEndSoundArmedRef.current
+			) {
+				isTurnEndSoundArmedRef.current = false;
+				deps.playTurnEndSoundWhenAway();
 			}
 		},
 		// A 402 answer of the create POST opens the credits dialog. The
@@ -320,6 +389,13 @@ export function useBuilderChat(
 			if (dispatchBillingError(error) !== null) {
 				void queryClient.invalidateQueries({
 					queryKey: appBuilderKeys.turnEstimate(projectId),
+				});
+			}
+			// A 409 V2_MODEL_LOCKED means the list missed the first turn of this chat, for example from another tab.
+			// The list loads again, so the composer shows the lock and the next send carries the locked tier model.
+			if (isApiClientError(error) && error.code === "V2_MODEL_LOCKED") {
+				void queryClient.invalidateQueries({
+					queryKey: appBuilderKeys.chats(projectId),
 				});
 			}
 			if (reconnectRef.current !== null) {
@@ -347,12 +423,24 @@ export function useBuilderChat(
 	useEffect(() => {
 		statusRef.current = status;
 	}, [status]);
-	// A project switch in place builds a new Chat. A follow that waited for the
-	// history reads this ref, so it never resumes on the old Chat.
+	// A project or conversation switch in place builds a new Chat. A follow
+	// that waited for the history reads this ref, so it never resumes on the
+	// old Chat.
 	const chatIdRef = useRef(chatId);
 	useEffect(() => {
 		chatIdRef.current = chatId;
 	}, [chatId]);
+	// A browser starts audio only inside a user gesture, and Safari only on the same audio context.
+	// So the first click or key press on this page starts the context of the turn end sound.
+	// The capture phase runs before a handler that stops the event.
+	useEffect(() => {
+		window.addEventListener("click", unlockTurnEndSound, true);
+		window.addEventListener("keydown", unlockTurnEndSound, true);
+		return () => {
+			window.removeEventListener("click", unlockTurnEndSound, true);
+			window.removeEventListener("keydown", unlockTurnEndSound, true);
+		};
+	}, []);
 	// The newest history page, and the page of the last full reseed. A page
 	// that comes while the chat is not ready only merges. After a 204,
 	// `reconnect` compares the two and reseeds from the newest page.
@@ -384,11 +472,19 @@ export function useBuilderChat(
 			setRefusedSendChatId(null);
 			// Files first, then the text, as the AI SDK orders `{ text, files }`.
 			// The bubble shows the chips from the targets part; the transport reads
-			// the targets of the turn body from it too.
+			// the targets of the turn body from it too. The action part has the
+			// order of the stored user row, so a reload shows the same bubble.
 			const parts: TurnMessagePart[] = [
 				...(sendInput.files ?? []),
 				{ type: "text", text: sendInput.text },
 			];
+			if (sendInput.action) {
+				parts.push({
+					type: "data-action",
+					id: "action",
+					data: sendInput.action,
+				});
+			}
 			if (sendInput.targets?.length) {
 				parts.push({
 					type: "data-targets",
@@ -409,6 +505,8 @@ export function useBuilderChat(
 						...(sendInput.answers ? { answers: sendInput.answers } : {}),
 						...(sendInput.model ? { model: sendInput.model } : {}),
 						...(sendInput.mode ? { mode: sendInput.mode } : {}),
+						...(sendInput.thinking ? { thinking: sendInput.thinking } : {}),
+						...(sendInput.action ? { action: sendInput.action } : {}),
 					},
 				},
 			);
@@ -495,7 +593,7 @@ export function useBuilderChat(
 		} finally {
 			reconnectRef.current = null;
 		}
-		const historyKey = appBuilderKeys.chatHistory(projectId);
+		const historyKey = appBuilderKeys.chatHistory(projectId, chatId);
 		if (attempt.hasReplay) {
 			// resumeStream resolves when the replay ends. When the chat is ready,
 			// the refetched history reseeds it with the user row.
@@ -533,15 +631,16 @@ export function useBuilderChat(
 		invalidateTurnData,
 	]);
 
-	// Opens the stream of a turn that another client started, as a reload
-	// does: the stored user row of the turn first, then the replayed reply.
+	// Opens the stream of a turn that another client started in this
+	// conversation, as a reload does: the stored user row of the turn first,
+	// then the replayed reply.
 	const follow = useCallback(
 		async (turnId: string): Promise<void> => {
 			// Each turn follows once, also after a 204 or a send that comes first.
-			followStateOf(projectId).streamedTurnIds.add(turnId);
+			followStateOf(projectId, chatId).streamedTurnIds.add(turnId);
 			const attempt = { hasReplay: false };
 			followRef.current = attempt;
-			const historyKey = chatHistoryQuery(projectId).queryKey;
+			const historyKey = chatHistoryQuery(projectId, chatId).queryKey;
 			try {
 				// A failed load keeps the cached page, and the error row shows the failure.
 				await queryClient.refetchQueries({ queryKey: historyKey, exact: true });
@@ -590,6 +689,7 @@ export function useBuilderChat(
 		enabled: chatId !== undefined && isHistorySettled && !isSending,
 	});
 	const polledTurnId = activeTurnState.data?.activeTurnId ?? null;
+	const polledBusyChatId = activeTurnState.data?.busyChatId ?? null;
 	const polledHeadSha = activeTurnState.data?.headSha;
 
 	// A running turn that this hook did not stream comes from another client:
@@ -605,14 +705,20 @@ export function useBuilderChat(
 		) {
 			return;
 		}
+		// Product rule: one conversation at a time uses the project. A turn of
+		// another conversation never replays into this thread.
+		if (polledBusyChatId !== chatId) return;
 		// A second resume GET aborts the first, so one resume runs at a time.
 		// The status stays `ready` during the mount resume GET. A follow then
 		// aborts that GET and streams the same turn.
 		if (followRef.current !== null || reconnectRef.current !== null) return;
-		if (followStateOf(projectId).streamedTurnIds.has(polledTurnId)) return;
+		if (followStateOf(projectId, chatId).streamedTurnIds.has(polledTurnId)) {
+			return;
+		}
 		void follow(polledTurnId);
 	}, [
 		polledTurnId,
+		polledBusyChatId,
 		chatId,
 		isHistorySettled,
 		isSending,
@@ -622,12 +728,13 @@ export function useBuilderChat(
 	]);
 
 	// A head move while no stream runs comes from another client: the MCP tool
-	// `apply_changes`, a restore in another tab, or a turn that ended while
-	// this tab was hidden. A Stop of this page also moves it: the wip commit
-	// lands while its row still cancels. The turn caches load again.
+	// `apply_changes`, a restore in another tab, a turn of another
+	// conversation, or a turn that ended while this tab was hidden. A Stop of
+	// this page also moves it: the wip commit lands while its row still
+	// cancels. The turn caches load again.
 	useEffect(() => {
 		if (polledHeadSha === undefined) return;
-		const followState = followStateOf(projectId);
+		const followState = followStateOf(projectId, chatId);
 		const previousHeadSha = followState.headSha;
 		followState.headSha = polledHeadSha;
 		// The first answer only sets the baseline. A stream of this page
@@ -648,7 +755,7 @@ export function useBuilderChat(
 		// LIMIT: a turn of another client can run only between two polls, as in a hidden tab. It shows after a reload when it changes no file or the chat is in `error`. Upgrade: the newest turn id in the poll answer, and a follow of that turn.
 		if (polledTurnId === null) {
 			void queryClient.invalidateQueries({
-				queryKey: appBuilderKeys.chatHistory(projectId),
+				queryKey: appBuilderKeys.chatHistory(projectId, chatId),
 			});
 		}
 		invalidateTurnData();
@@ -656,6 +763,7 @@ export function useBuilderChat(
 		polledHeadSha,
 		polledTurnId,
 		projectId,
+		chatId,
 		followStateOf,
 		queryClient,
 		invalidateTurnData,
@@ -671,6 +779,11 @@ export function useBuilderChat(
 		estimate: activeTurn?.estimate ?? null,
 		send,
 		isSendRefused: error !== undefined && refusedSendChatId === chatId,
+		// The poll waits while this chat streams, so its last answer is old then.
+		busyChatId:
+			isSending && !isAwaitingTurn && chatId !== undefined
+				? chatId
+				: polledBusyChatId,
 		cancel,
 		reconnect,
 	};

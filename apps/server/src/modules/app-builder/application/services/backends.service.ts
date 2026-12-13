@@ -5,9 +5,9 @@
  * The Cloud route `POST backend` also calls it.
  * `TurnsService.create` calls it for each new chat message.
  * Both provision a missing row or a failed (`error`) row again.
- * It checks the plan entitlement (D3, WANDIT-184), writes the
- * `app_backends` row through `AppBackendsRepository`, and hands off to the
- * `provision-backend` task through `ProvisionBackendTaskStarter`.
+ * It checks the payer backend limit (`PaidOwnerRepository`, `StarterPassesRepository`,
+ * `CreditsService`), writes the `app_backends` row through `AppBackendsRepository`,
+ * and hands off to the `provision-backend` task through `ProvisionBackendTaskStarter`.
  * Picks the region with pickSupabaseRegion from the request country code.
  */
 import { randomUUID } from "node:crypto";
@@ -15,10 +15,14 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { type SupabaseRegion, supabaseRegionSchema } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 
-import { resolveBillingPlan } from "../../../billing/application/services/resolve-billing-plan";
-import { SubscriptionsRepository } from "../../../billing/infrastructure/persistence/subscriptions.repository";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
+import { CreditsService } from "../../../credits/application/services/credits.service";
 import { subjectPayer } from "../../../credits/domain/credit-owner";
-import { assertBackendEntitlement } from "../../domain/backend-lifecycle";
+import {
+	assertBackendEntitlement,
+	backendLimitFor,
+} from "../../domain/backend-lifecycle";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import {
 	PROVISION_BACKEND_TASK_STARTER,
@@ -50,15 +54,18 @@ export class BackendsService {
 		private readonly starter: ProvisionBackendTaskStarter,
 		@Inject(V2_ENV)
 		private readonly v2Env: V2EnvSource,
-		/** The payer's subscription; the plan decides the backend limit. */
-		@Inject(SubscriptionsRepository)
-		private readonly subscriptions: Pick<
-			SubscriptionsRepository,
-			"findActiveByOwner"
-		>,
+		/** Decides if the payer is a paid owner; that decides the backend limit. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 		/** Reads the template of the project: a desktop app gets no backend. */
 		@Inject(TurnProjectRepository)
 		private readonly projects: Pick<TurnProjectRepository, "findForTurn">,
+		/** Checks whether a non-paid payer holds a live Starter pass for 1 backend slot. */
+		@Inject(StarterPassesRepository)
+		private readonly starterPasses: Pick<StarterPassesRepository, "findLive">,
+		/** Reads the settled balance in centi-credits to scale a paid owner's backend slots. */
+		@Inject(CreditsService)
+		private readonly credits: Pick<CreditsService, "getSettledBalance">,
 	) {}
 
 	/**
@@ -67,7 +74,7 @@ export class BackendsService {
 	 * row gets a new run; any other row comes back as it is. Answers the
 	 * `app_backends` row; null means provisioning is not configured, or the
 	 * project is a desktop app, and nothing was written. Throws
-	 * `BackendLimitReachedError` when the payer's plan has no free slot.
+	 * `BackendLimitReachedError` when the payer has no free backend slot.
 	 */
 	async provisionBackend(
 		projectId: string,
@@ -105,13 +112,22 @@ export class BackendsService {
 			return existing;
 		}
 
-		// D3 product rule: the payer's plan caps the backends it holds. The
-		// payer is the org of an org project, else the user.
-		const subject = {
+		// Product rule: a free owner gets 0 backends, a Starter pass holder gets 1,
+		// and a paid owner scales slots by settled balance (1 per 10 credits, 1..50).
+		// LIMIT: a refund or spend between the read and the lock can pass one create. Upgrade: read paid state and balance inside writeCreatingWithinLimit.
+		const payer = subjectPayer({
 			actorUserId: input.userId,
 			organizationId: input.organizationId,
-		};
-		const plan = await resolveBillingPlan(this.subscriptions, subject);
+		});
+		const isPaidOwner = await this.paidOwners.isPaidOwner(payer);
+		const limit = isPaidOwner
+			? backendLimitFor(true, payer, {
+					settledCentiCredits: (await this.credits.getSettledBalance(payer))
+						.settledBalance,
+				})
+			: backendLimitFor(false, payer, {
+					hasStarterPass: (await this.starterPasses.findLive(payer)) !== null,
+				});
 
 		let region: SupabaseRegion = pickSupabaseRegion(input.countryCode);
 		const regionOverride = this.v2Env.SUPABASE_PLATFORM_REGION;
@@ -139,21 +155,18 @@ export class BackendsService {
 				requestKey: randomUUID(),
 				userId: input.userId,
 			},
-			subjectPayer(subject),
+			payer,
 			(ownedBackends) =>
-				// BACKEND_LIMIT_OFF is a staging test switch: testers get backends without a plan.
+				// BACKEND_LIMIT_OFF is a staging and local test switch: testers get backends with no limit.
 				this.v2Env.BACKEND_LIMIT_OFF === true
 					? { allowed: true }
-					: assertBackendEntitlement(plan, ownedBackends),
+					: assertBackendEntitlement(limit, ownedBackends),
 		);
 		if (outcome.kind === "refused") {
 			this.logger.warn(
-				`supabase.provisioning.limit-reached project=${projectId} plan=${plan} limit=${outcome.refusal.limit}`,
+				`supabase.provisioning.limit-reached project=${projectId} payer=${payer.type} limit=${outcome.refusal.limit}`,
 			);
-			throw new BackendLimitReachedError(
-				outcome.refusal.plan,
-				outcome.refusal.limit,
-			);
+			throw new BackendLimitReachedError(outcome.refusal.limit, payer.type);
 		}
 		const row = outcome.row;
 		if (outcome.kind === "exists") {

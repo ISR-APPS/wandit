@@ -35,11 +35,11 @@ import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/p
 import { DesktopMigrationsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-migrations.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
+import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
-import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 
 import { runDesktopBuild } from "./desktop-build.runtime";
 import { createTriggerMetering } from "./metering.runtime";
@@ -68,7 +68,7 @@ export const desktopBuildTask = schemaTask({
 	id: "desktop-build",
 	// 1 vCPU and 2 GB: the run holds the frontend output (up to 100 MB) and
 	// its gzip archive in memory. The setup exe and the disk image stream
-	// through the disk. A macOS run re-packs the update archive in memory
+	// through the disk. A Tauri macOS run re-packs the update archive in memory
 	// (see the LIMIT in desktop-build.runtime.ts).
 	machine: "medium-1x",
 	// 4800 compute seconds (80 min): the 70 min poll ceiling plus the build
@@ -102,15 +102,21 @@ export const desktopBuildTask = schemaTask({
 					now: Date.now,
 					projects: new TurnProjectRepository(db),
 					runner: desktopBuildRunnerFromEnv(env),
-					sandboxes: new VercelSandboxProvider(
-						new SandboxSessionsRepository(db),
-						new CodeStorageRepoRestorer(
+					sandboxes: createSandboxProvider({
+						repoRestorer: new CodeStorageRepoRestorer(
 							new CodeStorageGitStore(env),
 							new AppCommitsRepository(db),
 						),
-						new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-					),
-					shellDir: resolve(TEMPLATE_ARCHIVE_DIR, "desktop-shell/src-tauri"),
+						sessions: new SandboxSessionsRepository(db),
+						templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+					}),
+					shellDirs: {
+						electron: resolve(
+							TEMPLATE_ARCHIVE_DIR,
+							"desktop-shell-electron/shell",
+						),
+						tauri: resolve(TEMPLATE_ARCHIVE_DIR, "desktop-shell/src-tauri"),
+					},
 					// A Trigger wait frees the machine during the CI poll.
 					sleep: (ms) => wait.for({ seconds: ms / 1000 }),
 					storage: isR2Configured()

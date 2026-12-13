@@ -4,23 +4,38 @@
  * split moves the work pane controls with the main card. On phones the open
  * chat covers it.
  * Rendered by routes/_auth/app.$projectId.tsx after its loader filled the
- * project query. The URL search params hold the view state.
+ * project query. The URL search params hold the view state: Preview or
+ * More, the More panel (the code screen too), the open file, and the open
+ * conversation. The page reads the conversation list, picks the open
+ * conversation, and switches it in place: the preview stays mounted.
  * The Backend group of the More view shows only behind useCloudTabEnabled and for an editor,
  * and never for a desktop project. The Appetize device of a mobile project shows only behind
  * useDevicePreviewEnabled. A desktop project shows its preview in a Windows window inside WebPreview.
  * The details panel of a reply covers the main card (a sheet on a phone).
  * Raw agent thinking never shows in production; local dev has a switch.
  * The page owns the elements picked in the web preview: the composer shows
- * them as chips. It also owns the model pick of the project, which every
- * send carries, and reads the chat cost for the line under the composer.
+ * them as chips. It also owns the model pick and the thinking pick of the
+ * project, which every send carries, and reads the chat cost for the line
+ * under the composer. A locked chat sends its tier model, or that tier's
+ * Fast row while the lock chip has Fast mode on. While a card waits, it
+ * sends the model of the paused turn.
  * Every edit control reads `project.access.role`, never the workspace header
  * role: a project viewer gets a read-only builder. The payer state of the
  * composer comes from the turn estimate (workspaces-sharing.md 4 and 6).
  * It reads the GitHub status and owns the pull: the chat shows an Update
- * strip, and a pull reloads the preview.
+ * strip, the Integrations panel shares the same pull, and a pull reloads the preview. It sends the scan and fix turns of
+ * the Security panel, and the scan card of the chat opens that panel.
+ * While the host applies a starter template, the preview shows the starter
+ * note and no send starts. The chat loads again when that step ends.
+ * The page imports studio.css and sets `data-studio` on <html> while it is
+ * mounted. That scope gives the workspace its own surfaces, type, and shadows.
  */
 
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+	useQuery,
+	useQueryClient,
+	useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { PREVIEW_TARGETS_MAX, type PreviewTarget } from "@wandit/contracts";
 import {
@@ -33,16 +48,20 @@ import { Sheet, SheetContent, SheetTitle } from "@wandit/ui/components/sheet";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import { useIsMobile } from "@wandit/ui/hooks/use-mobile";
 import { cn } from "@wandit/ui/lib/utils";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { hasProjectRole } from "@/features/project-sharing";
 import { useWorkspace } from "@/features/workspaces";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n";
+import { useCreateProjectChat } from "../api/app-builder.mutations";
 import {
+	appBuilderKeys,
 	appProjectQuery,
 	chatCostQuery,
+	isStarterTemplateApplying,
+	projectChatsQuery,
 	turnEstimateQuery,
 } from "../api/app-builder.queries";
 import { cloudBackendQuery } from "../api/cloud.queries";
@@ -51,7 +70,7 @@ import { projectGithubStatusQuery } from "../api/github.queries";
 import { appPublishQuery } from "../api/publish.queries";
 import { ActivityPanel } from "../components/chat/activity-panel";
 import { ChatPane } from "../components/chat/chat-pane";
-import { CodeView } from "../components/code/code-view";
+import type { ModelLock } from "../components/chat/model-lock-chip";
 import { MoreView } from "../components/more/more-view";
 import { PhonePreview } from "../components/preview/phone-preview";
 import { WebPreview } from "../components/preview/web-preview";
@@ -63,10 +82,13 @@ import {
 	CHAT_PANEL_MIN_WIDTH,
 } from "../lib/constants";
 import {
+	lockedTurnModelOf,
+	openChatOf,
 	readChatLayout,
 	readChatOpen,
 	readDeveloperView,
 	resolvePanel,
+	sentThinkingOf,
 	writeChatLayout,
 	writeChatOpen,
 	writeDeveloperView,
@@ -76,23 +98,24 @@ import { useBuilderModelPick } from "../lib/use-builder-model-pick";
 import { useBuilderThread } from "../lib/use-builder-thread";
 import { useCloudTabEnabled } from "../lib/use-cloud-tab-enabled";
 import { useDevicePreviewEnabled } from "../lib/use-device-preview-enabled";
+import "../studio.css";
 
-// The desk: warm sand with a soft spark glow over the project controls. The
-// glow sits at the start side, so it moves to the right in RTL. In dark mode
-// the glow is ember on the warm near-black page color. The variables keep one
-// gradient for every theme and direction.
+// The desk: cool paper with one faint spark glow over the project controls.
+// The glow sits at the start side, so it moves to the right in RTL. In dark
+// mode the glow is ember. The variables keep one gradient for every theme
+// and direction.
 const DESK_CLASS =
-	"[--desk-bottom:#f3eee6] [--desk-glow-x:8%] [--desk-glow:rgb(250_171_63/0.2)] [--desk-top:#f8f2e8] bg-[radial-gradient(900px_380px_at_var(--desk-glow-x)_-14%,var(--desk-glow),transparent_70%),linear-gradient(180deg,var(--desk-top),var(--desk-bottom))] rtl:[--desk-glow-x:92%] dark:[--desk-bottom:var(--background)] dark:[--desk-glow:rgb(209_96_34/0.14)] dark:[--desk-top:var(--background)]";
+	"bg-background bg-[radial-gradient(720px_300px_at_var(--desk-glow-x)_-12%,var(--desk-glow),transparent_70%)] [--desk-glow-x:8%] [--desk-glow:rgb(250_171_63/0.14)] rtl:[--desk-glow-x:92%] dark:[--desk-glow:rgb(209_96_34/0.14)]";
 
-// The chat lies on the desk with no card, so the stage is the one lifted
-// surface: a white sheet with a navy hairline and a soft navy shadow. In dark
-// mode it is one step lighter than the desk.
+// The stage is a white sheet with a navy hairline on the desk. Two short navy
+// shadows lift it: a contact line and one soft drop. In dark mode it is one
+// step lighter than the desk and has no shadow.
 const STAGE_CARD_CLASS =
-	"rounded-[1.5rem] border border-night/[0.08] bg-white shadow-[0_1px_0_rgb(11_16_51/0.04),0_18px_44px_-26px_rgb(11_16_51/0.35)] dark:border-white/[0.07] dark:bg-sand dark:shadow-none";
+	"rounded-[1.5rem] border border-night/[0.07] bg-white shadow-[0_1px_2px_rgb(11_16_51/0.04),0_16px_40px_-24px_rgb(11_16_51/0.22)] dark:border-white/[0.08] dark:bg-sand dark:shadow-none";
 
 export type AppBuilderPageProps = {
 	projectId: string;
-	/** Validated `?view=&panel=&device=&viewport=&file=` of the URL. */
+	/** Validated `?view=&panel=&device=&viewport=&file=&chat=` of the URL. */
 	search: AppBuilderSearch;
 };
 
@@ -103,6 +126,15 @@ export default function AppBuilderPage({
 }: AppBuilderPageProps) {
 	const { t } = useTranslation();
 	const navigate = useNavigate({ from: "/app/$projectId" });
+	// studio.css reads this attribute. It sits on <html> because Radix portals menus and dialogs to <body>.
+	// A layout effect sets it before the first paint, so the app look never shows for a frame.
+	useLayoutEffect(() => {
+		const root = document.documentElement;
+		root.dataset.studio = "";
+		return () => {
+			delete root.dataset.studio;
+		};
+	}, []);
 	// The route loader filled the project query, so it does not suspend on first paint.
 	const { data: project } = useSuspenseQuery(appProjectQuery(projectId));
 	// The hold of the next turn. A failed read hides the estimate; it never blocks a send.
@@ -110,9 +142,79 @@ export default function AppBuilderPage({
 	// The not-found screen needs no model list. A user outside the rollout
 	// sees that screen, and the list route answers that user 403.
 	const modelPick = useBuilderModelPick(projectId, project !== null);
-	const thread = useBuilderThread(projectId, modelPick.modelId);
+	const queryClient = useQueryClient();
+	// The conversations of the project. The not-found screen needs none.
+	const { data: chatList, error: chatListError } = useQuery({
+		...projectChatsQuery(projectId),
+		enabled: project !== null,
+	});
+	const chats = chatList?.chats ?? [];
+	const openChat = openChatOf(chats, search.chat);
+	const openChatId = openChat?.id;
+	// The Fast switch of the lock chip, for one conversation. No storage: after a
+	// send the chat list loads again, and its model holds the new Fast state.
+	const [lockedFastSwitch, setLockedFastSwitch] = useState<{
+		chatId: string;
+		isFast: boolean;
+	} | null>(null);
+	// Product rule: after its first turn, a conversation keeps its model tier. Fast mode can change.
+	const lockedSwitchModelId =
+		openChat === null || openChat.lockedModelId === null
+			? null
+			: lockedTurnModelOf(
+					modelPick.models,
+					openChat.lockedModelId,
+					lockedFastSwitch?.chatId === openChat.id
+						? lockedFastSwitch.isFast
+						: undefined,
+				);
+	const turnModelId = lockedSwitchModelId ?? modelPick.modelId;
+	const thread = useBuilderThread(
+		projectId,
+		openChat,
+		turnModelId,
+		sentThinkingOf(modelPick.models, turnModelId, modelPick.thinking),
+	);
+	// While a card waits, the thread sends the stored model, so the chip shows it and blocks the Fast row.
+	const modelLock: ModelLock | null =
+		openChat === null ||
+		openChat.lockedModelId === null ||
+		lockedSwitchModelId === null
+			? null
+			: {
+					modelId: thread.isCardWaiting
+						? openChat.lockedModelId
+						: lockedSwitchModelId,
+					isFastBlocked: thread.isCardWaiting,
+					onFastChange: (isFast) =>
+						setLockedFastSwitch({ chatId: openChat.id, isFast }),
+				};
+	const createChat = useCreateProjectChat(projectId);
+	// A link without `?chat=` opens the conversation with the newest activity.
+	// The URL then gets its id. Without it, a list refresh with a new order
+	// would switch the conversation, and a reload could open another one.
+	const hasChatParam = search.chat !== undefined;
+	useEffect(() => {
+		if (openChatId === undefined || hasChatParam) return;
+		void navigate({
+			search: (previous) => ({ ...previous, chat: openChatId }),
+			replace: true,
+		});
+	}, [openChatId, hasChatParam, navigate]);
+	// The busy conversation can be newer than the loaded list, for example
+	// one that a teammate started. The list then loads again and holds it.
+	const isBusyChatUnknown =
+		chatList !== undefined &&
+		thread.busyChatId !== null &&
+		!chatList.chats.some((chat) => chat.id === thread.busyChatId);
+	useEffect(() => {
+		if (!isBusyChatUnknown) return;
+		void queryClient.invalidateQueries({
+			queryKey: appBuilderKeys.chats(projectId),
+		});
+	}, [isBusyChatUnknown, queryClient, projectId]);
 	// The full cost of the chat. A failed read hides the line; it never blocks a send.
-	const { data: chatCost } = useQuery(chatCostQuery(projectId, thread.chatId));
+	const { data: chatCost } = useQuery(chatCostQuery(projectId, openChatId));
 	// Product rule: raw thinking never shows in production, also not for staff.
 	// Local dev can switch to the developer view to see every step.
 	const [isDeveloperView, setIsDeveloperView] = useState(
@@ -124,7 +226,7 @@ export default function AppBuilderPage({
 		null,
 	);
 	const [isActivityOpen, setIsActivityOpen] = useState(false);
-	// A reply that leaves the thread (a project switch, a canceled turn) closes the panel.
+	// A reply that leaves the thread (a project or conversation switch, a canceled turn) closes the panel.
 	const activityMessage =
 		activityMessageId === null
 			? undefined
@@ -200,6 +302,23 @@ export default function AppBuilderPage({
 		if (!chatOpen && !panel.isCollapsed()) panel.collapse();
 	}, [chatOpen, isMobile]);
 
+	// The project query polls while this state holds. See appProjectQuery.
+	const isStarterApplying =
+		project !== null && isStarterTemplateApplying(project);
+	// The apply step stores its chat note with no turn stream, so no stream end loads the chat.
+	// The cleanup runs when the state ends: the chat history then loads again and shows the note.
+	// On a failure, the server stores the note before it ends the state.
+	// LIMIT: on success, the commit row ends the state some milliseconds before the note write. A poll in that gap shows the note at the next chat load. Upgrade: load the chat again when the note is absent.
+	useEffect(() => {
+		if (!isStarterApplying) return;
+		return () => {
+			void queryClient.invalidateQueries({
+				// A starter project has one chat, and the open chat is that chat.
+				queryKey: appBuilderKeys.chatHistory(projectId, openChatId),
+			});
+		};
+	}, [isStarterApplying, projectId, openChatId, queryClient]);
+
 	if (!project) return <AppNotFound />;
 
 	// Product rule: a project viewer gets a read-only builder (workspaces-sharing.md 6).
@@ -212,19 +331,43 @@ export default function AppBuilderPage({
 		nextTurnEstimate === undefined
 			? false
 			: nextTurnEstimate.payer?.outOfCredits;
+	// Same rule. A payer of an API without the Starter pass field needs no pass.
+	const payerStarterPassRequired =
+		nextTurnEstimate === undefined
+			? false
+			: nextTurnEstimate.payer === undefined
+				? undefined
+				: nextTurnEstimate.payer.starterPassRequired === true;
 	// The project's workspace pool pays for its turns (workspaces-sharing.md 4).
 	const isPayerActiveWorkspace =
 		project.access === undefined ||
 		activeWorkspace?.id === project.access.workspace.id;
+	// Product rule: one conversation at a time uses the project. The fix
+	// buttons of the preview and the work bar send a turn, so they lock too.
+	const isOtherChatBusy =
+		thread.busyChatId !== null && thread.busyChatId !== openChatId;
+	// A turn cannot start while the host applies the starter template: the API answers 409.
+	const canStartTurn =
+		canEdit &&
+		thread.isReady &&
+		!thread.isSending &&
+		!isOtherChatBusy &&
+		!isStarterApplying;
+
+	// Product rule: the apply step already made the sandbox of a starter template project.
+	// So no chat turn of that project is a first turn, and the "create" copy never shows.
+	const isFirstTurn =
+		project.starterTemplateId === null ? thread.isFirstTurn : false;
 
 	const bootContext: BootContext = {
 		isTurnRunning: thread.isTurnRunning,
 		turnPhase: thread.phase,
 		lastTurnFailed: thread.lastTurnFailed,
-		isFirstTurn: thread.isFirstTurn,
+		isFirstTurn,
 		backend,
 		hasCodeChanges: project.hasCodeChanges,
 		isPlanning: thread.latestTurnMode === "plan",
+		isStarterTemplateApplying: isStarterApplying,
 	};
 
 	const view = search.view ?? "preview";
@@ -240,6 +383,19 @@ export default function AppBuilderPage({
 			replace,
 		});
 	}
+
+	// A conversation switch makes a history entry, so Back opens the conversation before.
+	function openChatById(chatId: string) {
+		setSearch({ chat: chatId }, false);
+	}
+
+	// Product rule: a new conversation needs the editor role, so a viewer gets no create action.
+	const createAndOpenChat = canEdit
+		? () =>
+				createChat.mutate(undefined, {
+					onSuccess: ({ chat }) => openChatById(chat.id),
+				})
+		: undefined;
 
 	// Every open or close path (top bar, chat header, drag to zero) goes through here, so the choice persists.
 	function setChatOpenAndStore(open: boolean) {
@@ -272,8 +428,25 @@ export default function AppBuilderPage({
 			}
 		: undefined;
 
+	// The scan card of the chat opens the stored report. The More view replaces
+	// the details panel, and on a phone the open chat covers the view, so both close.
+	function openSecurityReport() {
+		setIsActivityOpen(false);
+		if (isMobile) setChatOpenAndStore(false);
+		setSearch({ view: "more", panel: "security" }, false);
+	}
+
+	// A Security panel turn shows its reply in the chat, so a closed chat opens.
+	function sendSecurityTurn(text: string, mode: "build" | "security_scan") {
+		void thread.send({ text, files: [], mode });
+		setChatOpenAndStore(true);
+	}
+
 	const chatCard = (
 		<ChatPane
+			// A new key mounts a new pane for each conversation. The draft, the
+			// files, the tray, and the scroll state of the other one go away.
+			key={openChatId}
 			messages={thread.messages}
 			// The running turn shows its own hold; before a send, the estimate route answers.
 			turnEstimateCredits={
@@ -282,6 +455,7 @@ export default function AppBuilderPage({
 			targets={targets}
 			isReadOnly={!canEdit}
 			payerOutOfCredits={payerOutOfCredits}
+			payerStarterPassRequired={payerStarterPassRequired}
 			isPayerActiveWorkspace={isPayerActiveWorkspace}
 			onRemoveTarget={(index) =>
 				setPicked({
@@ -290,8 +464,9 @@ export default function AppBuilderPage({
 				})
 			}
 			isSending={thread.isSending}
+			isStarterTemplateApplying={isStarterApplying}
 			phase={thread.phase}
-			isFirstTurn={thread.isFirstTurn}
+			isFirstTurn={isFirstTurn}
 			liveMessageId={thread.liveMessageId}
 			isDeveloperView={isDeveloperView}
 			// The switch exists only in local dev. A production build always shows the production view.
@@ -308,6 +483,11 @@ export default function AppBuilderPage({
 				setIsActivityOpen(true);
 			}}
 			isReady={thread.isReady}
+			chats={chats}
+			openChatId={openChatId}
+			busyChatId={thread.busyChatId}
+			onOpenChat={openChatById}
+			onCreateChat={createAndOpenChat}
 			onSend={async (input) => {
 				setPicked({ projectId, targets: [] });
 				const isAccepted = await thread.send(input, targets);
@@ -322,16 +502,25 @@ export default function AppBuilderPage({
 			isPlanMode={thread.isPlanMode}
 			onPlanModeChange={thread.setPlanMode}
 			modelPick={modelPick}
+			modelLock={modelLock}
+			// Product rule: only a web project can copy a web page.
+			canCloneSite={project.kind === "web"}
 			chatCost={chatCost}
+			contextUsage={thread.contextUsage}
 			onCancel={() =>
 				void thread
 					.cancel()
 					.catch((error: unknown) => toast.error(getApiErrorMessage(error)))
 			}
-			errorText={thread.errorText}
+			// Without the conversation list no thread loads, so its failed load shows in the same row.
+			errorText={
+				thread.errorText ??
+				(chatListError === null ? null : getApiErrorMessage(chatListError))
+			}
 			onReconnect={thread.reconnect}
 			onCollapse={() => setChatOpenAndStore(false)}
 			onOpenSecrets={openSecrets}
+			onOpenSecurityReport={openSecurityReport}
 			hasOlderMessages={thread.hasOlderMessages}
 			isLoadingOlderMessages={thread.isLoadingOlderMessages}
 			onLoadOlderMessages={thread.loadOlderMessages}
@@ -373,7 +562,7 @@ export default function AppBuilderPage({
 						reloadKey={reloadKey}
 						onReload={() => setReloadKey((key) => key + 1)}
 						bootContext={bootContext}
-						canStartTurn={canEdit && thread.isReady && !thread.isSending}
+						canStartTurn={canStartTurn}
 						canEditTheme={canEdit}
 						isSelecting={isSelecting}
 						onSelectingChange={setIsSelecting}
@@ -393,20 +582,12 @@ export default function AppBuilderPage({
 						bootContext={bootContext}
 						// A device session needs the editor role.
 						canRunOnDevice={canEdit && isDevicePreviewEnabled}
-						canStartTurn={canEdit && thread.isReady && !thread.isSending}
+						canStartTurn={canStartTurn}
 						onTryToFix={(message) => thread.send({ text: message, files: [] })}
 					/>
 				)}
 			</div>
-			{view === "code" ? (
-				<CodeView
-					projectId={project.id}
-					filePath={search.file}
-					onSelectFile={(path) => setSearch({ file: path }, true)}
-					isTurnRunning={thread.isTurnRunning}
-				/>
-			) : null}
-			{/* Hidden, not unmounted: the SQL draft and the open page stay. Its Cloud queries wait for isActive. */}
+			{/* Hidden, not unmounted: the SQL draft, the open page, and the code screen stay. Its Cloud queries wait for isActive. */}
 			<div
 				className={cn(
 					"h-full min-h-0 flex-col",
@@ -421,6 +602,22 @@ export default function AppBuilderPage({
 					isActive={view === "more"}
 					showBackendGroup={showBackendGroup}
 					onSelectPanel={(next) => setSearch({ panel: next }, false)}
+					codeFilePath={search.file}
+					onSelectCodeFile={(path) => setSearch({ file: path }, true)}
+					isTurnRunning={thread.isTurnRunning}
+					canSendTurn={canEdit && thread.isReady && !thread.isSending}
+					onRunSecurityScan={() =>
+						sendSecurityTurn(
+							t("appBuilder.security.scanMessage"),
+							"security_scan",
+						)
+					}
+					// An explicit build: with the Plan toggle on, a fix must not become a plan.
+					onAskSecurityFix={(text) => sendSecurityTurn(text, "build")}
+					githubUpdate={{
+						isUpdating: githubPull.isPending,
+						onUpdate: (expectedHeadSha) => githubPull.mutate(expectedHeadSha),
+					}}
 				/>
 			</div>
 			{/* The panel covers the views and keeps them mounted, so the preview keeps its state. */}
@@ -461,7 +658,12 @@ export default function AppBuilderPage({
 				setIsActivityOpen(false);
 				setSearch({ view: next }, false);
 			}}
-			canAskFix={thread.isReady && !thread.isSending}
+			canAskFix={
+				thread.isReady &&
+				!thread.isSending &&
+				!isOtherChatBusy &&
+				!isStarterApplying
+			}
 			onAskFix={(text) => {
 				thread.send({ files: [], text });
 				// The reply shows in the chat, so a closed chat opens. On a phone it covers the work pane.

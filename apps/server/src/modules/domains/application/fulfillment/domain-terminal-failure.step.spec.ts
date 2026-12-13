@@ -140,6 +140,9 @@ function setup(
 
 			return currentOrder;
 		}),
+		recordPaidOrderReviewNote: vi.fn(
+			async (_id: string, _note: string) => currentOrder,
+		),
 		reportError: vi.fn(),
 		updateDomainIfStatus: vi.fn(
 			async (
@@ -242,6 +245,49 @@ describe("DomainTerminalFailureStep", () => {
 		);
 		expect(fixture.domain.status).toBe("failed");
 		expect(fixture.order.status).toBe("failed");
+	});
+
+	it("never refunds a registered domain, keeps its order, and writes the staff note again on a replay", async () => {
+		const fixture = setup(
+			domain("configuring", { providerDomainId: "example.com" }),
+			order("fulfilling"),
+		);
+		const note =
+			"Manual review required: domain example.com is registered, but its setup did not finish. No automatic refund.";
+		// The fence commits the failed row, and then the note write loses its connection.
+		fixture.dependencies.recordPaidOrderReviewNote.mockRejectedValueOnce(
+			new Error("Connection lost"),
+		);
+
+		await expect(
+			fixture.step.execute(
+				fixture.domain,
+				new TerminalDomainFulfillmentError(
+					"Cloudflare SSL verification timed out",
+				),
+			),
+		).rejects.toThrow("Connection lost");
+		// The Trigger retry replays the failed row with its stored error.
+		await expect(
+			fixture.step.execute(
+				fixture.domain,
+				new TerminalDomainFulfillmentError(String(fixture.domain.error)),
+			),
+		).resolves.toEqual({ status: "failed" });
+
+		expect(fixture.dependencies.dispatchRefund).not.toHaveBeenCalled();
+		expect(fixture.dependencies.markOrderFailed).not.toHaveBeenCalled();
+		// Both calls send the same text, so the SQL position() check keeps one note.
+		expect(fixture.dependencies.recordPaidOrderReviewNote.mock.calls).toEqual([
+			[orderId, note],
+			[orderId, note],
+		]);
+		expect(fixture.domain).toMatchObject({
+			error:
+				"Domain is registered, but its setup did not finish. Support completes it.",
+			status: "failed",
+		});
+		expect(fixture.order.status).toBe("fulfilling");
 	});
 
 	it("deletes the apex custom hostname alongside the www hostname after terminalization", async () => {

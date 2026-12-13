@@ -30,6 +30,7 @@ import { AdminUserRefundsController } from "../../../../billing/presentation/htt
 import { FeedbackAdminController } from "../../../../feedback/presentation/http/controllers/feedback-admin.controller";
 import { AdminSettingsController } from "../../../../settings/presentation/http/controllers/admin-settings.controller";
 import { StoryLinkAdminController } from "../../../../story-links/presentation/http/controllers/story-link-admin.controller";
+import { TrophiesAdminController } from "../../../../trophies/presentation/http/controllers/trophies-admin.controller";
 import { AdminAnalyticsController } from "../controllers/admin-analytics.controller";
 import { AdminConversationsController } from "../controllers/admin-conversations.controller";
 import { AdminCostsController } from "../controllers/admin-costs.controller";
@@ -39,6 +40,7 @@ import { AdminOrganizationsController } from "../controllers/admin-organizations
 import { AdminProjectsController } from "../controllers/admin-projects.controller";
 import { AdminPublicationsController } from "../controllers/admin-publications.controller";
 import { AdminStatsController } from "../controllers/admin-stats.controller";
+import { AdminUsageController } from "../controllers/admin-usage.controller";
 import { AdminUsersController } from "../controllers/admin-users.controller";
 import { AdminWebhooksController } from "../controllers/admin-webhooks.controller";
 import { AdminGuard } from "../guards/admin.guard";
@@ -59,11 +61,13 @@ const adminControllers = [
 	AdminPublicationsController,
 	AdminSignupGrantsController,
 	AdminStatsController,
+	AdminUsageController,
 	AdminUsersController,
 	AdminWebhooksController,
 	AffiliateAdminController,
 	AdminSettingsController,
 	StoryLinkAdminController,
+	TrophiesAdminController,
 ];
 
 const SUPPORT_ALLOWED_WRITE_HANDLERS = new Set([
@@ -71,7 +75,11 @@ const SUPPORT_ALLOWED_WRITE_HANDLERS = new Set([
 	"AdminManualBillingController.updateRequest",
 	// Support holds credits:grant only when an admin ticks the credits view.
 	"AdminOrganizationsController.grantCredits",
+	"AdminOrganizationsController.grantStarterPass",
+	"AdminOrganizationsController.revokeStarterPass",
 	"AdminUsersController.grantCredits",
+	"AdminUsersController.grantStarterPass",
+	"AdminUsersController.revokeStarterPass",
 	"AdminUsersController.setBanned",
 	// Support holds feedback:manage by design (see the permission matrix spec).
 	"FeedbackAdminController.remove",

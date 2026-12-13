@@ -42,14 +42,20 @@ describe("OrganizationLimitsRepository.sumPersonalPoolMemberSpendThisMonth", () 
 	it.each([
 		{
 			name: "the owner counts only own events that no other pool paid",
-			params: ["user_owner", monthStart],
-			sql: '("ai_usage_events"."organization_id" is null and "ai_usage_events"."payer_user_id" is null and "ai_usage_events"."user_id" = $1 and "ai_usage_events"."created_at" >= $2)',
+			params: ["user_owner", monthStart, "backend_hosting", "app_hosting"],
+			sql: '("ai_usage_events"."organization_id" is null and "ai_usage_events"."payer_user_id" is null and "ai_usage_events"."user_id" = $1 and "ai_usage_events"."created_at" >= $2 and "ai_usage_events"."operation" not in ($3, $4))',
 			userId: "user_owner",
 		},
 		{
 			name: "a member counts only the events that the owner's pool paid",
-			params: ["user_owner", "user_member", monthStart],
-			sql: '("ai_usage_events"."organization_id" is null and "ai_usage_events"."payer_user_id" = $1 and "ai_usage_events"."user_id" = $2 and "ai_usage_events"."created_at" >= $3)',
+			params: [
+				"user_owner",
+				"user_member",
+				monthStart,
+				"backend_hosting",
+				"app_hosting",
+			],
+			sql: '("ai_usage_events"."organization_id" is null and "ai_usage_events"."payer_user_id" = $1 and "ai_usage_events"."user_id" = $2 and "ai_usage_events"."created_at" >= $3 and "ai_usage_events"."operation" not in ($4, $5))',
 			userId: "user_member",
 		},
 	])("$name", async ({ userId, sql, params }) => {

@@ -7,7 +7,9 @@
 import {
 	APP_AI_DEFAULT_MODEL,
 	APP_AI_KEY_SECRET_NAME,
+	APP_AI_MEDIA_MODELS,
 	APP_AI_MODELS,
+	APP_AI_SPEECH_VOICES,
 	APP_AI_URL_SECRET_NAME,
 	type EnableAiToolInput,
 	type EnableAiToolOutput,
@@ -26,29 +28,33 @@ export type EnableAiToolDeps = BackendToolDeps & {
 	secrets: Pick<ProjectSecretsService, "setSystemIfAbsent" | "readSystemValue">;
 };
 
-/** `enable_ai`: turns the AI gateway on; a repeated call keeps the key. */
+/**
+ * `enable_ai`: turns the AI gateway on; a repeated call keeps the key. Keeps
+ * the description compact and points to the `ai-media` skill for media details.
+ */
 export function createEnableAiTool(
 	deps: EnableAiToolDeps,
 	context: HostToolContext,
 ): Tool<EnableAiToolInput, EnableAiToolOutput> {
 	return tool({
 		description:
-			"Turn on AI for this app. The app can then call AI models through the " +
-			"Wandit AI gateway. Call this tool once, before you deploy the Edge " +
-			"Function that calls AI. A second call keeps the key. The tool stores " +
-			"two Edge Function secrets: WANDIT_AI_API_KEY and WANDIT_AI_GATEWAY_URL. " +
-			"Only a Supabase Edge Function calls the gateway, never the browser or " +
-			"the app. The function reads both values with Deno.env.get. It sends " +
-			"POST to the WANDIT_AI_GATEWAY_URL value plus `/chat/completions`, with " +
-			"the header `Authorization: Bearer <the WANDIT_AI_API_KEY value>`. " +
-			"The body uses the OpenAI chat completions format: model, messages, and " +
-			"stream. Use fetch. Do not install an AI package. Pick the model from " +
-			"the tool answer. Never put the key in the code, the chat, or a VITE_ " +
-			"or EXPO_PUBLIC_ value. Each call uses the project's credits. When the " +
-			"feature is behind sign-in, the function checks the user with " +
-			"`supabase.auth.getUser()` first. The function answers OPTIONS with " +
-			"CORS headers. A 402 answer means the credits are used up. A 429 answer " +
-			"means try again later. Show a short message to the app user for both.",
+			"Enable the Wandit AI gateway for this app and store WANDIT_AI_API_KEY and " +
+			"WANDIT_AI_GATEWAY_URL as Supabase Edge Function secrets. Call once before " +
+			"deploying an AI Edge Function; repeat calls keep the key and return " +
+			"defaultModel, models, mediaModels, and speechVoices. " +
+			"Call the gateway only from a Supabase Edge Function with Deno.env.get " +
+			"and fetch (never from browser/client code, never expose the key in VITE_ " +
+			"or EXPO_PUBLIC_). Send `Authorization: Bearer <WANDIT_AI_API_KEY>` to " +
+			"`<WANDIT_AI_GATEWAY_URL>/chat/completions` (OpenAI format: model, " +
+			"messages, stream). Keep defaultModel unless a stronger model is needed. " +
+			"Verify signed-in users with `supabase.auth.getUser()`, handle OPTIONS " +
+			"CORS, and show short user messages on 402 (out of credits) and 429 " +
+			"(rate limited). " +
+			"Media routes under the same base URL: POST /images/generations, " +
+			"POST /audio/speech, POST /audio/transcriptions, and async video jobs " +
+			"(POST /videos, GET /videos/status?id=..., GET /videos/content?id=...). " +
+			"Load the `ai-media` skill (.claude/skills/ai-media/SKILL.md) for media " +
+			"request/response schemas, Storage signed URLs, and examples.",
 		inputSchema: enableAiToolInputSchema,
 		execute: (input) =>
 			runBackendTool(
@@ -63,7 +69,9 @@ export function createEnableAiTool(
 					return {
 						defaultModel: APP_AI_DEFAULT_MODEL,
 						keySecretName: APP_AI_KEY_SECRET_NAME,
+						mediaModels: APP_AI_MEDIA_MODELS,
 						models: [...APP_AI_MODELS],
+						speechVoices: [...APP_AI_SPEECH_VOICES],
 						status: "enabled",
 						urlSecretName: APP_AI_URL_SECRET_NAME,
 					};

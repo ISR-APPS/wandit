@@ -180,6 +180,9 @@ export async function editImageFromSources(params: {
 		// image-output language models.
 		const isGptImage = model.startsWith("openai/gpt-image-");
 		if (isGptImage || model.startsWith("meta/muse-image-")) {
+			// LIMIT: the AI SDK retries a failed call 2 times and the metering keeps only the last generation id.
+			// A failed attempt that the gateway billed has no record. The 4 provider calls of this file share this limit.
+			// Upgrade: capture each attempt in a model middleware (wrapImageModel, wrapLanguageModel).
 			const result = await generateImage({
 				...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
 				...(isGptImage

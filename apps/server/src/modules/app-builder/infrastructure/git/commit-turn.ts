@@ -3,7 +3,8 @@
  * The builder-turn task and the restore flow call it after a turn's file
  * changes; the theme save calls it for theme.json only; the GitHub Update
  * calls it for its merge commit. The MCP `apply_changes` tool calls it for
- * the paths that the agent changed. It runs git inside the sandbox through
+ * the paths that the agent changed. The `apply-starter-template` task calls
+ * it for the files of a starter template. It runs git inside the sandbox through
  * `SandboxHandle.exec`. It stores the patch and numstat in R2, pushes to
  * code.storage, writes the `app_commits` row, and moves the `main` head
  * compare-and-swap. Then it schedules the GitHub sync through
@@ -36,6 +37,24 @@ const PATCH_MAX_BYTES = 1_048_576;
 // LIMIT: one push uploads in 120 s, about 240 MB at the 2 MB/s of the probe
 // link. Upgrade: scale the TTL with the pack size.
 const PUSH_CREDENTIAL_TTL_SECONDS = 120;
+
+// Security: the agent can edit .gitignore. So the server keeps the build
+// output of the three templates and the sandbox env file out of every
+// full-tree commit.
+// Only the exact name .env: the templates track .env.example, and the server
+// writes only <workspaceDir>/.env.
+// LIMIT: a file that the agent force-adds to the index, or that an old commit
+// already tracks, stays in git. The clean check does not see a force-added
+// file, so the next commit takes it. Upgrade: git rm -r --cached on these
+// paths before the commit.
+const FULL_TREE_PATHSPEC = [
+	".",
+	":(exclude,glob)**/node_modules/**",
+	":(exclude,glob)**/dist/**",
+	":(exclude,glob)**/.wrangler/**",
+	":(exclude,glob)**/.expo/**",
+	":(exclude,glob)**/.env",
+] as const;
 
 /** What `commitTurn` persists; `VersionsService` answers it on restore. */
 export type CommitTurnResult = {
@@ -78,7 +97,7 @@ export type CommitTurnDeps = {
 
 /**
  * One commit input. The task fills the turn fields. A restore, a theme save,
- * and a GitHub Update set them to null.
+ * and a GitHub Update set them to null. A starter template commit sets only the chat.
  */
 export type CommitTurnInput = {
 	projectId: string;
@@ -86,25 +105,26 @@ export type CommitTurnInput = {
 	userId: string;
 	/** Org workspace of the project, or null on a personal project. */
 	organizationId: string | null;
-	/** The chat whose turn produced the commit; null on a restore, a theme save, and a GitHub Update. */
+	/** The chat whose turn produced the commit, or the first chat of a starter template project; null on a restore, a theme save, and a GitHub Update. */
 	chatId: string | null;
-	/** The `builder_turns` row; null on a restore, a theme save, a GitHub Update, and an MCP edit, which are not turns. */
+	/** The `builder_turns` row; null on a restore, a theme save, a GitHub Update, an MCP edit, and a starter template, which are not turns. */
 	turnId: string | null;
 	/**
 	 * Assistant message id; `restore-<uuid>` or `pre-restore-<uuid>` (its wip save) on a restore,
 	 * `theme-<uuid>` on a theme save, `github-<uuid>` or `pre-github-<uuid>` on a GitHub Update,
-	 * `mcp-<uuid>` on an `apply_changes` call.
+	 * `mcp-<uuid>` on an `apply_changes` call. On a starter template commit, the id of the first user message.
 	 */
 	messageId: string;
 	/**
 	 * The `app_commit_source` value. "github" is the merge commit of a GitHub Update; the sandbox then has MERGE_HEAD set.
-	 * "mcp" is a direct file edit of an external coding agent.
+	 * "mcp" is a direct file edit of an external coding agent. "starter" is the overlay of a starter template.
 	 */
-	source: "agent" | "wip" | "restore" | "theme" | "github" | "mcp";
+	source: "agent" | "wip" | "restore" | "theme" | "github" | "mcp" | "starter";
 	summary: string;
 	restoredFromSha?: string;
 	/**
-	 * Worktree paths that the commit holds. Without it, the commit holds every change (`git add -A`).
+	 * Worktree paths that the commit holds. Without it, the commit holds every change (`git add -A`)
+	 * except the build output and the `.env` files that `FULL_TREE_PATHSPEC` excludes.
 	 * The theme save names only src/styles/theme.json, so the files of a failed turn stay uncommitted.
 	 * Each path is a file name, never a glob or a pathspec magic word.
 	 */
@@ -158,7 +178,7 @@ export async function commitTurn(
 	// Security: the fixed labels keep the paths and the summary out of logs and Sentry. MCP agents send both.
 	await exec(
 		input.paths === undefined
-			? ["add", "-A"]
+			? ["add", "-A", "--", ...FULL_TREE_PATHSPEC]
 			: [...literal, "add", ...pathspec],
 		"git add",
 	);
@@ -307,8 +327,9 @@ export async function commitTurn(
 
 /**
  * The builder-turn commit: `commitTurn`, or null when the turn changed no
- * file. A text-only turn then costs one sandbox command and one row read
- * instead of about 7 s of git, R2, and push work. A failed status read
+ * file outside the `FULL_TREE_PATHSPEC` excludes. A text-only turn then
+ * costs one sandbox command and one row read instead of about 7 s of git,
+ * R2, and push work. A failed status read
  * commits as before: an unknown tree must not lose work. The restore also
  * calls it to save uncommitted files before its reset.
  */
@@ -320,9 +341,15 @@ export async function commitTurnUnlessClean(
 	// One command: `git status` lists every changed or new file, and the
 	// marker line carries HEAD. An empty list plus the stored head means
 	// the code.storage history already holds this tree.
+	// The status uses the same excludes as the add. Without them, an un-ignored node_modules makes
+	// each turn look changed, and each text-only turn then pushes an empty commit.
+	// No list value holds a single quote, so the quotes are safe.
 	const state = await sandbox.exec(
 		"sh",
-		["-c", 'git status --porcelain && echo "HEAD=$(git rev-parse HEAD)"'],
+		[
+			"-c",
+			`git status --porcelain -- ${FULL_TREE_PATHSPEC.map((spec) => `'${spec}'`).join(" ")} && echo "HEAD=$(git rev-parse HEAD)"`,
+		],
 		{ cwd: sandbox.workspaceDir },
 	);
 	const lines = state.stdout.split("\n").filter((line) => line.trim() !== "");

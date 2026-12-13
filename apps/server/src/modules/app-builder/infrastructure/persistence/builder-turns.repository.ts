@@ -2,13 +2,16 @@
  * Repository for the `builder_turns` table.
  * `turns.service.ts` and `turn-promotion.ts` call it in the API process;
  * the `builder-turn` task (WANDIT-166) calls the CAS methods inside a run.
+ * The `reconcile-builder-turns` task and the host recovery read stuck rows.
  * The partial unique index `builder_turns_active_project_uq` is the last
- * guard of the one-active-turn-per-project rule; every mutator is a CAS so
- * a stale writer can never overwrite a newer state. `findCardParts` reads the
+ * guard of the one-active-turn-per-project rule; every status mutator is a
+ * CAS so a stale writer can never overwrite a newer state. `findCardParts` reads the
  * cards of a paused turn from `messages` for the MCP `get_turn` tool.
  */
 import { Inject, Injectable } from "@nestjs/common";
 import {
+	type BuilderThinking,
+	type BuilderTurnAction,
 	type BuilderTurnMode,
 	type BuilderTurnStatus,
 	type ComposerMetadata,
@@ -27,6 +30,7 @@ import {
 	eq,
 	inArray,
 	isNull,
+	lt,
 	notInArray,
 	sql,
 } from "@wandit/db";
@@ -52,6 +56,17 @@ export type BuilderTurnRow = typeof builderTurns.$inferSelect;
 
 /** The process that owns a turn run; see `builderTurnRunner` in the schema. */
 export type BuilderTurnRunner = BuilderTurnRow["runner"];
+
+/** Page size for cursor-paged active-turn reconciliation queries. */
+export const RECONCILE_ACTIVE_PAGE_SIZE = 100;
+
+/** Cursor of the last row returned by a paged active-turn query, ordered by `(createdAt, id)`. */
+export type ActiveTurnCursor = {
+	/** `created_at` of the last row on the previous page. */
+	createdAt: Date;
+	/** `id` of the last row on the previous page, tie-breaker for equal timestamps. */
+	id: string;
+};
 
 // The card parts that pause a turn. The builder-turn task writes them into the assistant message.
 const turnCardPartSchema = z.discriminatedUnion("type", [
@@ -85,6 +100,10 @@ export type BuilderTurnSpec = {
 	targets: PreviewTarget[];
 	/** `plan` for a Plan Mode turn (interview and plan, no file change), else `build`. */
 	mode: BuilderTurnMode;
+	/** Thinking level of the turn. The runtime puts it in the proxy token, and the proxy maps it to an effort. */
+	thinking: BuilderThinking;
+	/** The @-tag of the sources menu. The runtime forces that action. Absent without a tag. */
+	action?: BuilderTurnAction;
 };
 
 /** Mutable columns `transition` may patch besides `status` itself. */
@@ -332,6 +351,27 @@ export class BuilderTurnsRepository {
 	}
 
 	/**
+	 * The locked model of a chat: the model of its newest turn that has one,
+	 * or null before the first turn. `TurnsService.create` refuses a model
+	 * of another tier with it (baseModelIdOf). The chat list reads the same rule in SQL.
+	 */
+	async findLockedModelByChat(chatId: string): Promise<string | null> {
+		const [row] = await this.db
+			.select({ model: builderTurns.model })
+			.from(builderTurns)
+			.where(
+				and(
+					eq(builderTurns.chatId, chatId),
+					sql`${builderTurns.model} is not null`,
+				),
+			)
+			.orderBy(desc(builderTurns.turnNumber))
+			.limit(1);
+
+		return row?.model ?? null;
+	}
+
+	/**
 	 * The oldest parked `waiting` row of a project, or null. `create` reads
 	 * it before the lock so a new submit parks behind a stranded queue
 	 * instead of jumping it.
@@ -354,9 +394,9 @@ export class BuilderTurnsRepository {
 
 	/**
 	 * The oldest row of a project paused on a user answer (`data-question`
-	 * or `data-approval` card), or null. The API reads it to block a new
-	 * turn with a 409 while an approval card waits. The task moves it to
-	 * `succeeded` when the answer turn starts.
+	 * or `data-approval` card) whose chat still exists, or null. The API
+	 * reads it to block a new turn with a 409 while an approval card waits.
+	 * The task moves it to `succeeded` when the answer turn starts.
 	 */
 	async findWaitingForUser(projectId: string): Promise<BuilderTurnRow | null> {
 		const [row] = await this.db
@@ -369,12 +409,36 @@ export class BuilderTurnsRepository {
 						"waiting_for_answer",
 						"waiting_for_approval",
 					]),
+					// Deleting a chat nulls `chat_id`; an orphan paused card must not brick the project.
+					sql`${builderTurns.chatId} is not null`,
 				),
 			)
 			.orderBy(asc(builderTurns.turnNumber))
 			.limit(1);
 
 		return row ?? null;
+	}
+
+	/**
+	 * The conversation that holds a project, or null. It holds the project
+	 * while one of its turns is queued, parked, running, cancelling, or paused
+	 * on a card. `TurnsService` refuses another conversation with it.
+	 */
+	async findBusyChatId(projectId: string): Promise<string | null> {
+		const [row] = await this.db
+			.select({ chatId: builderTurns.chatId })
+			.from(builderTurns)
+			.where(
+				and(
+					eq(builderTurns.projectId, projectId),
+					notInArray(builderTurns.status, [...TERMINAL_TURN_STATUSES]),
+					sql`${builderTurns.chatId} is not null`,
+				),
+			)
+			.orderBy(asc(builderTurns.turnNumber))
+			.limit(1);
+
+		return row?.chatId ?? null;
 	}
 
 	/**
@@ -451,19 +515,100 @@ export class BuilderTurnsRepository {
 	}
 
 	/**
-	 * Host-owned rows that still hold the project slot. The host reads them
-	 * at its start and on its recovery timer to find turns with no live owner.
+	 * Host-owned rows that still hold the project slot, oldest first.
+	 * Without `olderThan`, the host recovery sweep reads every live row.
+	 * With `olderThan`, `reconcile-builder-turns` pages rows older than that
+	 * cutoff with `cursor`, up to `RECONCILE_ACTIVE_PAGE_SIZE` per page.
 	 */
-	async findHostOwnedActive(): Promise<BuilderTurnRow[]> {
+	async findHostOwnedActive(
+		olderThan?: Date,
+		cursor?: ActiveTurnCursor,
+	): Promise<BuilderTurnRow[]> {
+		const predicates = [
+			eq(builderTurns.runner, "host"),
+			inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
+		];
+		if (olderThan !== undefined) {
+			predicates.push(
+				sql`coalesce(${builderTurns.startedAt}, ${builderTurns.createdAt}) < ${olderThan.toISOString()}::timestamptz`,
+			);
+		}
+		if (cursor !== undefined) {
+			predicates.push(
+				sql`(${builderTurns.createdAt}, ${builderTurns.id}) > (${cursor.createdAt.toISOString()}::timestamptz, ${cursor.id})`,
+			);
+		}
+		const query = this.db
+			.select()
+			.from(builderTurns)
+			.where(and(...predicates))
+			.orderBy(asc(builderTurns.createdAt), asc(builderTurns.id));
+		return olderThan === undefined && cursor === undefined
+			? query
+			: query.limit(RECONCILE_ACTIVE_PAGE_SIZE);
+	}
+
+	/**
+	 * Trigger-owned rows that hold the project slot since before `olderThan`,
+	 * oldest first, up to `RECONCILE_ACTIVE_PAGE_SIZE` per page.
+	 * `reconcile-builder-turns` pages through them with `cursor` to end turns
+	 * whose run died. The age counts from the claim, or from the create.
+	 */
+	async findTriggerOwnedActive(
+		olderThan: Date,
+		cursor?: ActiveTurnCursor,
+	): Promise<BuilderTurnRow[]> {
+		const predicates = [
+			eq(builderTurns.runner, "trigger"),
+			inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
+			sql`coalesce(${builderTurns.startedAt}, ${builderTurns.createdAt}) < ${olderThan.toISOString()}::timestamptz`,
+		];
+		if (cursor !== undefined) {
+			predicates.push(
+				sql`(${builderTurns.createdAt}, ${builderTurns.id}) > (${cursor.createdAt.toISOString()}::timestamptz, ${cursor.id})`,
+			);
+		}
 		return this.db
 			.select()
 			.from(builderTurns)
+			.where(and(...predicates))
+			.orderBy(asc(builderTurns.createdAt), asc(builderTurns.id))
+			.limit(RECONCILE_ACTIVE_PAGE_SIZE);
+	}
+
+	/**
+	 * Projects with a `waiting` row older than `olderThan` and no active row,
+	 * oldest first. A failed promotion leaves them so; `reconcile-builder-turns`
+	 * promotes them. A row parked behind an open card (X1) is not stranded.
+	 */
+	async findProjectsWithStrandedWaiting(olderThan: Date): Promise<string[]> {
+		const active = alias(builderTurns, "active");
+		const activeRow = this.db
+			.select({ id: active.id })
+			.from(active)
 			.where(
 				and(
-					eq(builderTurns.runner, "host"),
-					inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
+					eq(active.projectId, builderTurns.projectId),
+					inArray(active.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
 				),
 			);
+		const rows = await this.db
+			.select({ projectId: builderTurns.projectId })
+			.from(builderTurns)
+			.where(
+				and(
+					eq(builderTurns.status, "waiting"),
+					lt(builderTurns.createdAt, olderThan),
+					sql`not exists (${activeRow})`,
+					sql`not exists (${this.openCardSentAfter()})`,
+				),
+			)
+			.groupBy(builderTurns.projectId)
+			.orderBy(sql`min(${builderTurns.createdAt})`)
+			// LIMIT: 100 projects per sweep. Upgrade: page with a cursor.
+			.limit(100);
+
+		return rows.map((row) => row.projectId);
 	}
 
 	/**
@@ -523,6 +668,20 @@ export class BuilderTurnsRepository {
 				model: usage.model,
 				outputTokens: usage.outputTokens,
 			})
+			.where(eq(builderTurns.id, turnId));
+	}
+
+	/**
+	 * Stores the Trigger.dev cost of the run in USD micros. The cleanup tail
+	 * of the turn runtime calls it; no credit debit reads the column.
+	 */
+	async recordComputeCost(
+		turnId: string,
+		computeUsdMicros: number,
+	): Promise<void> {
+		await this.db
+			.update(builderTurns)
+			.set({ computeUsdMicros })
 			.where(eq(builderTurns.id, turnId));
 	}
 
@@ -596,25 +755,6 @@ export class BuilderTurnsRepository {
 		projectId: string,
 	): Promise<BuilderTurnRow | null> {
 		try {
-			// X1: the next turn after a card pause answers the card. A row the
-			// user sent before the card existed must not become that answer, so
-			// it stays parked until the card is answered or canceled. A row sent
-			// after the pause is the answer and goes first. The pause time is the
-			// `completed_at` of the paused row.
-			const paused = alias(builderTurns, "paused");
-			const sentBeforeOpenCard = this.db
-				.select({ id: paused.id })
-				.from(paused)
-				.where(
-					and(
-						eq(paused.projectId, builderTurns.projectId),
-						inArray(paused.status, [
-							"waiting_for_answer",
-							"waiting_for_approval",
-						]),
-						sql`(${paused.completedAt} is null or ${paused.completedAt} >= ${builderTurns.createdAt})`,
-					),
-				);
 			const oldestWaiting = this.db
 				.select({ id: builderTurns.id })
 				.from(builderTurns)
@@ -622,7 +762,7 @@ export class BuilderTurnsRepository {
 					and(
 						eq(builderTurns.projectId, projectId),
 						eq(builderTurns.status, "waiting"),
-						sql`not exists (${sentBeforeOpenCard})`,
+						sql`not exists (${this.openCardSentAfter()})`,
 					),
 				)
 				.orderBy(asc(builderTurns.turnNumber))
@@ -652,6 +792,32 @@ export class BuilderTurnsRepository {
 	}
 
 	/**
+	 * Subquery: an open card of the same project paused at or after the outer
+	 * `builder_turns` row was sent. Wrap it in `not exists` to skip that row.
+	 */
+	private openCardSentAfter() {
+		// X1: the next turn after a card pause answers the card. A row the
+		// user sent before the card existed must not become that answer, so
+		// it stays parked until the card is answered or canceled. A row sent
+		// after the pause is the answer and goes first. The pause time is the
+		// `completed_at` of the paused row.
+		const paused = alias(builderTurns, "paused");
+		return this.db
+			.select({ id: paused.id })
+			.from(paused)
+			.where(
+				and(
+					eq(paused.projectId, builderTurns.projectId),
+					inArray(paused.status, [
+						"waiting_for_answer",
+						"waiting_for_approval",
+					]),
+					sql`(${paused.completedAt} is null or ${paused.completedAt} >= ${builderTurns.createdAt})`,
+				),
+			);
+	}
+
+	/**
 	 * Turn number of the row that holds the project slot; 0 when the slot
 	 * is free. A `waiting` row never counts: `create` gives it `max + 1`
 	 * while an older turn still runs, and that turn must keep its fence.
@@ -670,6 +836,33 @@ export class BuilderTurnsRepository {
 			);
 
 		return row?.max ?? 0;
+	}
+
+	/**
+	 * The chat of the newest turn of a project that a runner claimed before
+	 * turn `turnNumber`, or null. A turn of a deleted chat also answers null.
+	 * The `builder-turn` task reads it: that chat owns the one sandbox bridge.
+	 */
+	async findPreviousRunChatId(
+		projectId: string,
+		turnNumber: number,
+	): Promise<string | null> {
+		const [row] = await this.db
+			.select({ chatId: builderTurns.chatId })
+			.from(builderTurns)
+			.where(
+				and(
+					eq(builderTurns.projectId, projectId),
+					lt(builderTurns.turnNumber, turnNumber),
+					// A row with no start time never ran: it was canceled or
+					// failed while it waited, so it started no bridge.
+					sql`${builderTurns.startedAt} is not null`,
+				),
+			)
+			.orderBy(desc(builderTurns.turnNumber))
+			.limit(1);
+
+		return row?.chatId ?? null;
 	}
 }
 

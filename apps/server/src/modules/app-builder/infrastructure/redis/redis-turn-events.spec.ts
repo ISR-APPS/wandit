@@ -11,7 +11,13 @@ import {
 
 /** A `multi()` fake that records each XADD and EXPIRE in call order. */
 function fakeMulti() {
-	const appended: { key: string; event: string }[] = [];
+	const appended: {
+		key: string;
+		maxlen: string;
+		approx: string;
+		limit: string;
+		event: string;
+	}[] = [];
 	const expired: string[] = [];
 	const redis: TurnEventsWriteClient = {
 		multi: () => {
@@ -25,8 +31,10 @@ function fakeMulti() {
 					pending.push(() => expired.push(key));
 					return chain;
 				},
-				xadd: (key, _id, _field, event) => {
-					pending.push(() => appended.push({ event, key }));
+				xadd: (key, maxlen, approx, limit, _id, _field, event) => {
+					pending.push(() =>
+						appended.push({ approx, event, key, limit, maxlen }),
+					);
 					return chain;
 				},
 			};
@@ -37,7 +45,7 @@ function fakeMulti() {
 }
 
 describe("RedisTurnEventWriter", () => {
-	it("stamps ids in write order and appends them in that order", async () => {
+	it("stamps ids in write order and appends with MAXLEN ~ 2000", async () => {
 		const { appended, expired, redis } = fakeMulti();
 		const writer = new RedisTurnEventWriter(redis, () => 1_000);
 
@@ -55,7 +63,12 @@ describe("RedisTurnEventWriter", () => {
 			{ at: 1_000, data: { phase: "running" }, id: "1", type: "status" },
 			{ at: 1_000, data: { status: "succeeded" }, id: "2", type: "done" },
 		]);
-		expect(appended[0]?.key).toBe(turnEventsKey("turn-1"));
+		expect(appended[0]).toMatchObject({
+			approx: "~",
+			key: turnEventsKey("turn-1"),
+			limit: "2000",
+			maxlen: "MAXLEN",
+		});
 		expect(expired).toEqual([turnEventsKey("turn-1"), turnEventsKey("turn-1")]);
 	});
 
@@ -77,6 +90,54 @@ describe("RedisTurnEventWriter", () => {
 		await writer.write("turn-1", { data: { status: "failed" }, type: "done" });
 
 		expect(appended).toHaveLength(0);
+	});
+
+	it("drops non-terminal writes past the 500-entry queue cap but still writes done", async () => {
+		let releaseFirst: (() => void) | undefined;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const appendedJson: string[] = [];
+		let firstCall = true;
+		const redis: TurnEventsWriteClient = {
+			multi: () => {
+				let eventJson = "";
+				const chain: TurnEventsWriteChain = {
+					exec: async () => {
+						if (firstCall) {
+							firstCall = false;
+							await firstGate;
+						}
+						appendedJson.push(eventJson);
+						return [];
+					},
+					expire: () => chain,
+					xadd: (_key, _maxlen, _approx, _limit, _id, _field, event) => {
+						eventJson = event;
+						return chain;
+					},
+				};
+				return chain;
+			},
+		};
+		const writer = new RedisTurnEventWriter(redis, () => 1_000);
+
+		for (let i = 0; i < 510; i += 1) {
+			await writer.write("turn-1", {
+				data: { phase: "running" },
+				type: "status",
+			});
+		}
+		await writer.write("turn-1", {
+			data: { status: "succeeded" },
+			type: "done",
+		});
+		releaseFirst?.();
+		await writer.close();
+
+		// 500 queued status writes + 1 terminal done write; the extra 10 dropped.
+		expect(appendedJson).toHaveLength(501);
+		expect(appendedJson.at(-1)).toContain('"type":"done"');
 	});
 });
 
@@ -190,5 +251,39 @@ describe("RedisTurnEventReader", () => {
 		}
 
 		expect(types).toEqual([]);
+	});
+
+	it.each([
+		{
+			expected: "1700000000000-5",
+			fromCursor: "1700000000000-5",
+			label: "valid stream id",
+		},
+		{ expected: "0", fromCursor: "$", label: "invalid $ cursor" },
+		{ expected: "0", fromCursor: "not-a-cursor", label: "malformed cursor" },
+	])("starts xread at $expected for $label", async ({
+		expected,
+		fromCursor,
+	}) => {
+		const cursors: string[] = [];
+		const reader = new RedisTurnEventReader(() => ({
+			disconnect: () => undefined,
+			xread: async (_count, _entries, _block, _ms, _streams, _key, id) => {
+				cursors.push(id);
+				return [["key", [["1700000000001-0", ["event", doneEvent]]]]];
+			},
+		}));
+
+		const types: string[] = [];
+		for await (const event of reader.read(
+			"turn-1",
+			new AbortController().signal,
+			fromCursor,
+		)) {
+			types.push(event.type);
+		}
+
+		expect(cursors).toEqual([expected]);
+		expect(types).toEqual(["done"]);
 	});
 });

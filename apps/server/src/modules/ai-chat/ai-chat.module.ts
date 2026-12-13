@@ -1,5 +1,12 @@
+/**
+ * Feature module of the V1 AI chat: the streaming chat route and AiChatService.
+ * AppModule imports it. It imports the repositories and services that the chat tools call.
+ * It lists PaidOwnerRepository itself, because BillingModule does not export it.
+ */
 import { Module } from "@nestjs/common";
 
+import { DatabaseModule } from "../../infrastructure/database/database.module";
+import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
 import { ConnectorGenerationsModule } from "../connector-generations/connector-generations.module";
 import { CreditsModule } from "../credits/credits.module";
 import { GenerationModule } from "../generation/generation.module";
@@ -24,6 +31,8 @@ import { AiChatController } from "./presentation/http/controllers/ai-chat.contro
 		ConnectorGenerationsModule,
 		// CreditsModule exports CreditsService (post-settle balance signal).
 		CreditsModule,
+		// DATABASE for PaidOwnerRepository.
+		DatabaseModule,
 		GenerationModule,
 		ImageGenerationsModule,
 		LeadScrapesModule,
@@ -34,6 +43,7 @@ import { AiChatController } from "./presentation/http/controllers/ai-chat.contro
 		McpConnectorsModule,
 		PagesModule,
 	],
-	providers: [AiChatService],
+	// PaidOwnerRepository: a payer that is not a paid owner runs only the standard models.
+	providers: [AiChatService, PaidOwnerRepository],
 })
 export class AiChatModule {}

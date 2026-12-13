@@ -3,21 +3,20 @@ import {
 	HttpException,
 	NotFoundException,
 } from "@nestjs/common";
-import {
-	type BillingPlanId,
-	startDeviceSessionResponseSchema,
-} from "@wandit/contracts";
+import { startDeviceSessionResponseSchema } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-	SubscriptionRow,
-	SubscriptionsRepository,
-} from "../../../billing/infrastructure/persistence/subscriptions.repository";
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import type { MeteringService } from "../../../metering/application/services/metering.service";
+import type { AiUsageEvent } from "../../../metering/domain/metering";
 import {
 	type ProjectScope,
 	projectScopeFrom,
 } from "../../../projects/domain/project-scope";
-import { DEVICE_MINUTES_PER_PLAN } from "../../domain/device-minutes";
+import {
+	DEVICE_MINUTES_PER_PAID_OWNER,
+	DEVICE_SESSION_HOLD_CREDITS,
+} from "../../domain/device-minutes";
 import type { DeviceSessionLock } from "../../domain/ports/device-session-lock";
 import type { V2EnvSource } from "../../infrastructure/env/v2-env";
 import type { ScopedAppProject } from "../../infrastructure/persistence/app-commits.repository";
@@ -38,37 +37,11 @@ const MOBILE_PROJECT: ScopedAppProject = {
 	engine: "v2_app",
 	framework: "mobile-app",
 	id: PROJECT_ID,
+	name: "My app",
 	organizationId: null,
 	templateVersion: "mobile-app@1.0.0",
 	userId: "user-1",
 };
-
-// Copy of the fixture in `backends.service.spec.ts`: a spec must not
-// import from another spec file.
-function subscriptionRow(plan: BillingPlanId): SubscriptionRow {
-	return {
-		cancelAtPeriodEnd: false,
-		createdAt: NOW,
-		currentPeriodEnd: NOW,
-		currentPeriodStart: NOW,
-		id: "sub_1",
-		interval: "month",
-		organizationId: null,
-		pendingAppliedBy: null,
-		pendingInterval: null,
-		pendingPlan: null,
-		pendingTierCredits: null,
-		plan,
-		priceLookupKey: "pro_250_month",
-		provider: "stripe",
-		providerSubscriptionId: "sub_stripe_1",
-		renewalReminderPeriodEnd: null,
-		status: "active",
-		tierCredits: 250,
-		updatedAt: NOW,
-		userId: "user-1",
-	};
-}
 
 /** An in-memory lock with the SET NX and compare-and-delete rules. */
 function fakeLock() {
@@ -94,6 +67,8 @@ function setup(options?: {
 	/** Minutes that the locked insert counts; another member started after the first read. */
 	lockedUsedMinutes?: number;
 	metroRunning?: boolean;
+	/** False makes the payer a free owner with no device minutes. */
+	isPaidOwner?: boolean;
 }) {
 	const rows = new Map<string, DeviceSessionRow>();
 	const sessions = {
@@ -148,10 +123,19 @@ function setup(options?: {
 			async () => options?.metroRunning ?? true,
 		),
 	};
-	const subscriptions = {
-		findActiveByOwner: vi.fn<SubscriptionsRepository["findActiveByOwner"]>(
-			async () => subscriptionRow("pro"),
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(
+			async () => options?.isPaidOwner ?? true,
 		),
+	};
+	// SAFETY: DeviceSessionsService.start reads only the id of the hold and checks the lease for null.
+	const hold = { id: "hold_1", status: "reserved" } as AiUsageEvent;
+	const metering = {
+		acquireExecutionLease: vi.fn<MeteringService["acquireExecutionLease"]>(
+			async () => hold,
+		),
+		refund: vi.fn<MeteringService["refund"]>(async () => hold),
+		reserve: vi.fn<MeteringService["reserve"]>(async () => hold),
 	};
 	const env: V2EnvSource = {
 		APPETIZE_ANDROID_PUBLIC_KEY: "pk-android",
@@ -167,10 +151,19 @@ function setup(options?: {
 		lock,
 		previewTokens,
 		previewProxy,
-		subscriptions,
+		paidOwners,
+		metering,
 		env,
 	);
-	return { holders, previewProxy, previewTokens, rows, service, sessions };
+	return {
+		holders,
+		metering,
+		previewProxy,
+		previewTokens,
+		rows,
+		service,
+		sessions,
+	};
 }
 
 /** The `code` of the body of a Nest HTTP exception. */
@@ -206,10 +199,18 @@ describe("DeviceSessionsService.start", () => {
 		expect(holders.get("user-1")).toBe(answer.deviceSessionId);
 	});
 
-	it("answers 402 DEVICE_MINUTES_EXHAUSTED for a spent Pro month", async () => {
-		const { holders, rows, service } = setup({
-			usedMinutes: DEVICE_MINUTES_PER_PLAN.pro,
-		});
+	it.each([
+		{
+			name: "a spent month of a paid personal owner",
+			isPaidOwner: true,
+			usedMinutes: DEVICE_MINUTES_PER_PAID_OWNER.user,
+		},
+		{ name: "a free owner", isPaidOwner: false, usedMinutes: 0 },
+	])("answers 402 DEVICE_MINUTES_EXHAUSTED for $name", async ({
+		isPaidOwner,
+		usedMinutes,
+	}) => {
+		const { holders, rows, service } = setup({ isPaidOwner, usedMinutes });
 
 		const failure = await service
 			.start(SCOPE, PROJECT_ID, "ios")
@@ -222,10 +223,10 @@ describe("DeviceSessionsService.start", () => {
 		expect(rows.size).toBe(0);
 	});
 
-	it("answers 402 and frees the user lock when the payer-locked insert finds the month spent", async () => {
-		const { holders, rows, service } = setup({
-			lockedUsedMinutes: DEVICE_MINUTES_PER_PLAN.pro,
-			usedMinutes: DEVICE_MINUTES_PER_PLAN.pro - 1,
+	it("holds the full session, then refunds the hold and frees the user lock when the payer-locked insert finds the month spent", async () => {
+		const { holders, metering, rows, service } = setup({
+			lockedUsedMinutes: DEVICE_MINUTES_PER_PAID_OWNER.user,
+			usedMinutes: DEVICE_MINUTES_PER_PAID_OWNER.user - 1,
 		});
 
 		const failure = await service
@@ -233,6 +234,15 @@ describe("DeviceSessionsService.start", () => {
 			.catch((error: unknown) => error);
 
 		expect(codeOf(failure)).toBe("DEVICE_MINUTES_EXHAUSTED");
+		expect(metering.reserve).toHaveBeenCalledWith(
+			"mobile_preview",
+			expect.anything(),
+			expect.objectContaining({ credits: DEVICE_SESSION_HOLD_CREDITS }),
+		);
+		expect(metering.refund).toHaveBeenCalledWith(
+			"hold_1",
+			"mobile_preview_start_failed",
+		);
 		expect(rows.size).toBe(0);
 		expect(holders.size).toBe(0);
 	});

@@ -129,8 +129,33 @@ export type MeteringReserveEstimate = {
 	 * V1 operations leave it null.
 	 */
 	projectId?: string | null;
+	/**
+	 * Monthly cap of the project for this operation, in cc. The reserve throws
+	 * ProjectSpendCapError when the spend since `sinceUtc` plus this hold is
+	 * above `capCredits`. It needs `projectId`. The app AI gateway sets it.
+	 */
+	projectSpendCap?: { capCredits: number; sinceUtc: Date } | null;
 	provider?: string | null;
 };
+
+/**
+ * A reserve that takes the project above its monthly cap for one operation.
+ * MeteringService.reserveWithReplay throws it after the debit, so the debit rolls back.
+ */
+export class ProjectSpendCapError extends Error {
+	constructor(
+		readonly projectId: string,
+		/** The cap of the project, in cc. */
+		readonly capCredits: number,
+		/** The spend of the operation since the cap start, without this hold, in cc. */
+		readonly spentCredits: number,
+	) {
+		super(
+			`Project ${projectId} spent ${spentCredits} of its ${capCredits} centi-credit cap`,
+		);
+		this.name = "ProjectSpendCapError";
+	}
+}
 
 export type MeteringReserveReplay = Extract<
 	AiUsageEvent["status"],
@@ -157,6 +182,8 @@ type CommonSettlement = {
 export type TokenMeteringSettlement = CommonSettlement & {
 	modelId: string;
 	pricing: "token";
+	/** Prompt tokens of ONE upstream call. It selects the price tier. Leave it out for a summed usage. */
+	promptTokens?: number;
 	usage: MeteredTokenUsage;
 };
 
@@ -221,6 +248,18 @@ export interface MeteringGateway {
 		id: string;
 		source: GenerationRefSource;
 	}): Promise<GatewayGenerationInfo>;
+}
+
+/**
+ * USD that one gateway generation cost us. For BYOK, total_cost holds only
+ * the gateway fee, and upstream_inference_cost holds the charge on our own
+ * provider key. The reconcile prices the customer charge from this value.
+ */
+export function gatewayGenerationCostUsd(info: GatewayGenerationInfo): number {
+	// LIMIT: the float sum can be 1 USD micro off per generation. Upgrade: add the two costs as decimals.
+	return info.isByok
+		? info.totalCost + info.upstreamInferenceCost
+		: info.totalCost;
 }
 
 export type PreparedMeteringSettlement = {

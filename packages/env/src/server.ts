@@ -40,11 +40,44 @@ for (const envFile of new Set(envFileCandidates)) {
 }
 
 /**
+ * Tells why a SlickPay config is not safe for production, or returns null when it is safe.
+ * The API env schema (refineServerEnv) and the Trigger.dev SlickPay sweep task call it.
+ * The sandbox host and the shared test key accept test cards, so a paid test invoice grants real credits.
+ */
+export function slickpayProductionConfigIssue(values: {
+	SLICKPAY_PUBLIC_KEY?: string;
+	SLICKPAY_ENVIRONMENT?: string;
+	SLICKPAY_ACCOUNT_TYPE?: string;
+}): string | null {
+	// Without the key, SlickPay is off, so no invoice can grant credits.
+	if (values.SLICKPAY_PUBLIC_KEY === undefined) {
+		return null;
+	}
+	if (
+		values.SLICKPAY_ENVIRONMENT === "production" &&
+		values.SLICKPAY_ACCOUNT_TYPE === "merchant"
+	) {
+		return null;
+	}
+	return "SlickPay on production needs SLICKPAY_ENVIRONMENT=production and SLICKPAY_ACCOUNT_TYPE=merchant";
+}
+
+/**
  * Cross-field rules the per-variable schemas cannot express. Exported so the
  * rules are unit-testable without booting createEnv against process.env.
+ * With NODE_ENV=production, the API does not boot with billing off.
+ * On Railway production, it also does not boot with a SlickPay sandbox host or a user key.
  */
 export function refineServerEnv(
-	values: { GENERATION_BILLING_MODE?: string; NODE_ENV?: string },
+	values: {
+		GENERATION_BILLING_MODE?: string;
+		NODE_ENV?: string;
+		/** Set by Railway: "production" or "staging". Unset on a local API and on Trigger.dev. */
+		RAILWAY_ENVIRONMENT_NAME?: string;
+		SLICKPAY_PUBLIC_KEY?: string;
+		SLICKPAY_ENVIRONMENT?: string;
+		SLICKPAY_ACCOUNT_TYPE?: string;
+	},
 	ctx: {
 		addIssue: (issue: {
 			code: "custom";
@@ -64,6 +97,17 @@ export function refineServerEnv(
 				"GENERATION_BILLING_MODE=off is not allowed when NODE_ENV=production",
 			path: ["GENERATION_BILLING_MODE"],
 		});
+	}
+	// Security: staging also runs NODE_ENV=production with the sandbox key, so the Railway environment name selects production.
+	if (values.RAILWAY_ENVIRONMENT_NAME === "production") {
+		const issue = slickpayProductionConfigIssue(values);
+		if (issue !== null) {
+			ctx.addIssue({
+				code: "custom",
+				message: issue,
+				path: ["SLICKPAY_ENVIRONMENT"],
+			});
+		}
 	}
 }
 
@@ -147,12 +191,6 @@ export const env = createEnv({
 			.string()
 			.min(1)
 			.default("openai/gpt-4o-mini-transcribe"),
-		// USD of provider cost per WHOLE credit. Settlement debits integer
-		// centi-credits (1 credit = 100 cc); the conversion function owns the
-		// x100, so this value stays per whole credit. $0.032/credit is the
-		// pricing v7 anchor: 1 credit = $0.032 of provider cost, so the
-		// 20-credit signup grant carries $0.64 of provider value.
-		AI_USD_PER_CREDIT: z.coerce.number().positive().default(0.032),
 		// Page generation foundation (Trigger.dev queue + Cloudflare R2 storage).
 		// All optional: the server must boot before these creds exist; the
 		// generate_page tool checks at call time and answers gracefully when
@@ -196,6 +234,12 @@ export const env = createEnv({
 			.int()
 			.nonnegative()
 			.default(1000),
+		// Exa (exa.ai) key of the `web_search` host tool of V2 builder turns. The
+		// Trigger worker reads it. Absent: the turns have no web search at all.
+		EXA_API_KEY: z.string().min(1).optional(),
+		// Firecrawl (firecrawl.dev) key of the `web_fetch`, `capture_site`, and `compare_clone` host tools of
+		// V2 builder turns. The Trigger worker reads it. Absent: the turns have none of the three tools.
+		FIRECRAWL_API_KEY: z.string().min(1).optional(),
 		R2_ACCOUNT_ID: z.string().min(1).optional(),
 		R2_ACCESS_KEY_ID: z.string().min(1).optional(),
 		R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
@@ -274,11 +318,13 @@ export const env = createEnv({
 		// SlickPay (Algerian CIB / Edahabia cards) is optional at boot. Without the
 		// key, the API hides SlickPay and the payment sweep does nothing.
 		SLICKPAY_PUBLIC_KEY: z.string().min(1).optional(),
-		// Sandbox is the safe default. sandbox calls devapi.slick-pay.com,
+		// Sandbox is the default. sandbox calls devapi.slick-pay.com,
 		// production calls prodapi.slick-pay.com with a production key.
+		// With a key, Railway production and the Trigger.dev PRODUCTION sweep refuse sandbox (slickpayProductionConfigIssue).
 		SLICKPAY_ENVIRONMENT: z.enum(["sandbox", "production"]).default("sandbox"),
 		// The type of the account that owns the key. It selects merchants/invoices or users/invoices.
 		// The Wandit production key is a merchant key. The shared sandbox test key is a user key.
+		// With a key, Railway production and the Trigger.dev PRODUCTION sweep refuse user.
 		SLICKPAY_ACCOUNT_TYPE: z.enum(["merchant", "user"]).default("merchant"),
 		// Domain/Cloudflare settings are optional for chat-only flows.
 		// Sandbox is the safe default: switching to production requires one
@@ -373,6 +419,11 @@ export const env = createEnv({
 		// Egress mode of the V2 sandbox. "open" is the fallback when the allow
 		// list breaks a turn; it keeps the deny ranges.
 		V2_SANDBOX_EGRESS_MODE: z.enum(["strict", "open"]).default("strict"),
+		// Sandbox vendor for new V2 projects. Existing live rows of the other
+		// vendor stay routable for stop/destroy during cutover.
+		SANDBOX_PROVIDER: z.enum(["vercel", "boat"]).default("vercel"),
+		// Boat.dev API key (`boat_...`) for the Boat sandbox provider.
+		BOAT_API_KEY: z.string().min(1).optional(),
 		VERCEL_SANDBOX_TOKEN: z.string().min(1).optional(),
 		VERCEL_TEAM_ID: z.string().min(1).optional(),
 		VERCEL_PROJECT_ID: z.string().min(1).optional(),
@@ -438,6 +489,9 @@ export const env = createEnv({
 		APP_SECRETS_ENCRYPTION_KEY: z.string().min(1).optional(),
 		PREVIEW_DOMAIN: z.string().min(1).optional(),
 		PREVIEW_TOKEN_SIGNING_KEY: z.string().min(1).optional(),
+		// Token with the scope "Account: Account Analytics: Read" only. The
+		// app-hosting task reads the Worker usage of each live app with it.
+		CLOUDFLARE_ANALYTICS_TOKEN: z.string().min(1).optional(),
 		// Token with the scope "Account: Workers Scripts: Edit" only, separate from CLOUDFLARE_API_TOKEN.
 		CLOUDFLARE_V2_DEPLOY_TOKEN: z.string().min(1).optional(),
 		// Dispatch namespace of the published V2 app Workers: "production" or "staging".
@@ -476,7 +530,17 @@ export const env = createEnv({
 		// script prints them; the device-session route answers them to the browser.
 		APPETIZE_IOS_PUBLIC_KEY: z.string().min(1).optional(),
 		APPETIZE_ANDROID_PUBLIC_KEY: z.string().min(1).optional(),
+		// Resend API key of the shared sender of generated apps. Provisioning
+		// writes it as the SMTP password into each app backend that sends the
+		// code email. Use a `sending_access` key that is restricted to the
+		// domain of APP_AUTH_EMAIL_FROM. The Trigger.dev environment needs it.
 		RESEND_PLATFORM_API_KEY: z.string().min(1).optional(),
+		// Sender address of the sign-up code email of generated apps, for
+		// example "no-reply@auth.wandit.app". A bare address: the sender name
+		// is the app name. With RESEND_PLATFORM_API_KEY it turns on email
+		// confirmation for each new app backend whose template has the code
+		// step. The Trigger.dev environment needs it.
+		APP_AUTH_EMAIL_FROM: z.email().optional(),
 		// The Wandit GitHub App of the GitHub sync. The API and the `github-sync`
 		// Trigger task read them; a missing value answers 503 V2_ENV_MISSING.
 		// Numeric App ID: the `iss` claim of the App JWT.

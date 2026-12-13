@@ -262,9 +262,15 @@ describe("MeteringRepository sweep selections", () => {
 		const where = render(calls[0]?.where);
 
 		expect(where.sql).toContain('"ai_usage_events"."status" = $1');
+		// reconcile-agent-sessions owns agent_session events; this sweep must not finalize them first.
+		expect(where.sql).toContain('"ai_usage_events"."operation" <> $2');
 		expect(where.sql).toContain(
 			'not exists ( select 1 from "ai_usage_generation_refs" where "ai_usage_generation_refs"."usage_event_id" = "ai_usage_events"."id" )',
 		);
-		expect(where.params).toEqual(["settled", expect.anything()]);
+		expect(where.params).toEqual([
+			"settled",
+			"agent_session",
+			expect.anything(),
+		]);
 	});
 });

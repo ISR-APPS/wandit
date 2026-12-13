@@ -1,10 +1,13 @@
+import { creditsToCentiCredits } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
+import { orgOwner, userOwner } from "../../credits/domain/credit-owner";
 import {
 	assertBackendEntitlement,
-	BACKEND_DEFAULTS,
 	type BackendLifecycleFacts,
 	type BackendLifecycleWindows,
+	type BackendLimitOptions,
+	backendLimitFor,
 	isProjectComingUp,
 	selectBackendsToDelete,
 	selectBackendsToPause,
@@ -188,20 +191,117 @@ describe("isProjectComingUp", () => {
 	});
 });
 
+describe("backendLimitFor", () => {
+	it.each<{
+		isPaidOwner: boolean;
+		limit: number;
+		name: string;
+		options?: BackendLimitOptions;
+		owner: ReturnType<typeof userOwner> | ReturnType<typeof orgOwner>;
+	}>([
+		{
+			isPaidOwner: false,
+			limit: 0,
+			name: "free personal owner without options gets 0",
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: false,
+			limit: 0,
+			name: "free personal owner without Starter pass gets 0",
+			options: { hasStarterPass: false },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: false,
+			limit: 0,
+			name: "free org owner without Starter pass gets 0",
+			options: { hasStarterPass: false },
+			owner: orgOwner("org_1"),
+		},
+		{
+			isPaidOwner: false,
+			limit: 1,
+			name: "Starter pass personal holder gets 1",
+			options: { hasStarterPass: true },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: false,
+			limit: 1,
+			name: "Starter pass org holder gets 1",
+			options: { hasStarterPass: true },
+			owner: orgOwner("org_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 10,
+			name: "paid personal owner without balance falls back to 10",
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 10,
+			name: "paid org owner without balance falls back to 10",
+			owner: orgOwner("org_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 1,
+			name: "paid personal owner with 5 credits gets 1 minimum",
+			options: { settledCentiCredits: creditsToCentiCredits(5) },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 1,
+			name: "paid personal owner with negative overdraft balance gets 1 minimum",
+			options: { settledCentiCredits: -500 },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 10,
+			name: "paid personal owner with 100 credits ($10) gets 10",
+			options: { settledCentiCredits: creditsToCentiCredits(100) },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 50,
+			name: "paid personal owner with 500 credits ($50) gets 50",
+			options: { settledCentiCredits: creditsToCentiCredits(500) },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 50,
+			name: "paid personal owner with 1,000 credits caps at 50",
+			options: { settledCentiCredits: creditsToCentiCredits(1_000) },
+			owner: userOwner("user_1"),
+		},
+		{
+			isPaidOwner: true,
+			limit: 25,
+			name: "paid org owner with 250 credits gets 25",
+			options: { settledCentiCredits: creditsToCentiCredits(250) },
+			owner: orgOwner("org_1"),
+		},
+	])("$name", ({ isPaidOwner, limit, options, owner }) => {
+		expect(backendLimitFor(isPaidOwner, owner, options)).toBe(limit);
+	});
+});
+
 describe("assertBackendEntitlement", () => {
-	it("allows a backend under the plan limit", () => {
-		expect(assertBackendEntitlement("business", 2)).toEqual({
-			allowed: true,
-		});
+	it("allows a backend under the limit", () => {
+		expect(assertBackendEntitlement(3, 2)).toEqual({ allowed: true });
 	});
 
 	it("refuses at the limit with backend_limit_reached", () => {
-		const limit = BACKEND_DEFAULTS.backendsPerPlan.pro;
-		expect(assertBackendEntitlement("pro", limit)).toEqual({
+		expect(assertBackendEntitlement(1, 1)).toEqual({
 			allowed: false,
 			code: "backend_limit_reached",
-			limit,
-			plan: "pro",
+			limit: 1,
 		});
 	});
 });

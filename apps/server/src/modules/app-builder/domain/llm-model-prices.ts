@@ -1,8 +1,8 @@
 /**
  * Provider price table for the V2 LLM proxy, in USD per million tokens.
- * `LlmProxyService` prices each answered request; WANDIT-174 imports the
- * same table for settlement, so a change here moves both.
- * Pure data and math; no I/O.
+ * `LlmProxyService` bills a request at this price only when the gateway
+ * reports no cost for it. The turn estimates of `harness-price-table.ts`
+ * and the models list also read the table. Pure data and math; no I/O.
  */
 import type { LlmModelPrice } from "@wandit/contracts";
 
@@ -16,74 +16,124 @@ const TOKENS_PER_MTOK = 1_000_000n;
 
 /**
  * One price row per allow-listed model. `cacheWriteUsdPerMTok` is the
- * 1-hour cache-write rate. Rows marked ESTIMATE wait on WANDIT-151's
+ * 1-hour cache-write rate. `priceUsdMicros` bills a 5-minute write on an
+ * `anthropic` row at 1.25x input instead. Rows marked ESTIMATE wait on WANDIT-151's
  * measurements; add a row for `V2_DEFAULT_MODEL` when it is picked. When you
  * change a row, bump `HARNESS_PRICE_TABLE_VERSION` in
  * modules/metering/domain/harness-price-table.ts.
- * The builder menu shows a row `<id>-fast` as the Fast toggle of the row `<id>`,
- * when `<id>` is in this table. A lone `-fast` row keeps its own menu row.
+ * The builder model slider shows only the tier models of `BUILDER_TIERS`
+ * (apps/web, app-builder lib/helpers.ts). A row `<id>-fast` is the Fast mode
+ * of the tier model `<id>`.
  */
 export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 	{
+		// Above 200,000 prompt tokens, Anthropic bills 2x input/cache and 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-sonnet-5",
 		inputUsdPerMTok: 2,
 		outputUsdPerMTok: 10,
 		cacheReadUsdPerMTok: 0.2,
 		cacheWriteUsdPerMTok: 4,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 4,
+			outputUsdPerMTok: 15,
+			cacheReadUsdPerMTok: 0.4,
+			cacheWriteUsdPerMTok: 8,
+		},
 	},
 	{
 		// The builder default since 2026-09-25 (Zack). Vercel AI Gateway list
 		// prices read that day. Cache write is the 1-hour rate, 2x input.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5.5",
 		inputUsdPerMTok: 4,
 		outputUsdPerMTok: 20,
 		cacheReadUsdPerMTok: 0.2,
 		cacheWriteUsdPerMTok: 8,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 8,
+			outputUsdPerMTok: 30,
+			cacheReadUsdPerMTok: 0.4,
+			cacheWriteUsdPerMTok: 16,
+		},
 	},
 	{
 		// Vercel AI Gateway list prices read 2026-10-06: 2x the Opus 5.5 rates.
 		// The gateway lists the 5-minute cache write ($10). This row uses the
 		// 1-hour rate, 2x input, like the Opus 5.5 row.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5.5-fast",
 		inputUsdPerMTok: 8,
 		outputUsdPerMTok: 40,
 		cacheReadUsdPerMTok: 0.4,
 		cacheWriteUsdPerMTok: 16,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 16,
+			outputUsdPerMTok: 60,
+			cacheReadUsdPerMTok: 0.8,
+			cacheWriteUsdPerMTok: 32,
+		},
 	},
 	{
 		// ESTIMATE: WANDIT-151 measures the real Opus rate before billing on it.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5",
 		inputUsdPerMTok: 5,
 		outputUsdPerMTok: 25,
 		cacheReadUsdPerMTok: 0.5,
 		cacheWriteUsdPerMTok: 10,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 10,
+			outputUsdPerMTok: 37.5,
+			cacheReadUsdPerMTok: 1,
+			cacheWriteUsdPerMTok: 20,
+		},
 	},
 	{
 		// Gateway list prices read 2026-11-03: 2x the Opus 5 rates. Anthropic
 		// is the only host. Its `/endpoints` row shows the Opus 5 rates, so
 		// this row uses the higher list rates. Cache write is the 1-hour rate,
 		// 2x input, like the Opus 5.5 rows.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-opus-5-fast",
 		inputUsdPerMTok: 10,
 		outputUsdPerMTok: 50,
 		cacheReadUsdPerMTok: 1,
 		cacheWriteUsdPerMTok: 20,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 20,
+			outputUsdPerMTok: 75,
+			cacheReadUsdPerMTok: 2,
+			cacheWriteUsdPerMTok: 40,
+		},
 	},
 	{
 		// Gateway list prices read 2026-11-03, the same on Anthropic, Bedrock,
 		// and Vertex. The gateway lists the 5-minute cache write ($12.50).
 		// This row uses the 1-hour rate, 2x input, like the Opus 5.5 rows.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-fable-5.1",
 		inputUsdPerMTok: 10,
 		outputUsdPerMTok: 50,
 		cacheReadUsdPerMTok: 0.25,
 		cacheWriteUsdPerMTok: 20,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 20,
+			outputUsdPerMTok: 75,
+			cacheReadUsdPerMTok: 0.5,
+			cacheWriteUsdPerMTok: 40,
+		},
 	},
 	{
 		// Paper Instruments list prices read 2026-10-17 (docs billing page).
@@ -97,13 +147,15 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		cacheWriteUsdPerMTok: 0.15,
 	},
 	{
-		// Gateway rates of Fireworks, read 2026-10-22 (/v1/models/<id>/endpoints).
-		// The gateway tries our Fireworks key first, then Baseten at the same
-		// rates. The gateway lists $0.075 / $0.30, the rate of the DeepSeek host.
-		// Cache read is the Baseten rate, the higher of the two. Cache write
-		// has no rate, so it bills as input.
-		// LIMIT: a fallback host with system keys can bill another rate.
-		// Upgrade: read `provider_metadata.gateway.marketCost` from the stream.
+		// Gateway rates read 2026-11-19 (/v1/models/<id>/endpoints). The list
+		// rate is $0.30 / $1.20. The gateway tries our Fireworks key first:
+		// $0.30 / $1.20, cache read $0.006. Then Baseten at the same rates,
+		// cache read $0.007. Cache read is the Baseten rate, the higher of the
+		// two. Cache write has no rate, so it bills as input.
+		// This rate bills only a request without a gateway cost (an abort, an
+		// upstream outside the gateway). A fallback host with system keys can
+		// bill another rate there. The Fireworks US zone bills $0.45 / $1.80,
+		// cache read $0.009.
 		provider: "deepseek",
 		modelId: "deepseek/deepseek-v4.1-flash-1017",
 		inputUsdPerMTok: 0.3,
@@ -112,7 +164,7 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		cacheWriteUsdPerMTok: 0.3,
 	},
 	{
-		// Gateway rates read 2026-10-22. Baseten is the only host. Cache write
+		// Gateway rates read 2026-11-19. Baseten is the only host. Cache write
 		// has no rate, so it bills as input.
 		provider: "deepseek",
 		modelId: "deepseek/deepseek-v4.1-flash-1017-fast",
@@ -126,8 +178,9 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		// tries our Fireworks key first: $1.40 / $4.40, the list rate. Fireworks
 		// bills cache read at $0.26, above the $0.14 list rate (Baseten), so
 		// this row uses $0.26. Cache write has no rate, so it bills as input.
-		// LIMIT: a fallback host with system keys can bill more, for example
-		// Bedrock at $1.68 / $5.28. Upgrade: read `provider_metadata.gateway.marketCost`.
+		// This rate bills only a request without a gateway cost (an abort, an
+		// upstream outside the gateway). A fallback host with system keys can
+		// bill more there, for example Bedrock at $1.68 / $5.28.
 		provider: "zai",
 		modelId: "zai/glm-5.3",
 		inputUsdPerMTok: 1.4,
@@ -169,42 +222,156 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		cacheWriteUsdPerMTok: 2,
 	},
 	{
+		// Gateway list prices read 2026-11-19, the same on Google and Vertex.
+		// Cache write has no rate, so it bills as input, like the Argon row.
+		// This rate bills only a request without a gateway cost (an abort, an
+		// upstream outside the gateway). The Vertex US and EU zones bill 10%
+		// more ($1.65 / $8.25, cache read $0.0825). The row uses the global rate.
+		provider: "google",
+		modelId: "google/gemini-4-hydrogen",
+		inputUsdPerMTok: 1.5,
+		outputUsdPerMTok: 7.5,
+		cacheReadUsdPerMTok: 0.075,
+		cacheWriteUsdPerMTok: 1.5,
+	},
+	{
+		// Gateway list prices read 2026-11-19, the same on Google and Vertex.
+		// The gateway lists a cache-write rate of $3, equal to input.
+		// This rate bills only a request without a gateway cost (an abort, an
+		// upstream outside the gateway). The Vertex US and EU zones bill 10%
+		// more ($3.30 / $16.50, cache read $0.165). The row uses the global rate.
+		provider: "google",
+		modelId: "google/gemini-4-neon",
+		inputUsdPerMTok: 3,
+		outputUsdPerMTok: 15,
+		cacheReadUsdPerMTok: 0.15,
+		cacheWriteUsdPerMTok: 3,
+	},
+	{
 		// Gateway list prices read 2026-11-03, the same on OpenAI and Azure.
-		// LIMIT: above 272k prompt tokens, OpenAI bills 2x input, cache read, and
-		// cache write, and 1.5x output. Claude Code assumes a 200k window for
-		// this id, so most requests stay below.
-		// Upgrade: price each request from its prompt size.
+		// From 272,001 prompt tokens the gateway bills 2x input, cache read,
+		// and cache write, and 1.5x output (`*_tiers`, read 2026-11-17).
 		provider: "openai",
 		modelId: "openai/gpt-6.1-terra",
 		inputUsdPerMTok: 1,
 		outputUsdPerMTok: 5,
 		cacheReadUsdPerMTok: 0.05,
 		cacheWriteUsdPerMTok: 1.25,
+		longContext: {
+			aboveTokens: 272_000,
+			inputUsdPerMTok: 2,
+			outputUsdPerMTok: 7.5,
+			cacheReadUsdPerMTok: 0.1,
+			cacheWriteUsdPerMTok: 2.5,
+		},
 	},
 	{
 		// Gateway list prices read 2026-11-03: 2x the Terra rates. OpenAI is
 		// the only host. Its `/endpoints` row shows the Terra rates and a
 		// `priority` tier at $2 / $10, so this row uses the higher list rates.
-		// LIMIT: above 272k prompt tokens, OpenAI bills $4 / $15, and 2x cache
-		// read and cache write. Claude Code assumes a 200k window for this id.
-		// Upgrade: price each request from its prompt size.
+		// From 272,001 prompt tokens the gateway bills $4 / $15, and 2x cache
+		// read and cache write (`*_tiers`, read 2026-11-17).
 		provider: "openai",
 		modelId: "openai/gpt-6.1-terra-fast",
 		inputUsdPerMTok: 2,
 		outputUsdPerMTok: 10,
 		cacheReadUsdPerMTok: 0.1,
 		cacheWriteUsdPerMTok: 2.5,
+		longContext: {
+			aboveTokens: 272_000,
+			inputUsdPerMTok: 4,
+			outputUsdPerMTok: 15,
+			cacheReadUsdPerMTok: 0.2,
+			cacheWriteUsdPerMTok: 5,
+		},
+	},
+	{
+		// Gateway list prices read 2026-11-09. From 100,001 prompt tokens the
+		// gateway bills 5x every rate. Cache write is the 1-hour rate, 2x input.
+		// priceUsdMicros bills a 5-minute write at 1.25x input, which is the
+		// list rate of $0.125.
+		provider: "anthropic",
+		modelId: "anthropic/claude-haiku-5.5",
+		inputUsdPerMTok: 0.1,
+		outputUsdPerMTok: 0.5,
+		cacheReadUsdPerMTok: 0.01,
+		cacheWriteUsdPerMTok: 0.2,
+		longContext: {
+			aboveTokens: 100_000,
+			inputUsdPerMTok: 0.5,
+			outputUsdPerMTok: 2.5,
+			cacheReadUsdPerMTok: 0.05,
+			cacheWriteUsdPerMTok: 1,
+		},
 	},
 	{
 		// ESTIMATE: WANDIT-151 measures the real Haiku rate before billing on it.
+		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
 		modelId: "anthropic/claude-haiku-4-5",
 		inputUsdPerMTok: 1,
 		outputUsdPerMTok: 5,
 		cacheReadUsdPerMTok: 0.1,
 		cacheWriteUsdPerMTok: 2,
+		longContext: {
+			aboveTokens: 200_000,
+			inputUsdPerMTok: 2,
+			outputUsdPerMTok: 7.5,
+			cacheReadUsdPerMTok: 0.2,
+			cacheWriteUsdPerMTok: 4,
+		},
 	},
 ];
+
+// Suffix that Claude Code appends to request a 1M context window.
+const ONE_MILLION_CONTEXT_SUFFIX = "[1m]";
+
+// Threshold for 1M-context eligibility in `modelSupports1mContext`.
+const ONE_MILLION_CONTEXT_TOKENS = 1_000_000;
+
+/**
+ * Context window size in tokens per allow-listed model id.
+ * Every row supports 1M tokens except `anthropic/claude-haiku-4-5` (200K).
+ */
+export const LLM_MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
+	["anthropic/claude-sonnet-5", 1_000_000],
+	["anthropic/claude-opus-5.5", 1_000_000],
+	["anthropic/claude-opus-5.5-fast", 1_000_000],
+	["anthropic/claude-opus-5", 1_000_000],
+	["anthropic/claude-opus-5-fast", 1_000_000],
+	["anthropic/claude-fable-5.1", 1_000_000],
+	["paperinstruments/ultramarine-1-flash", 1_000_000],
+	["deepseek/deepseek-v4.1-flash-1017", 1_000_000],
+	["deepseek/deepseek-v4.1-flash-1017-fast", 1_000_000],
+	["zai/glm-5.3", 1_000_000],
+	["zai/glm-5.3-fast", 1_000_000],
+	["zai/glm-5.3-flash", 1_000_000],
+	["google/gemini-4-argon", 1_000_000],
+	["google/gemini-4-hydrogen", 1_000_000],
+	["google/gemini-4-neon", 1_000_000],
+	["openai/gpt-6.1-terra", 1_000_000],
+	["openai/gpt-6.1-terra-fast", 1_000_000],
+	["anthropic/claude-haiku-5.5", 1_000_000],
+	["anthropic/claude-haiku-4-5", 200_000],
+]);
+
+// Strips a trailing `[1m]` suffix when present.
+function strip1mSuffix(modelId: string): string {
+	return modelId.endsWith(ONE_MILLION_CONTEXT_SUFFIX)
+		? modelId.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length)
+		: modelId;
+}
+
+/**
+ * True when `modelId` (with or without a `[1m]` suffix) has a context window
+ * of at least 1,000,000 tokens. Unknown models return false.
+ */
+export function modelSupports1mContext(modelId: string): boolean {
+	const windowTokens = LLM_MODEL_CONTEXT_WINDOWS.get(strip1mSuffix(modelId));
+	return (
+		windowTokens !== undefined && windowTokens >= ONE_MILLION_CONTEXT_TOKENS
+	);
+}
 
 // Converts a dollars-per-MTok field into micros-per-MTok without float
 // error; exact for any price with at most 6 decimals.
@@ -221,23 +388,65 @@ export function llmModelPrice(modelId: string): LlmModelPrice | undefined {
 }
 
 /**
+ * The tier model id of a model id: `<id>-fast` maps to `<id>` when `<id>` has
+ * a price row. Any other id comes back unchanged. The chat model lock of
+ * `TurnsService.create` compares these ids. Web mirrors it in `baseModelIdOf`.
+ */
+export function baseModelIdOf(modelId: string): string {
+	const baseModelId = modelId.replace(/-fast$/, "");
+	return baseModelId !== modelId && llmModelPrice(baseModelId) !== undefined
+		? baseModelId
+		: modelId;
+}
+
+/**
  * Cost of one request in USD micros, integer math throughout. Rounds the
- * total up so a partial million-token unit never underbills. Returns null
- * when the model has no price row — the caller still writes the usage row.
+ * total up so a partial million-token unit never underbills. Accepts a `[1m]`
+ * suffix when the model supports 1M context. A prompt above
+ * `longContext.aboveTokens` bills every token at the long-context rates.
+ * On an `anthropic` row, `usage.cacheWrite5mTokens` bill at 1.25x input.
+ * Returns null when the model has no price row — the caller still writes the usage row.
  */
 export function priceUsdMicros(
 	modelId: string,
 	usage: LlmTokenUsage,
 ): number | null {
-	const price = llmModelPrice(modelId);
+	const stripped = strip1mSuffix(modelId);
+	const price =
+		llmModelPrice(modelId) ??
+		(stripped !== modelId && modelSupports1mContext(stripped)
+			? llmModelPrice(stripped)
+			: undefined);
 	if (price === undefined) {
 		return null;
 	}
+	// The provider picks the rate from the whole prompt, cached tokens included.
+	const promptTokens =
+		usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+	const rates =
+		price.longContext !== undefined &&
+		promptTokens > price.longContext.aboveTokens
+			? price.longContext
+			: price;
+	// Anthropic bills a 5-minute cache write at 1.25x input and a 1-hour write
+	// at 2x input (the row rate). Claude Code sends 5-minute TTLs by default.
+	// Other rows have one cache-write rate. The upstream sends the split, so
+	// min() stops a split above the total from billing extra tokens.
+	const fiveMinuteWrites =
+		price.provider === "anthropic"
+			? Math.min(usage.cacheWrite5mTokens ?? 0, usage.cacheWriteTokens)
+			: 0;
+	const oneHourWrites = usage.cacheWriteTokens - fiveMinuteWrites;
+	// All terms carry a factor of 4, so the 1.25x rate (5/4) stays exact.
 	const numerator =
-		BigInt(usage.inputTokens) * microsPerMTok(price.inputUsdPerMTok) +
-		BigInt(usage.outputTokens) * microsPerMTok(price.outputUsdPerMTok) +
-		BigInt(usage.cacheReadTokens) * microsPerMTok(price.cacheReadUsdPerMTok) +
-		BigInt(usage.cacheWriteTokens) * microsPerMTok(price.cacheWriteUsdPerMTok);
+		4n *
+			(BigInt(usage.inputTokens) * microsPerMTok(rates.inputUsdPerMTok) +
+				BigInt(usage.outputTokens) * microsPerMTok(rates.outputUsdPerMTok) +
+				BigInt(usage.cacheReadTokens) *
+					microsPerMTok(rates.cacheReadUsdPerMTok) +
+				BigInt(oneHourWrites) * microsPerMTok(rates.cacheWriteUsdPerMTok)) +
+		5n * BigInt(fiveMinuteWrites) * microsPerMTok(rates.inputUsdPerMTok);
+	const denominator = 4n * TOKENS_PER_MTOK;
 	// Ceiling division: any token fraction rounds up to a whole micro.
-	return Number((numerator + TOKENS_PER_MTOK - 1n) / TOKENS_PER_MTOK);
+	return Number((numerator + denominator - 1n) / denominator);
 }

@@ -4,10 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { FAKE_WORKSPACE_DIR } from "../../../infrastructure/sandbox/fake-sandbox.provider";
 import { jsonResponse } from "../../../infrastructure/supabase/fake-supabase-fetch";
-import {
-	createApplyDestructiveMigrationTool,
-	createApplyMigrationTool,
-} from "./apply-migration.host-tool";
+import { createApplyMigrationTool } from "./apply-migration.host-tool";
 import {
 	ACTIVE_BACKEND_ROW,
 	createBackendToolFixture,
@@ -110,20 +107,28 @@ describe("apply_migration", () => {
 		expect(fixture.audits).toEqual([]);
 	});
 
-	it("waits for approval on a drop column and sends no SQL", async () => {
+	it.each([
+		DROP_TITLE,
+		"drop table public.notes;",
+		"truncate public.notes;",
+		"delete from public.notes where true;",
+	])("hard-blocks destructive SQL (%s) with retire guidance and sends no SQL", async (sql) => {
 		const fixture = await createBackendToolFixture();
 		const tool = createApplyMigrationTool(fixture.deps, fixture.context);
 
 		const output = await executeTool(tool, {
 			name: "drop_title",
-			sql: DROP_TITLE,
+			sql,
 		});
 
 		expect(output).toEqual({
-			status: "needs_approval",
-			tool: "apply_destructive_migration",
+			reason:
+				"Destructive SQL (DROP TABLE, TRUNCATE, DELETE, DROP COLUMN) is blocked by platform safeguards. Retire unused tables or columns in app code instead, and tell the user they can remove data manually in the Database tab.",
+			status: "failed",
 		});
+		expect(tool.description).not.toContain("apply_destructive_migration");
 		expect(fixture.requests).toEqual([]);
+		expect(fixture.audits).toEqual([]);
 	});
 
 	it("refuses a commit inside the migration before any SQL runs", async () => {
@@ -257,32 +262,5 @@ describe("apply_migration", () => {
 		expect(
 			fixture.provider.calls.some((call) => call.method === "writeFiles"),
 		).toBe(false);
-	});
-});
-
-describe("apply_destructive_migration", () => {
-	it("applies the drop column the user approved and audits it as destructive", async () => {
-		const fixture = await createBackendToolFixture({
-			answers: freshApplyAnswers(),
-		});
-		const tool = createApplyDestructiveMigrationTool(
-			fixture.deps,
-			fixture.context,
-		);
-
-		const output = await executeTool(tool, {
-			name: "drop_title",
-			sql: DROP_TITLE,
-		});
-
-		expect(output).toEqual({
-			file: "supabase/migrations/20260923101500_drop_title.sql",
-			status: "applied",
-		});
-		expect(sentQuery(fixture.requests[2]).query).toContain(DROP_TITLE);
-		expect(fixture.audits[0]?.metadata).toMatchObject({
-			destructive: true,
-			name: "drop_title",
-		});
 	});
 });

@@ -1,9 +1,11 @@
 /**
  * Maps the real turn stream messages (`TurnMessage`) to the card shapes the
  * chat components render (`BuilderMessage`). use-builder-thread.ts calls
- * `toBuilderMessages`, `livePhaseOf`, and `latestTurnModeOf`. chat-pane.tsx calls
+ * `toBuilderMessages`, `livePhaseOf`, `latestTurnModeOf`, and
+ * `contextUsageOf`. chat-pane.tsx calls
  * `liveStatusOf` for its status line; the chat and the details panel call
- * `isActivityPart` and `workedDurationOf`. Pure functions, no React, no
+ * `isActivityPart` and `workedDurationOf`. context-ring.tsx calls
+ * `contextToneOf`. message-sources.tsx calls `webHostOf`. Pure functions, no React, no
  * copy: the components translate each row.
  */
 
@@ -13,11 +15,15 @@ import {
 	deployFunctionToolInputSchema,
 	generateImageHostToolInputSchema,
 	generateImageHostToolOutputSchema,
+	HARNESS_COMPACTION_TOOL_NAME,
+	harnessCompactionOutputSchema,
 	requestNetworkHostToolInputSchema,
 	runSqlToolInputSchema,
 	setSecretToolInputSchema,
 	setSecretToolOutputSchema,
+	suggestFollowUpsHostToolInputSchema,
 	type TurnStreamPhase,
+	webSearchHostToolOutputSchema,
 } from "@wandit/contracts";
 import {
 	type DynamicToolUIPart,
@@ -33,6 +39,7 @@ import type {
 	BuilderEditArea,
 	BuilderMessage,
 	BuilderMessagePart,
+	BuilderSource,
 	BuilderStepKind,
 	BuilderStepState,
 	TurnMessage,
@@ -54,6 +61,13 @@ const STEP_KIND_BY_TOOL_NAME = new Map<string, BuilderStepKind>([
 	["Monitor", "run"],
 	["webSearch", "web"],
 	["WebFetch", "web"],
+	// The Exa search host tool. Its input has `query`, like the native WebSearch.
+	["web_search", "web"],
+	// The Firecrawl page read host tool. Its input has `url`, like the native WebFetch.
+	["web_fetch", "web"],
+	// The two host tools of a site clone: the capture of the source page, and the compare of the clone with it.
+	["capture_site", "clone"],
+	["compare_clone", "clone"],
 	["generate_image", "image"],
 	["apply_migration", "database"],
 	["apply_destructive_migration", "database"],
@@ -69,10 +83,13 @@ const STEP_KIND_BY_TOOL_NAME = new Map<string, BuilderStepKind>([
 	["Agent", "task"],
 ]);
 
-// Tools that get no row. The to-do list, the task list, the tool search, and
-// the plan mode are agent bookkeeping. The questions show in the tray, and
-// the plan of `present_plan` shows as the plan card.
+// Tools that get no row. The to-do list, the task list, the tool search,
+// internal skill loads, and the plan mode are agent bookkeeping. The questions
+// show in the tray, and the plan of `present_plan` shows as the plan card.
+// A compaction shows as its own divider line (assistantPartsOf). The ideas of
+// `suggest_follow_ups` show as the follow-up rows under the reply.
 const HIDDEN_TOOL_NAMES = new Set([
+	HARNESS_COMPACTION_TOOL_NAME,
 	"TodoWrite",
 	"TaskCreate",
 	"TaskGet",
@@ -83,10 +100,32 @@ const HIDDEN_TOOL_NAMES = new Set([
 	"ToolSearch",
 	"EnterPlanMode",
 	"ExitPlanMode",
+	"Skill",
 	"ask_user",
 	"askUserQuestions",
 	"present_plan",
+	"suggest_follow_ups",
 ]);
+
+// Text that the sandbox guard or Claude Code's permission layer writes when it stops a call.
+// The call did not run, and the agent tries another way, so the row hides. The stored message keeps the text.
+const GUARD_ERROR_MARKERS: readonly RegExp[] = [
+	/denied by wandit rules:/,
+	/wandit pre-tool-use:/,
+	/Permission to use [\s\S]+ has been denied/,
+];
+
+// Internal harness and skill paths that must not leak into the chat activity feed.
+const INTERNAL_HARNESS_PATH_PATTERN =
+	/(?:^|[\s/"'=:,])\.claude(?:\/|[\s"'`;&|)]|$)|(?:^|[\s"'=:,])\/tmp\/wandit(?:\/|[\s"'`;&|)]|$)/;
+
+// Routine file-not-found messages when the agent probes optional files during exploration.
+const ROUTINE_NOT_FOUND_PATTERN =
+	/file does not exist|no such file or directory/i;
+
+// Internal sandbox workspace root. Stripped from displayed paths and error text.
+const SANDBOX_WORKSPACE_PATTERN =
+	/\/vercel\/workspace(?:\/|(?=$|[\s"'`:;,.?!)}\]]))/g;
 
 // Host tools report a failure as a normal output with a status. These
 // statuses mean that the call did not do its job.
@@ -111,6 +150,12 @@ const DETAIL_MAX_LINES = 40;
 
 /** 2 KB of shell output, counted in characters. A run row shows the end of the output. */
 const RUN_OUTPUT_MAX_CHARS = 2_048;
+
+/**
+ * Tokens before the compaction point where the context ring starts its
+ * warning tone. Zack's rule: on the 450,000 point it starts at 400,000.
+ */
+const CONTEXT_NOTICE_MARGIN_TOKENS = 50_000;
 
 const toolOutputStatusSchema = z.object({ status: z.string() });
 
@@ -168,6 +213,8 @@ const builtinToolInputSchema = z.object({
 	url: z.string().optional(),
 	prompt: z.string().optional(),
 	skill: z.string().optional(),
+	// The `web_search` host tool: "standard" or "deep". A string keeps the row of an unknown value.
+	depth: z.string().optional(),
 });
 
 type BuiltinToolInput = z.infer<typeof builtinToolInputSchema>;
@@ -230,6 +277,84 @@ function parsedUrlOf(url: string): URL | null {
 	}
 }
 
+/**
+ * The pages of every `web_search` call of one reply, one per URL, first seen
+ * first. A bad output shape or a URL that does not parse adds nothing.
+ */
+function sourcesOf(parts: readonly TurnMessagePart[]): BuilderSource[] {
+	const sources = new Map<string, BuilderSource>();
+	for (const part of parts) {
+		if (
+			!isToolUIPart(part) ||
+			getToolName(part) !== "web_search" ||
+			part.state !== "output-available"
+		) {
+			continue;
+		}
+		const output = webSearchHostToolOutputSchema.safeParse(part.output);
+		if (!output.success || output.data.status !== "ok") continue;
+		for (const result of output.data.results) {
+			const url = parsedUrlOf(result.url);
+			if (url === null || sources.has(result.url)) continue;
+			const hostname = bareHostOf(url);
+			// A javascript:, data:, or mailto: URL has no host: no row, and no chip match.
+			if (hostname === "") continue;
+			// Security: the browser loads the icon, and a link opens the page. An old
+			// stored turn can hold any scheme, so only https: icons and web links pass.
+			const favicon =
+				result.favicon !== undefined &&
+				parsedUrlOf(result.favicon)?.protocol === "https:"
+					? result.favicon
+					: null;
+			sources.set(result.url, {
+				url: result.url,
+				href:
+					url.protocol === "https:" || url.protocol === "http:"
+						? result.url
+						: null,
+				title: result.title.trim() || hostname,
+				hostname,
+				favicon,
+			});
+		}
+	}
+	return [...sources.values()];
+}
+
+/**
+ * The ideas of the last `suggest_follow_ups` call of one reply, or null.
+ * The input comes from the model, so a bad shape shows nothing. An earlier
+ * call never counts, also when the last one is bad.
+ */
+function followUpsOf(parts: readonly TurnMessagePart[]): string[] | null {
+	const call = parts.findLast(
+		(part): part is ToolPart =>
+			isToolUIPart(part) && getToolName(part) === "suggest_follow_ups",
+	);
+	// Only a call the harness ran counts. A streaming input is partial, and a
+	// plan or scan turn has no such tool, so its call ends in an error.
+	if (call === undefined || call.state !== "output-available") return null;
+	const input = suggestFollowUpsHostToolInputSchema.safeParse(call.input);
+	return input.success ? input.data.followUps : null;
+}
+
+/** The host of a parsed URL without a leading "www.", for example "react.dev". "" for a URL with no host. */
+function bareHostOf(url: URL): string {
+	return url.hostname.replace(/^www\./, "");
+}
+
+/**
+ * The bare host of an http: or https: link, or null for any other text.
+ * message-sources.tsx matches the links of an answer to its sources with it.
+ */
+export function webHostOf(href: string): string | null {
+	const url = parsedUrlOf(href);
+	if (url === null || (url.protocol !== "https:" && url.protocol !== "http:")) {
+		return null;
+	}
+	return bareHostOf(url) || null;
+}
+
 /** One line per text line, all in the same tone. */
 function linesOf(
 	text: string,
@@ -262,6 +387,51 @@ function shellTextOf(output: z.infer<typeof runToolOutputSchema>): string {
 		.join("\n");
 }
 
+/** Removes the internal `/vercel/workspace` prefix from displayed paths and error text. */
+function stripSandboxRoot(text: string): string {
+	return text.replace(SANDBOX_WORKSPACE_PATTERN, "");
+}
+
+/** True when any path, pattern, or command field targets internal `.claude/` or `/tmp/wandit/` files. */
+function targetsInternalHarnessPath(input: BuiltinToolInput): boolean {
+	const fields = [
+		input.file_path,
+		input.filePath,
+		input.notebook_path,
+		input.path,
+		input.pattern,
+		input.command,
+	];
+	return fields.some(
+		(value) => value !== undefined && INTERNAL_HARNESS_PATH_PATTERN.test(value),
+	);
+}
+
+/** Extracts plain error text from a failed tool part, unwrapping shell JSON when present. */
+function failedErrorTextOf(
+	part: Extract<ToolPart, { state: "output-error" }>,
+	kind: BuilderStepKind,
+): string {
+	if (kind !== "run") return part.errorText;
+	try {
+		const output = runToolOutputSchema.safeParse(JSON.parse(part.errorText));
+		if (output.success && shellTextOf(output.data) !== "") {
+			return shellTextOf(output.data);
+		}
+	} catch (error) {
+		// Not JSON: the harness sent a plain sentence, which shows as it is.
+		if (!(error instanceof SyntaxError)) throw error;
+	}
+	return part.errorText;
+}
+
+/** True when a failed explore or shell probe hit a routine missing-file error. */
+function isRoutineNotFound(kind: BuilderStepKind, part: ToolPart): boolean {
+	if (part.state !== "output-error") return false;
+	if (kind !== "explore" && kind !== "run") return false;
+	return ROUTINE_NOT_FOUND_PATTERN.test(failedErrorTextOf(part, kind));
+}
+
 /**
  * The end of the shell output of a run row. A failed call carries its
  * result as JSON text in `errorText`; any other error text shows as it is.
@@ -270,21 +440,14 @@ function runOutputLinesOf(part: ToolPart): BuilderDiffLine[] {
 	if (part.state === "output-available") {
 		const output = runToolOutputSchema.safeParse(part.output);
 		return output.success
-			? outputTailOf(shellTextOf(output.data), "context")
+			? outputTailOf(stripSandboxRoot(shellTextOf(output.data)), "context")
 			: [];
 	}
 	if (part.state !== "output-error") return [];
-	let text = part.errorText;
-	try {
-		const output = runToolOutputSchema.safeParse(JSON.parse(part.errorText));
-		if (output.success && shellTextOf(output.data) !== "") {
-			text = shellTextOf(output.data);
-		}
-	} catch (error) {
-		// Not JSON: the harness sent a plain sentence, which shows as it is.
-		if (!(error instanceof SyntaxError)) throw error;
-	}
-	return outputTailOf(text, "remove");
+	return outputTailOf(
+		stripSandboxRoot(failedErrorTextOf(part, "run")),
+		"remove",
+	);
 }
 
 /** The first DETAIL_MAX_LINES lines, then one "…" line when lines were cut. */
@@ -331,6 +494,7 @@ function stepContentOf(
 	switch (kind) {
 		case "edit": {
 			const path = input.file_path ?? input.notebook_path;
+			const cleanPath = path === undefined ? undefined : stripSandboxRoot(path);
 			const detail =
 				toolName === "edit"
 					? [
@@ -339,7 +503,10 @@ function stepContentOf(
 						]
 					: linesOf(input.content ?? input.new_source ?? "", "add");
 			return {
-				target: path === undefined ? null : fileNameOf(path),
+				target:
+					cleanPath === undefined || cleanPath === ""
+						? null
+						: fileNameOf(cleanPath),
 				description: null,
 				detail: capLines(detail),
 			};
@@ -348,15 +515,19 @@ function stepContentOf(
 			// A single read names its file. A search names no file: the pattern
 			// goes to the detail lines.
 			const path = input.file_path ?? input.filePath;
-			const searched = [input.pattern, input.path].filter(
-				(value): value is string => value !== undefined,
-			);
+			const cleanPath = path === undefined ? undefined : stripSandboxRoot(path);
+			const searched = [input.pattern, input.path]
+				.filter((value): value is string => value !== undefined)
+				.map(stripSandboxRoot)
+				.filter((value) => value !== "");
 			return {
 				target:
-					toolName === "read" && path !== undefined ? fileNameOf(path) : null,
+					toolName === "read" && cleanPath !== undefined && cleanPath !== ""
+						? fileNameOf(cleanPath)
+						: null,
 				description: null,
 				detail: capLines(
-					linesOf(path ?? searched.join("  "), "context").filter(
+					linesOf(cleanPath ?? searched.join("  "), "context").filter(
 						(line) => line.text !== "",
 					),
 				),
@@ -365,15 +536,35 @@ function stepContentOf(
 		case "run":
 			return {
 				target: null,
-				description: input.description ?? null,
-				detail: capLines(linesOf(input.command ?? "", "context")),
+				description:
+					input.description === undefined
+						? null
+						: stripSandboxRoot(input.description),
+				detail: capLines(
+					linesOf(stripSandboxRoot(input.command ?? ""), "context"),
+				),
 			};
-		case "web": {
+		case "web":
+		case "deepSearch": {
 			const host = input.url === undefined ? null : hostOf(input.url);
 			return {
 				target: host,
 				description: null,
 				detail: capLines(linesOf(input.url ?? input.query ?? "", "context")),
+			};
+		}
+		case "clone": {
+			// Only `capture_site` has `url`. A `compare_clone` row names no page.
+			// A `url` that is not a URL stays as raw text, so the row keeps the capture label.
+			const host =
+				input.url === undefined ? null : (hostOf(input.url) ?? input.url);
+			return {
+				target: host,
+				description: null,
+				detail:
+					input.url === undefined
+						? []
+						: capLines(linesOf(input.url, "context")),
 			};
 		}
 		case "image": {
@@ -449,24 +640,44 @@ function stepContentOf(
 
 /**
  * The step row of one tool part, or null when the part gets no row: a
- * hidden tool, or a call that waits for an approval.
+ * hidden tool, a call that targets internal harness files, a call that the
+ * sandbox guard stopped, or a call that waits for an approval.
  */
 export function stepOf(part: ToolPart, isLive: boolean): Step | null {
 	const toolName = getToolName(part);
 	if (HIDDEN_TOOL_NAMES.has(toolName)) return null;
-	const state = stepStateOf(part, isLive);
-	if (state === null) return null;
-	const kind = STEP_KIND_BY_TOOL_NAME.get(toolName) ?? "other";
+	if (
+		part.state === "output-error" &&
+		GUARD_ERROR_MARKERS.some((marker) => marker.test(part.errorText))
+	) {
+		return null;
+	}
 	const parsed = builtinToolInputSchema.safeParse(part.input);
 	const input: BuiltinToolInput = parsed.success ? parsed.data : {};
+	// Internal harness and skill files belong to Wandit, not the user's app.
+	if (targetsInternalHarnessPath(input)) return null;
+	const rawState = stepStateOf(part, isLive);
+	if (rawState === null) return null;
+	// A deep search is the same tool with another input, but it takes longer, so its row says so.
+	const kind =
+		toolName === "web_search" && input.depth === "deep"
+			? "deepSearch"
+			: (STEP_KIND_BY_TOOL_NAME.get(toolName) ?? "other");
+	// Probing optional files during exploration is routine, not a failed step.
+	const isNotFound = isRoutineNotFound(kind, part);
+	const state: BuilderStepState = isNotFound ? "done" : rawState;
 	const content = stepContentOf(toolName, kind, input, part.input);
 	// A run row shows the end of the output, also of a failed call. Other
-	// rows show the start of the error text.
-	const resultLines: BuilderDiffLine[] =
-		kind === "run"
+	// rows show the start of the error text. Routine exploration misses omit it.
+	const resultLines: BuilderDiffLine[] = isNotFound
+		? []
+		: kind === "run"
 			? runOutputLinesOf(part)
 			: part.state === "output-error"
-				? linesOf(part.errorText, "remove").slice(0, DETAIL_MAX_LINES)
+				? linesOf(stripSandboxRoot(part.errorText), "remove").slice(
+						0,
+						DETAIL_MAX_LINES,
+					)
 				: [];
 	const editedPath = input.file_path ?? input.notebook_path;
 	return {
@@ -517,7 +728,10 @@ function mergeExplore(previous: Step, next: Step): Step {
 	};
 }
 
-/** The payload of the last `data-turn-error` part of one message, or null. */
+/**
+ * The payload of the last `data-turn-error` part of one message, or null.
+ * The turn mode comes from the payload, else from the live `data-turn-created` frame.
+ */
 export function errorOf(
 	parts: readonly TurnMessagePart[],
 ): BuilderDataParts["error"] | null {
@@ -525,7 +739,17 @@ export function errorOf(
 		(part): part is Extract<TurnMessagePart, { type: "data-turn-error" }> =>
 			part.type === "data-turn-error",
 	);
-	return error?.data ?? null;
+	if (error === undefined) return null;
+	const created = parts.find(
+		(part): part is Extract<TurnMessagePart, { type: "data-turn-created" }> =>
+			part.type === "data-turn-created",
+	);
+	// An error the relay makes has no mode. The live created frame still tells it.
+	return {
+		...error.data,
+		message: stripSandboxRoot(error.data.message),
+		mode: error.data.mode ?? created?.data.mode,
+	};
 }
 
 /**
@@ -607,6 +831,65 @@ export function latestTurnModeOf(
 		}
 	}
 	return "build";
+}
+
+/** How full the model context is after one turn. contextUsageOf makes it; the context ring of the composer shows it. */
+export type ContextUsage = {
+	/** Tokens of the conversation that Claude Code sends on its next model call. */
+	tokens: number;
+	/** Token count where Claude Code compacts the conversation by itself. */
+	compactAtTokens: number;
+	/** Whole percent of `compactAtTokens` that `tokens` fills, at most 100. */
+	percent: number;
+};
+
+/**
+ * How full the conversation is, against the Claude Code compaction point.
+ * Reads the newest `data-turn-context` part. Null when no turn wrote one,
+ * or when a newer reply compacted and wrote no count.
+ */
+export function contextUsageOf(
+	messages: readonly TurnMessage[],
+): ContextUsage | null {
+	for (const message of messages.toReversed()) {
+		const context = message.parts.findLast(
+			(part): part is Extract<TurnMessagePart, { type: "data-turn-context" }> =>
+				part.type === "data-turn-context",
+		);
+		if (context === undefined) {
+			// A failed, stopped, or paused turn writes no count. When it compacted,
+			// the older count is out of date, so the ring hides.
+			// LIMIT: after a paused turn (plan, question, approval), the ring shows the
+			// lower count of an older turn. Upgrade: read the count on the pause settle.
+			const compacted = message.parts.some(
+				(part) =>
+					isToolUIPart(part) &&
+					getToolName(part) === HARNESS_COMPACTION_TOOL_NAME,
+			);
+			if (compacted) return null;
+			continue;
+		}
+		const { tokens, compactAtTokens } = context.data;
+		return {
+			tokens,
+			compactAtTokens,
+			// Claude Code can count past the point before it compacts, so the percent stops at 100.
+			percent: Math.min(100, Math.round((tokens / compactAtTokens) * 100)),
+		};
+	}
+	return null;
+}
+
+/** Color tone of the context ring. `full` means the next turn compacts the conversation. */
+export type ContextTone = "neutral" | "warning" | "full";
+
+/** Picks the ring tone: `full` at 100 percent, `warning` inside the notice margin, else `neutral`. */
+export function contextToneOf(usage: ContextUsage): ContextTone {
+	if (usage.percent >= 100) return "full";
+	// Product rule: the warning starts CONTEXT_NOTICE_MARGIN_TOKENS before the point.
+	return usage.tokens < usage.compactAtTokens - CONTEXT_NOTICE_MARGIN_TOKENS
+		? "neutral"
+		: "warning";
 }
 
 /** A part of the turn activity: the details panel shows it, the production chat does not. */
@@ -733,8 +1016,10 @@ function hasAssistantMessageAfter(
 /**
  * The parts of one assistant message in stream order: text and notes, a
  * thought row per reasoning block, a step row per visible tool call (a run
- * of reads and searches merges into one row), the summary, the question,
- * approval, and plan cards, then the error, the stopped line, and the receipt.
+ * of reads and searches merges into one row), a compaction line, the summary,
+ * the question, approval, plan, and security report cards, the starter
+ * template note, then the web sources, the follow-up ideas, the error, the
+ * stopped line, and the receipt.
  * `isLive` is true only for the last message of a running turn.
  */
 function assistantPartsOf(
@@ -772,7 +1057,14 @@ function assistantPartsOf(
 			parts.push({
 				type: "data-summary",
 				id: part.id,
-				data: { ...part.data, mode: part.data.mode ?? "build" },
+				data: {
+					...part.data,
+					files: part.data.files.map((file) => ({
+						...file,
+						path: stripSandboxRoot(file.path),
+					})),
+					mode: part.data.mode ?? "build",
+				},
 			});
 			continue;
 		}
@@ -793,6 +1085,23 @@ function assistantPartsOf(
 			continue;
 		}
 		if (isToolUIPart(part)) {
+			if (getToolName(part) === HARNESS_COMPACTION_TOOL_NAME) {
+				// The stored reply comes back from the database, so the output is
+				// parsed. The vendor writes the call and its result together: a
+				// pending part is only a flash and shows nothing.
+				const output =
+					part.state === "output-available"
+						? harnessCompactionOutputSchema.safeParse(part.output)
+						: null;
+				if (output?.success) {
+					parts.push({
+						type: "data-compaction",
+						id: part.toolCallId,
+						data: output.data,
+					});
+				}
+				continue;
+			}
 			const step = stepOf(part, isLive);
 			if (step === null) continue;
 			const previous = parts.at(-1);
@@ -856,7 +1165,35 @@ function assistantPartsOf(
 				// later reply (the build or the changed plan) closes it.
 				data: { ...part.data, isOpen: !isRunning && !hasReplyAfter },
 			});
+			continue;
 		}
+		if (part.type === "data-security-report") {
+			parts.push({
+				type: "data-security-report",
+				id: part.id,
+				data: part.data,
+			});
+		}
+		// The note of the starter template apply step. The card reads the stored payload as it is.
+		if (part.type === "data-starter-template") {
+			parts.push(part);
+		}
+	}
+	const sources = sourcesOf(message.parts);
+	if (sources.length > 0) {
+		parts.push({
+			type: "data-sources",
+			id: `${message.id}-sources`,
+			data: { sources },
+		});
+	}
+	const followUps = followUpsOf(message.parts);
+	if (followUps !== null) {
+		parts.push({
+			type: "data-follow-ups",
+			id: `${message.id}-follow-ups`,
+			data: { followUps },
+		});
 	}
 	const error = errorOf(message.parts);
 	if (error !== null) {
@@ -888,9 +1225,9 @@ function assistantPartsOf(
 
 /**
  * Maps the turn messages to the card messages. A user message keeps its
- * text, file, and `data-targets` parts. It drops when it has no text and no
- * file (an approval answer sends an empty message; the approval card shows
- * the decision). An
+ * text, file, `data-targets`, and `data-action` parts. It drops when it has
+ * no text, no file, and no @-tag (an approval answer sends an empty message;
+ * the approval card shows the decision). An
  * assistant message keeps its parts in stream order (see assistantPartsOf).
  * `isRunning` is true while a turn streams: only the last message is live.
  */
@@ -905,15 +1242,19 @@ export function toBuilderMessages(
 					part,
 				): part is Extract<
 					TurnMessagePart,
-					{ type: "text" | "file" | "data-targets" }
+					{ type: "text" | "file" | "data-targets" | "data-action" }
 				> =>
 					part.type === "text" ||
 					part.type === "file" ||
-					part.type === "data-targets",
+					part.type === "data-targets" ||
+					part.type === "data-action",
 			);
+			// A clone tag alone is a full request: its bubble shows the tag.
 			if (
 				messageTextOf(message).length === 0 &&
-				!parts.some((part) => part.type === "file")
+				!parts.some(
+					(part) => part.type === "file" || part.type === "data-action",
+				)
 			) {
 				return [];
 			}

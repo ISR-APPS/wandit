@@ -1,3 +1,11 @@
+/**
+ * Text formatters of the admin conversations feature: dates, counts, tokens, credits, USD, percents, and vendor id labels.
+ * The components of this feature call them. They call Intl and roundCreditAmount only.
+ */
+import type {
+	AiCostProvenance,
+	ProviderRef,
+} from "@/features/conversations/api/conversations.dto";
 import { roundCreditAmount } from "@/lib/credit-format";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en-US", {
@@ -101,6 +109,31 @@ export function formatConversationCost(value: number | null): string {
 export function formatUsdMicros(value: number | null): string {
 	return value === null ? "—" : usdFormatter.format(value / 1_000_000);
 }
+
+/** A percent with one decimal, for example "65.4%". Null gives "—". */
+export function formatPercent(value: number | null): string {
+	return value === null ? "—" : `${value.toFixed(1)}%`;
+}
+
+/** Label of each vendor id kind. The admin uses the label to pick the vendor console. */
+export const providerRefLabel: Record<ProviderRef["kind"], string> = {
+	gateway_generation: "Gateway generation",
+	exa_request: "Exa request",
+	firecrawl_scrape: "Firecrawl scrape",
+	eas_build: "EAS build",
+	github_run: "GitHub run",
+	supabase_project: "Supabase project",
+	worker_script: "Worker script",
+	provider_request: "Provider request",
+	trigger_run: "Trigger run",
+};
+
+/** Hover text of a cost provenance badge. The user credit ledger reads it through the feature barrel. */
+export const costProvenanceTitle: Record<AiCostProvenance, string> = {
+	contract: "Price table or settle-time cost",
+	estimate: "Reservation estimate. The real cost is not known",
+	measured: "The vendor reported this charge",
+};
 
 export function titleCaseIdentifier(value: string): string {
 	return value

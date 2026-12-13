@@ -13,7 +13,6 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
 
 import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
@@ -24,6 +23,7 @@ import type {
 	SandboxHandle,
 	SandboxLogger,
 } from "../../domain/ports/sandbox-provider";
+import { isRegularFile, tarEntries } from "../archive/tar-gz";
 import {
 	profileForFramework,
 	readFirstLine,
@@ -104,9 +104,6 @@ const ARCHIVE_PATH = "/tmp/template.tar.gz";
  */
 const TEMPLATE_COMMIT_DATE = "2000-01-01T00:00:00Z";
 
-/** Size of one tar header and of one content block. */
-const TAR_BLOCK_BYTES = 512;
-
 /** One template file that an old project repo can bring back. */
 type OldTemplateFile = {
 	/** Path from the project root. The archive uses the same path. */
@@ -137,11 +134,13 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 		pinnedArchiveOnly: true,
 	},
 	{
-		// A relative hook path fails open after `cd src` (WANDIT-180).
+		// A relative hook path fails open after `cd src` (WANDIT-180), and
+		// older copies used matcher "*" or lacked git/theme denies.
 		path: ".claude/settings.json",
 		frameworks: [
 			TEMPLATE_PROFILES.web.framework,
 			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
 		],
 		oldSha256: [
 			// web-app at commit 2426225b.
@@ -152,54 +151,36 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 			"8f303450eb4120f47a883ef7e16c30ca6ba9272b4b4b62572aabe2bc477d55a9",
 			// web-app and mobile-app at commit cca4e62c. It has no git restore, stash, or clean deny.
 			"92973d67fab5b79e9b8fa0f0a603acfb01571d295668c1509288c7ebb6d19732",
+			// web-app and mobile-app at commit 3ddcef73. It lacks theme-file denies and uses matcher "*".
+			"2b21da337a5e8fa31230a56afdfcea3297e4acaa89bd84d677bc7eedfcb211a4",
+			// web-app and mobile-app at commit 2062b927. It uses matcher "*".
+			"328a28f3436da3f9759291307b0e476cbcaa87318ada711a075a39772b6da246",
+			// desktop-app at commit 40548c00. It uses matcher "*".
+			"78678b1187926ca97fe94d3c007356fd093c4f13badbb5f04bba74b0058b09a4",
 		],
 		// Every template version ships the hook file that the current copy calls.
 		pinnedArchiveOnly: false,
 	},
+	{
+		// Older hooks failed open on empty/invalid stdin and skipped symlink resolution.
+		path: ".claude/hooks/pre-tool-use.mjs",
+		frameworks: [
+			TEMPLATE_PROFILES.web.framework,
+			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
+		],
+		oldSha256: [
+			// web-app at commit 2426225b.
+			"4a8d6418135f9fdd76f1f2f6b730e658fee2853590765f03338f56dfdbc255ac",
+			// web-app at commit 92710d54.
+			"2ad0d67b23a7971fc84d28ce8126f0cdaa6732ca9f61c59da31017b9cd8d129b",
+			// web-app, mobile-app, and desktop-app at commit c90761e6.
+			"e3be02daf00eee168a570c9da82624363879669b521306bd9955739586802e08",
+		],
+		// The hook uses Node built-ins only and fits every older project version.
+		pinnedArchiveOnly: false,
+	},
 ];
-
-/** One entry of a ustar archive, read from its 512-byte header. */
-type TarEntry = {
-	/** Path in the archive with no leading "./", for example "src/app.tsx". */
-	path: string;
-	/** Octal mode text of the header, for example "000644". */
-	mode: string;
-	/** Type flag: "0" or "" is a regular file, "2" a symlink, "5" a folder. */
-	type: string;
-	/** Bytes after the header. Only a regular file holds project bytes. */
-	content: Uint8Array;
-	/** Target of a symlink. A regular file has an empty value. */
-	linkTarget: string;
-};
-
-/** The entries of a `.tar.gz` in archive order. */
-function* tarEntries(archive: Uint8Array): Generator<TarEntry> {
-	const tar = gunzipSync(archive);
-	let offset = 0;
-	// A zero block ends the archive; a truncated archive ends the loop too.
-	while (offset + TAR_BLOCK_BYTES <= tar.length) {
-		const header = tar.subarray(offset, offset + TAR_BLOCK_BYTES);
-		if (header.every((byte) => byte === 0)) {
-			break;
-		}
-		// Header fields of the ustar format: offsets and lengths in bytes.
-		const size = Number.parseInt(tarText(header, 124, 12) || "0", 8);
-		const contentStart = offset + TAR_BLOCK_BYTES;
-		yield {
-			content: tar.subarray(contentStart, contentStart + size),
-			linkTarget: tarText(header, 157, 100),
-			mode: tarText(header, 100, 8),
-			path: posix.join(tarText(header, 345, 155), tarText(header, 0, 100)),
-			type: tarText(header, 156, 1),
-		};
-		offset = contentStart + Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
-	}
-}
-
-/** True for a regular file. A folder or a pax header holds no project file. */
-function isRegularFile(entry: TarEntry): boolean {
-	return entry.type === "0" || entry.type === "";
-}
 
 /**
  * SHA-256 hex of the regular files and symlinks in a `.tar.gz`, by path,
@@ -229,15 +210,6 @@ function archiveFileContent(
 		}
 	}
 	return null;
-}
-
-/** One NUL-padded text field of a tar header, trimmed. */
-function tarText(header: Uint8Array, start: number, length: number): string {
-	const field = header.subarray(start, start + length);
-	const end = field.indexOf(0);
-	return Buffer.from(end === -1 ? field : field.subarray(0, end))
-		.toString("utf8")
-		.trim();
 }
 
 function sha256Hex(content: Uint8Array | string): string {

@@ -1,3 +1,8 @@
+/**
+ * Credit ledger table and card of the admin user and team detail pages, with the provider cost of each consume row.
+ * UserActivityPanel renders the table; OrganizationDetailPage renders the card.
+ * Reads the AdminCreditLedgerEntry rows that the admin API sends.
+ */
 import { HistoryIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -24,6 +29,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { costProvenanceTitle } from "@/features/conversations";
 import type { AdminCreditLedgerEntry } from "@/features/users/api/users.dto";
 import {
 	formatAdminDateTime,
@@ -31,15 +37,6 @@ import {
 } from "@/features/users/lib/formatters";
 import { formatCreditAmount } from "@/lib/credit-format";
 import { cn } from "@/lib/utils";
-
-const costProvenanceTitle: Record<
-	NonNullable<AdminCreditLedgerEntry["aiCostProvenance"]>,
-	string
-> = {
-	contract: "Catalog price snapshotted at settlement",
-	estimate: "Reservation estimate, not yet reconciled",
-	measured: "Reconciled from the gateway's actual charge",
-};
 
 import { DetailPagination } from "./detail-pagination";
 import { titleCase } from "./user-detail-helpers";
@@ -64,6 +61,7 @@ function getEntryReason(entry: AdminCreditLedgerEntry): string | null {
 		: null;
 }
 
+/** Pages the entries in the browser, LEDGER_PAGE_SIZE rows per page. Shows an empty state when there are no entries. */
 export function UserCreditLedgerTable({ entries }: UserCreditLedgerProps) {
 	const [page, setPage] = useState(1);
 	const pageCount = Math.max(1, Math.ceil(entries.length / LEDGER_PAGE_SIZE));
@@ -105,7 +103,7 @@ export function UserCreditLedgerTable({ entries }: UserCreditLedgerProps) {
 						<TableHead>Bucket</TableHead>
 						<TableHead>Reason</TableHead>
 						<TableHead>Model</TableHead>
-						<TableHead className="text-right">AI cost</TableHead>
+						<TableHead className="text-right">Provider cost</TableHead>
 						<TableHead className="pr-6 text-right">Delta</TableHead>
 					</TableRow>
 				</TableHeader>

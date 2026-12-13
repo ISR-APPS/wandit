@@ -128,6 +128,7 @@ function buildRow(overrides: Partial<AppBuildRow> = {}): AppBuildRow {
 		requestKey: REQUEST_KEY,
 		sourceBuildId: null,
 		status: "queued",
+		storedBytes: null,
 		triggerRunId: null,
 		updatedAt: new Date("2026-10-01T10:00:00.000Z"),
 		userId: "user-1",
@@ -181,6 +182,7 @@ function balance(settledBalance: number): SettledCreditBalance {
 		settledPlan: 0,
 		settledPromo: 0,
 		settledTopup: settledBalance,
+		starterPassRequired: false,
 		topup: settledBalance,
 	};
 }
@@ -191,7 +193,7 @@ function setup() {
 		failStaleLive: vi.fn(async (_projectId: string, _olderThan: Date) => 0),
 		findById: vi.fn(
 			async (_id: string): Promise<AppBuildRow | null> =>
-				buildRow({ id: SOURCE_BUILD_ID, status: "published" }),
+				buildRow({ id: SOURCE_BUILD_ID, status: "published", storedBytes: 64 }),
 		),
 		findByRequestKey: vi.fn(
 			async (_projectId: string, _key: string): Promise<AppBuildRow | null> =>
@@ -251,6 +253,7 @@ function setup() {
 				engine: "v2_app",
 				framework: "web-app",
 				id: PROJECT_ID,
+				name: "My app",
 				organizationId: null,
 				templateVersion: "web-app@1.0.0",
 				userId: "user-1",
@@ -281,6 +284,9 @@ function setup() {
 			return "deleted" as const;
 		}),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn(async () => true),
+	};
 	const service = new PublishService(
 		publish,
 		deployments,
@@ -291,6 +297,7 @@ function setup() {
 		audit,
 		authUrlSync,
 		workers,
+		paidOwners,
 	);
 	return {
 		appCommits,
@@ -299,6 +306,7 @@ function setup() {
 		credits,
 		deployments,
 		order,
+		paidOwners,
 		publish,
 		routing,
 		service,
@@ -359,6 +367,7 @@ describe("PublishService.publishHead", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await expect(
@@ -522,6 +531,7 @@ describe("PublishService.publishHead", () => {
 					: {
 							...project,
 							id: PROJECT_ID,
+							name: "My app",
 							organizationId: null,
 							templateVersion: null,
 							userId: "user-1",
@@ -613,6 +623,51 @@ describe("PublishService on a suspended project", () => {
 	});
 });
 
+describe("PublishService for a non-paid owner", () => {
+	// Starter-only owners cannot publish, roll back, or override a live app.
+	it.each([
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
+			route: "publishHead",
+		},
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP),
+			route: "rollback",
+		},
+		{
+			call: ({ publish, service }: ReturnType<typeof setup>) => {
+				const blocked = buildRow({
+					gateFindings: [RLS_FINDING],
+					status: "blocked",
+				});
+				publish.findById.mockResolvedValue(blocked);
+				publish.findLatest.mockResolvedValue(blocked);
+				return service.overrideGate(SCOPE, PROJECT_ID, OVERRIDE_BODY, IP);
+			},
+			route: "overrideGate",
+		},
+	])("answers 403 PAID_OWNER_REQUIRED on $route and starts nothing", async ({
+		call,
+	}) => {
+		const fakes = setup();
+		fakes.paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await expect(call(fakes)).rejects.toMatchObject({
+			response: { code: "PAID_OWNER_REQUIRED" },
+			status: 403,
+		});
+		expect(fakes.paidOwners.isPaidOwner).toHaveBeenCalledWith({
+			type: "user",
+			userId: "user-1",
+		});
+		expect(fakes.audit.record).not.toHaveBeenCalled();
+		expect(fakes.publish.insertQueued).not.toHaveBeenCalled();
+		expect(fakes.starter.start).not.toHaveBeenCalled();
+	});
+});
+
 describe("PublishService.rollback", () => {
 	it("queues the stored output of the target build with its commit", async () => {
 		const { publish, service } = setup();
@@ -629,15 +684,34 @@ describe("PublishService.rollback", () => {
 
 	it("uploads the first stored output on a rollback of a rollback", async () => {
 		const { publish, service } = setup();
-		publish.findById.mockResolvedValue(
-			buildRow({ id: SOURCE_BUILD_ID, sourceBuildId: "first-build" }),
-		);
+		publish.findById
+			.mockResolvedValueOnce(
+				buildRow({ id: SOURCE_BUILD_ID, sourceBuildId: "first-build" }),
+			)
+			.mockResolvedValueOnce(buildRow({ id: "first-build", storedBytes: 64 }));
 
 		await service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP);
 
 		expect(publish.insertQueued).toHaveBeenCalledWith(
 			expect.objectContaining({ sourceBuildId: "first-build" }),
 		);
+	});
+
+	// The prune of the publish task deletes the output and sets stored_bytes to null.
+	it("answers 409 when the prune deleted the stored output", async () => {
+		const { publish, service } = setup();
+		publish.findById.mockResolvedValue(
+			buildRow({
+				id: SOURCE_BUILD_ID,
+				status: "published",
+				storedBytes: null,
+			}),
+		);
+
+		await expect(
+			service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP),
+		).rejects.toMatchObject({ response: { code: "PUBLISH_ROLLBACK_INVALID" } });
+		expect(publish.insertQueued).not.toHaveBeenCalled();
 	});
 
 	it("answers 404 when the build of the row belongs to another project", async () => {
@@ -730,6 +804,7 @@ describe("PublishService.unpublish", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await service.unpublish(SCOPE, PROJECT_ID, IP);

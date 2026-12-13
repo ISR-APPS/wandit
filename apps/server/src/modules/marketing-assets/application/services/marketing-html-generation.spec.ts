@@ -33,6 +33,7 @@ const INPUT = {
 	assetType: "ad-copy" as const,
 	brief: "BUSINESS: Example",
 	dateLabel: "1 août 2026",
+	isPaidOwner: true,
 	name: "Campaign",
 };
 const METERING = { operation: "marketing" as const, userId: "user_1" };
@@ -61,6 +62,7 @@ describe("generateMarketingAssetHtml", () => {
 				assetType: "ad-copy",
 				brief: "BUSINESS: Example",
 				dateLabel: "1 août 2026",
+				isPaidOwner: true,
 				name: "Campaign",
 			},
 			{ operation: "marketing", userId: "user_1" },
@@ -262,6 +264,7 @@ describe("generateMarketingAssetHtml", () => {
 				assetType: "ad-copy",
 				brief: "BUSINESS: Example",
 				dateLabel: "1 août 2026",
+				isPaidOwner: true,
 				name: "Campaign",
 			},
 			{ operation: "marketing", userId: "user_1" },

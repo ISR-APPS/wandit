@@ -21,13 +21,48 @@ import { type BackendToolDeps, runBackendTool } from "./backend-tool-deps";
 
 // Upper bounds of one function folder. They keep one multipart request and
 // the task memory small; a real Edge Function holds a few files.
-// LIMIT: the size check runs after each read, so one large file loads whole
-// into the task. Upgrade: a file size on `SandboxHandle.listFiles`.
 const MAX_FUNCTION_FILES = 50;
 const MAX_FUNCTION_BYTES = 5 * 1024 * 1024;
+// 10 s cap on the sandbox `stat` preflight command.
+const STAT_TIMEOUT_MS = 10_000;
 
 // The file Supabase runs; the agent guide names it too.
 const ENTRYPOINT = "index.ts";
+
+// Security check: inspect every file with `stat` (without `-L`) before reading
+// so symlinks, FIFOs, subdirectories, or oversized files cannot OOM or hang the worker.
+async function checkFunctionEntries(
+	sandbox: HostToolContext["sandbox"],
+	entries: string[],
+	folder: string,
+): Promise<string | null> {
+	const result = await sandbox.exec("stat", ["-c", "%F|%s", "--", ...entries], {
+		timeoutMs: STAT_TIMEOUT_MS,
+	});
+	if (result.exitCode !== 0) {
+		return `Could not inspect files in ${folder}/. Keep the function files in one flat folder`;
+	}
+	const lines = result.stdout.split("\n").filter((line) => line !== "");
+	if (lines.length !== entries.length) {
+		return `Could not inspect files in ${folder}/. Keep the function files in one flat folder`;
+	}
+	let totalBytes = 0;
+	for (const line of lines) {
+		const [kind, sizeText] = line.split("|");
+		if (kind !== "regular file" && kind !== "regular empty file") {
+			return `Only regular files are allowed in ${folder}/. Remove symlinks, subdirectories, or special files`;
+		}
+		const size = Number(sizeText);
+		if (!Number.isFinite(size) || size < 0) {
+			return `Could not inspect files in ${folder}/. Keep the function files in one flat folder`;
+		}
+		totalBytes += size;
+		if (totalBytes > MAX_FUNCTION_BYTES) {
+			return "The function files are larger than 5 MB";
+		}
+	}
+	return null;
+}
 
 /** `deploy_function`: deploys one function folder of the sandbox. */
 export function createDeployFunctionTool(
@@ -87,6 +122,15 @@ export function createDeployFunctionTool(
 							reason: `${folder}/${ENTRYPOINT} is missing`,
 							status: "failed",
 						};
+					}
+
+					const entryProblem = await checkFunctionEntries(
+						context.sandbox,
+						entries,
+						folder,
+					);
+					if (entryProblem !== null) {
+						return { reason: entryProblem, status: "failed" };
 					}
 
 					const files: { path: string; content: Uint8Array }[] = [];

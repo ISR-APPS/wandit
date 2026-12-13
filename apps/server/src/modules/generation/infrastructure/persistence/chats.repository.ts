@@ -4,11 +4,13 @@
  * Repository means: keep SQL/database details here, not inside services.
  *
  * The API and the V2 `builder-turn` task use it. The V1 worker has its own
- * repository for writing the final assistant message.
+ * repository for writing the final assistant message. The V2 conversation
+ * list also reads the locked model of each chat from `builder_turns`.
  */
 // `@Injectable()` lets Nest create and inject this repository.
 import { Inject, Injectable } from "@nestjs/common";
 import type {
+	BuilderTurnAction,
 	ChatUsageResponse,
 	ComposerMetadata,
 	FileRef,
@@ -30,6 +32,7 @@ import {
 	sql,
 	stripNulCharacters,
 } from "@wandit/db";
+import { builderTurns } from "@wandit/db/schema/builder-turns";
 import { chats, messages } from "@wandit/db/schema/chats";
 import { projects } from "@wandit/db/schema/projects";
 import type { UIMessage } from "ai";
@@ -54,10 +57,38 @@ export type OwnedChatRow = {
 // Type of one row from the messages table.
 export type InsertedMessageRow = typeof messages.$inferSelect;
 
-/** One row of `listRecentTexts`: the message id, its role, and its text parts joined. */
+/** One row of `listRecentTexts` or `listFirstTexts`: the message id, its role, and its text parts joined. */
 export type ChatMessageText = Pick<InsertedMessageRow, "id" | "role"> & {
 	text: string;
 };
+
+/**
+ * One row of `listProjectChats`: a conversation of a V2 project.
+ * The V2 conversation list maps it to the `ProjectChat` contract.
+ */
+export type ProjectChatRow = Pick<
+	typeof chats.$inferSelect,
+	"createdAt" | "id"
+> & {
+	/** `createdAt` of the newest message. Null while the chat has no message. */
+	lastMessageAt: Date | null;
+	/** Text of the first user message, at most 80 characters. Null without a user message or without text. */
+	title: string | null;
+	/** Locked model of the chat: the model of its newest turn that has one. Null before the first turn. */
+	model: string | null;
+};
+
+// Product rule: a conversation title is the first user message, cut to 80 characters.
+const CHAT_TITLE_MAX_CHARS = 80;
+
+// The text parts of one `messages` row, joined by a line break. A row that has no text part gives ''.
+const MESSAGE_TEXT_SQL = sql<string>`coalesce((select string_agg(part->>'text', E'\\n') from jsonb_array_elements(case when jsonb_typeof(${messages.parts}) = 'array' then ${messages.parts} else '[]'::jsonb end) as part where part->>'type' = 'text'), '')`;
+
+// The `data-action` part of a user row as one line, like "[@Web search]". Null without the part.
+// The labels are the English menu names: the recap reader is the agent, not the user.
+const MESSAGE_ACTION_LINE_SQL = sql<
+	string | null
+>`(select '[@' || case part->'data'->>'kind' when 'web_search' then 'Web search' when 'deep_search' then 'Deep search' when 'clone_site' then 'Clone website: ' || (part->'data'->>'url') end || ']' from jsonb_array_elements(case when jsonb_typeof(${messages.parts}) = 'array' then ${messages.parts} else '[]'::jsonb end) as part where part->>'type' = 'data-action' limit 1)`;
 
 type UiMessageToInsert = {
 	id: string;
@@ -145,8 +176,109 @@ export class ChatsRepository {
 	}
 
 	/**
+	 * All conversations of one project, the most recent activity first.
+	 * Activity is the date of the newest message, else the date of the chat.
+	 * The caller proves the project scope first.
+	 */
+	listProjectChats(projectId: string): Promise<ProjectChatRow[]> {
+		const firstUserMessage = this.db
+			.select({
+				// A message with only attachments has no text: '' becomes null.
+				title: sql<
+					string | null
+				>`nullif(left(btrim(${MESSAGE_TEXT_SQL}), ${CHAT_TITLE_MAX_CHARS}), '')`.as(
+					"title",
+				),
+			})
+			.from(messages)
+			.where(and(eq(messages.chatId, chats.id), eq(messages.role, "user")))
+			.orderBy(asc(messages.seq))
+			.limit(1)
+			.as("first_user_message");
+		const newestMessage = this.db
+			.select({ createdAt: messages.createdAt })
+			.from(messages)
+			.where(eq(messages.chatId, chats.id))
+			.orderBy(desc(messages.seq))
+			.limit(1)
+			.as("newest_message");
+		// The same rule as `BuilderTurnsRepository.findLockedModelByChat`.
+		const lockedModel = this.db
+			.select({ model: builderTurns.model })
+			.from(builderTurns)
+			.where(
+				and(
+					eq(builderTurns.chatId, chats.id),
+					sql`${builderTurns.model} is not null`,
+				),
+			)
+			.orderBy(desc(builderTurns.turnNumber))
+			.limit(1)
+			.as("locked_model");
+
+		// LIMIT: one answer holds all chats, with three index reads per chat. Fine for hundreds of chats per project. Upgrade: a cursor on the activity date.
+		return this.db
+			.select({
+				createdAt: chats.createdAt,
+				id: chats.id,
+				lastMessageAt: newestMessage.createdAt,
+				model: lockedModel.model,
+				title: firstUserMessage.title,
+			})
+			.from(chats)
+			.leftJoinLateral(firstUserMessage, sql`true`)
+			.leftJoinLateral(newestMessage, sql`true`)
+			.leftJoinLateral(lockedModel, sql`true`)
+			.where(eq(chats.projectId, projectId))
+			.orderBy(
+				desc(sql`coalesce(${newestMessage.createdAt}, ${chats.createdAt})`),
+			);
+	}
+
+	/**
+	 * The newest chat of a project that has no message, or null. The V2
+	 * "new conversation" route answers it, so a second click adds no row.
+	 */
+	async findEmptyProjectChat(
+		projectId: string,
+	): Promise<Pick<ProjectChatRow, "createdAt" | "id"> | null> {
+		const anyMessage = this.db
+			.select({ id: messages.id })
+			.from(messages)
+			.where(eq(messages.chatId, chats.id));
+		const [row] = await this.db
+			.select({ createdAt: chats.createdAt, id: chats.id })
+			.from(chats)
+			.where(
+				and(eq(chats.projectId, projectId), sql`not exists (${anyMessage})`),
+			)
+			.orderBy(desc(chats.createdAt))
+			.limit(1);
+
+		return row ?? null;
+	}
+
+	/**
+	 * Inserts one empty chat for a project. The caller proves the project
+	 * scope first. Throws when the insert returns no row.
+	 */
+	async createProjectChat(
+		projectId: string,
+	): Promise<Pick<ProjectChatRow, "createdAt" | "id">> {
+		const [row] = await this.db
+			.insert(chats)
+			.values({ projectId })
+			.returning({ createdAt: chats.createdAt, id: chats.id });
+		if (!row) {
+			throw new Error("Chat insert did not return a row");
+		}
+
+		return row;
+	}
+
+	/**
 	 * The last `limit` messages of a chat, newest first, as plain text: the
-	 * text parts joined, nothing else. The builder-turn task reads it for the
+	 * @-tag line, then the text parts joined. The builder-turn task reads it for the
 	 * recap of a lost agent session. Assistant rows hold 44–80 KB of parts,
 	 * so the database extracts the text and the row count has a limit (X6).
 	 */
@@ -155,11 +287,34 @@ export class ChatsRepository {
 			.select({
 				id: messages.id,
 				role: messages.role,
-				text: sql<string>`coalesce((select string_agg(part->>'text', E'\\n') from jsonb_array_elements(case when jsonb_typeof(${messages.parts}) = 'array' then ${messages.parts} else '[]'::jsonb end) as part where part->>'type' = 'text'), '')`,
+				// A clone tag can be the whole message, so the recap keeps the tag line.
+				// `concat_ws` skips a null line, and gives '' when both lines are null.
+				text: sql<string>`concat_ws(E'\\n', ${MESSAGE_ACTION_LINE_SQL}, nullif(${MESSAGE_TEXT_SQL}, ''))`,
 			})
 			.from(messages)
 			.where(eq(messages.chatId, chatId))
 			.orderBy(desc(messages.seq))
+			.limit(limit);
+	}
+
+	/**
+	 * The oldest `limit` messages of one chat, oldest first, with their text parts joined.
+	 * The MCP `create_project` replay reads the first prompt, its age, and the first reply with it.
+	 */
+	listFirstTexts(
+		chatId: string,
+		limit: number,
+	): Promise<(ChatMessageText & Pick<InsertedMessageRow, "createdAt">)[]> {
+		return this.db
+			.select({
+				createdAt: messages.createdAt,
+				id: messages.id,
+				role: messages.role,
+				text: MESSAGE_TEXT_SQL,
+			})
+			.from(messages)
+			.where(eq(messages.chatId, chatId))
+			.orderBy(asc(messages.seq))
 			.limit(limit);
 	}
 
@@ -285,11 +440,13 @@ export class ChatsRepository {
 	/**
 	 * V2 turn user message. Same parts layout as the project-create path —
 	 * file parts BEFORE the text part — plus the `builder_turns` FK so the
-	 * history filter can hide its in-flight assistant answer. The elements
-	 * picked in the preview go last, as one `data-targets` part, so the
-	 * bubble shows them after a reload.
+	 * history filter can hide its in-flight assistant answer. The @-tag goes
+	 * after the text as one `data-action` part. The elements picked in the
+	 * preview go last, as one `data-targets` part. The bubble shows both after a reload.
 	 */
 	async insertTurnUserMessage(input: {
+		/** The @-tag of the sources menu, already checked by `createTurnRequestSchema`. */
+		action?: BuilderTurnAction;
 		attachments?: FileRef[];
 		chatId: string;
 		composer?: ComposerMetadata;
@@ -322,6 +479,10 @@ export class ChatsRepository {
 									type: "text",
 								},
 							]
+						: []),
+					// The `turnActionDataPartSchema` shape; the web hydration parses it.
+					...(input.action !== undefined
+						? [{ data: input.action, id: "action", type: "data-action" }]
 						: []),
 					// The `turnTargetsDataPartSchema` shape; the web hydration parses it.
 					...(input.targets !== undefined && input.targets.length > 0

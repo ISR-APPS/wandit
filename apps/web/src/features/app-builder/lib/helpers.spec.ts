@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	BUILDER_MODEL_STORAGE_KEY_PREFIX,
+	BUILDER_THINKING_STORAGE_KEY_PREFIX,
 	CHAT_LAYOUT_STORAGE_KEY,
 	EXPO_GO_USERNAME_STORAGE_KEY,
 } from "./constants";
@@ -20,20 +21,81 @@ import {
 	costCapToDraft,
 	fastModelOf,
 	formatUsdMicros,
+	hasThinkingControl,
 	isSameThemeSource,
 	isThemeDraftStale,
+	lockedTurnModelOf,
+	openChatOf,
 	panelsForKind,
 	previewSrcFor,
 	readBuilderModel,
+	readBuilderThinking,
 	readChatLayout,
 	readChatOpen,
 	readExpoUsername,
 	resolvePanel,
 	toCostCapsBody,
+	typicalTurnCostRatio,
 	writeChatLayout,
 	writeChatOpen,
 	writeExpoUsername,
 } from "./helpers";
+
+describe("openChatOf", () => {
+	const olderChat = {
+		id: crypto.randomUUID(),
+		title: "Build a shop",
+		createdAt: "2026-11-01T08:00:00.000Z",
+		lastMessageAt: "2026-11-01T08:05:00.000Z",
+		model: "zai/glm-5.3",
+	};
+	const newerChat = {
+		id: crypto.randomUUID(),
+		title: null,
+		createdAt: "2026-11-05T08:00:00.000Z",
+		lastMessageAt: null,
+		model: null,
+	};
+	// The API sorts the list by activity. The newer conversation has none, so its creation date counts.
+	const chats = [newerChat, olderChat];
+
+	it.each([
+		{
+			request: "an id that the list holds",
+			chats,
+			requestedChatId: olderChat.id,
+			expected: {
+				id: olderChat.id,
+				isOldest: true,
+				lockedModelId: "zai/glm-5.3",
+			},
+		},
+		{
+			request: "an id that the list does not hold",
+			chats,
+			requestedChatId: crypto.randomUUID(),
+			expected: { id: newerChat.id, isOldest: false, lockedModelId: null },
+		},
+		{
+			request: "no id",
+			chats,
+			requestedChatId: undefined,
+			expected: { id: newerChat.id, isOldest: false, lockedModelId: null },
+		},
+		{
+			request: "an empty list",
+			chats: [],
+			requestedChatId: olderChat.id,
+			expected: null,
+		},
+	])("opens the right conversation for $request", ({
+		chats: listed,
+		requestedChatId,
+		expected,
+	}) => {
+		expect(openChatOf(listed, requestedChatId)).toEqual(expected);
+	});
+});
 
 describe("panelsForKind", () => {
 	it("lists domains for a web app and not app stores", () => {
@@ -199,11 +261,14 @@ describe("readBuilderModel", () => {
 	const original = Object.getOwnPropertyDescriptor(window, "localStorage");
 	const values = new Map<string, string>();
 	const PROJECT_ID = "6f1c2a52-8f3e-4b9a-9d55-0c6f6c1e2a10";
+	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
 	const list: BuilderModelsResponse = {
 		defaultModel: "anthropic/claude-opus-5.5",
 		models: [
+			priceRow(STANDARD),
+			priceRow(`${STANDARD}-fast`),
 			priceRow("anthropic/claude-opus-5.5"),
-			priceRow("anthropic/claude-haiku-4-5"),
+			priceRow("google/gemini-4-hydrogen"),
 		],
 	};
 
@@ -219,20 +284,27 @@ describe("readBuilderModel", () => {
 		if (original) Object.defineProperty(window, "localStorage", original);
 	});
 
-	// The API refuses an id without a price row, so the read never returns one.
+	// Only a tier model or its Fast row survives. Anything else falls back to the first tier, never to the server default.
 	it.each([
 		[
-			"a listed pick",
-			"anthropic/claude-haiku-4-5",
-			"anthropic/claude-haiku-4-5",
+			"a tier pick",
+			"anthropic/claude-opus-5.5",
+			"anthropic/claude-opus-5.5",
 			list,
 		],
-		["an unknown pick", "anthropic/claude-opus-5.5", "openai/removed", list],
+		["the Fast row of a tier", `${STANDARD}-fast`, `${STANDARD}-fast`, list],
 		[
-			"no pick and an unlisted default",
+			"a listed pick outside the tiers",
+			STANDARD,
+			"google/gemini-4-hydrogen",
+			list,
+		],
+		["an unknown pick", STANDARD, "openai/removed", list],
+		[
+			"no pick and no listed tier",
 			undefined,
 			null,
-			{ ...list, defaultModel: "openai/unpriced" },
+			{ ...list, models: [priceRow("google/gemini-4-hydrogen")] },
 		],
 	])("reads %s as %j", (_, expected, stored, models) => {
 		if (stored !== null) {
@@ -241,14 +313,110 @@ describe("readBuilderModel", () => {
 		expect(readBuilderModel(PROJECT_ID, models)).toBe(expected);
 	});
 
-	it("reads the default model when storage is blocked", () => {
+	it("reads the first tier when storage is blocked", () => {
 		Object.defineProperty(window, "localStorage", {
 			configurable: true,
 			get() {
 				throw new Error("blocked");
 			},
 		});
-		expect(readBuilderModel(null, list)).toBe("anthropic/claude-opus-5.5");
+		expect(readBuilderModel(null, list)).toBe(STANDARD);
+	});
+});
+
+describe("readBuilderThinking", () => {
+	const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+	const values = new Map<string, string>();
+
+	beforeEach(() => {
+		values.clear();
+		Object.defineProperty(window, "localStorage", {
+			configurable: true,
+			value: { getItem: (key: string) => values.get(key) ?? null },
+		});
+	});
+
+	afterEach(() => {
+		if (original) Object.defineProperty(window, "localStorage", original);
+	});
+
+	// The old control stored "normal". The API refuses it, so it must read as the default level.
+	it.each([
+		["the old two-level value as balanced", "normal", "balanced"],
+		["a current level as itself", "deep", "deep"],
+		["no stored value as balanced", null, "balanced"],
+	])("reads %s", (_, stored, expected) => {
+		if (stored !== null) {
+			values.set(`${BUILDER_THINKING_STORAGE_KEY_PREFIX}new`, stored);
+		}
+		expect(readBuilderThinking(null)).toBe(expected);
+	});
+});
+
+describe("typicalTurnCostRatio", () => {
+	// Rates in USD per million tokens. The typical turn is 60k input, 12k output, 180k cache reads, 20k cache writes.
+	const rates = (
+		modelId: string,
+		input: number,
+		output: number,
+		cacheRead: number,
+		cacheWrite: number,
+	) => ({
+		provider: "test",
+		modelId,
+		inputUsdPerMTok: input,
+		outputUsdPerMTok: output,
+		cacheReadUsdPerMTok: cacheRead,
+		cacheWriteUsdPerMTok: cacheWrite,
+	});
+	// The typical turn costs 0.03966 USD on the base: 0.018 + 0.0144 + 0.00126 + 0.006.
+	const base = rates("base", 0.3, 1.2, 0.007, 0.3);
+	const models = [
+		base,
+		// 0.2235 USD: 5.635x the base, one decimal.
+		rates("high", 1.5, 7.5, 0.075, 1.5),
+		// 0.676 USD: 17.04x the base, a whole number from 10.
+		rates("nuclear", 4, 20, 0.2, 8),
+		// 9.96x the base rounds to 10.0, so it shows as a whole number.
+		rates("almost-ten", 2.988, 11.952, 0.06972, 2.988),
+		// Its long-context rates apply: the 260k prompt is above 200k. They are 4x the base rates.
+		{
+			...base,
+			modelId: "long",
+			longContext: {
+				aboveTokens: 200_000,
+				inputUsdPerMTok: 1.2,
+				outputUsdPerMTok: 4.8,
+				cacheReadUsdPerMTok: 0.028,
+				cacheWriteUsdPerMTok: 1.2,
+			},
+		},
+		// A long-context threshold above the 260k prompt keeps the normal rates.
+		{
+			...base,
+			modelId: "long-unused",
+			longContext: {
+				aboveTokens: 272_000,
+				inputUsdPerMTok: 1.2,
+				outputUsdPerMTok: 4.8,
+				cacheReadUsdPerMTok: 0.028,
+				cacheWriteUsdPerMTok: 1.2,
+			},
+		},
+		rates("free", 0, 0, 0, 0),
+	];
+
+	it.each([
+		["a tier under 10x", "high", "base", 5.6],
+		["a tier from 10x", "nuclear", "base", 17],
+		["a ratio that rounds up to 10", "almost-ten", "base", 10],
+		["a row with long-context rates", "long", "base", 4],
+		["a row under its long-context threshold", "long-unused", "base", 1],
+		["a row the list does not hold", "removed", "base", undefined],
+		["a base the list does not hold", "high", "removed", undefined],
+		["a base that costs nothing", "high", "free", undefined],
+	])("gives the ratio of %s", (_, modelId, baseModelId, expected) => {
+		expect(typicalTurnCostRatio(models, modelId, baseModelId)).toBe(expected);
 	});
 });
 
@@ -284,6 +452,76 @@ describe("baseModelIdOf and fastModelOf", () => {
 		const base = baseModelIdOf(models, pickId);
 		expect(base).toBe(baseId);
 		expect(fastModelOf(models, base)?.modelId).toBe(fastId);
+	});
+});
+
+describe("hasThinkingControl", () => {
+	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
+	const HIGH = "openai/gpt-6.1-terra";
+	const models = [
+		priceRow(STANDARD),
+		priceRow(`${STANDARD}-fast`),
+		priceRow(HIGH),
+		priceRow(`${HIGH}-fast`),
+		priceRow("google/gemini-4-hydrogen"),
+	];
+
+	// The page sends a level only on true, and Deep costs more credits.
+	it.each([
+		["a High pick", models, HIGH, true],
+		["a High Fast pick", models, `${HIGH}-fast`, true],
+		["a Standard pick", models, STANDARD, false],
+		["a Standard Fast pick", models, `${STANDARD}-fast`, false],
+		["a model outside the tiers", models, "google/gemini-4-hydrogen", false],
+		["no model pick: the picker hides", models, undefined, false],
+		["a list that is not loaded", undefined, HIGH, false],
+	])("answers for %s", (_, list, modelId, expected) => {
+		expect(hasThinkingControl(list, modelId)).toBe(expected);
+	});
+});
+
+describe("lockedTurnModelOf", () => {
+	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
+	const NUCLEAR = "anthropic/claude-opus-5.5";
+	const models = [
+		priceRow(STANDARD),
+		priceRow(NUCLEAR),
+		priceRow(`${NUCLEAR}-fast`),
+	];
+
+	// Fast costs more and another tier answers 409, so the sent id must follow the switch inside the tier.
+	it.each([
+		[
+			"no switch keeps the Fast lock",
+			models,
+			`${NUCLEAR}-fast`,
+			undefined,
+			`${NUCLEAR}-fast`,
+		],
+		["Fast on picks the Fast row", models, NUCLEAR, true, `${NUCLEAR}-fast`],
+		[
+			"Fast off goes back to the tier model",
+			models,
+			`${NUCLEAR}-fast`,
+			false,
+			NUCLEAR,
+		],
+		[
+			"Fast on without a Fast row keeps the tier model",
+			models,
+			STANDARD,
+			true,
+			STANDARD,
+		],
+		[
+			"a list that is not loaded keeps the lock",
+			undefined,
+			NUCLEAR,
+			true,
+			NUCLEAR,
+		],
+	])("%s", (_, list, lockedModelId, isFast, expected) => {
+		expect(lockedTurnModelOf(list, lockedModelId, isFast)).toBe(expected);
 	});
 });
 
@@ -350,20 +588,67 @@ describe("previewSrcFor", () => {
 describe("toCostCapsBody", () => {
 	// The fields hold credits with at most 2 decimals; the API stores centi-credits (1 credit = 100 cc).
 	it.each([
-		["50", "", { perTurnCapCredits: 5_000, monthlyCapCredits: null }],
-		["", " 1000 ", { perTurnCapCredits: null, monthlyCapCredits: 100_000 }],
-		["2500", "", { perTurnCapCredits: 250_000, monthlyCapCredits: null }],
-		["2501", "", null],
-		["0", "", null],
-		["", "-3", null],
-		["1.5", "123.45", { perTurnCapCredits: 150, monthlyCapCredits: 12_345 }],
-		["0.01", "", { perTurnCapCredits: 1, monthlyCapCredits: null }],
-		["1.234", "", null],
-		["", "21474836.48", null],
-		["", "ten", null],
-		["", "1e3", null],
-	])("turns %j and %j into %j", (perTurnCredits, monthlyCredits, body) => {
-		expect(toCostCapsBody({ perTurnCredits, monthlyCredits })).toEqual(body);
+		[
+			"50",
+			"",
+			"",
+			{
+				perTurnCapCredits: 5_000,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		[
+			"",
+			" 1000 ",
+			"",
+			{
+				perTurnCapCredits: null,
+				monthlyCapCredits: 100_000,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		[
+			"2500",
+			"",
+			"",
+			{
+				perTurnCapCredits: 250_000,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: null,
+			},
+		],
+		["2501", "", "", null],
+		["0", "", "", null],
+		["", "-3", "", null],
+		[
+			"1.5",
+			"123.45",
+			" 100 ",
+			{
+				perTurnCapCredits: 150,
+				monthlyCapCredits: 12_345,
+				appAiMonthlyCapCredits: 10_000,
+			},
+		],
+		[
+			"0.01",
+			"",
+			"0.01",
+			{
+				perTurnCapCredits: 1,
+				monthlyCapCredits: null,
+				appAiMonthlyCapCredits: 1,
+			},
+		],
+		["1.234", "", "", null],
+		["", "21474836.48", "", null],
+		["", "ten", "", null],
+		["", "", "1e3", null],
+	])("turns %j, %j, and %j into %j", (perTurnCredits, monthlyCredits, appAiMonthlyCredits, body) => {
+		expect(
+			toCostCapsBody({ perTurnCredits, monthlyCredits, appAiMonthlyCredits }),
+		).toEqual(body);
 	});
 
 	it("reads back a stored part-credit cap as a valid field text", () => {
@@ -373,8 +658,13 @@ describe("toCostCapsBody", () => {
 			toCostCapsBody({
 				perTurnCredits: costCapToDraft(12_345),
 				monthlyCredits: costCapToDraft(null),
+				appAiMonthlyCredits: costCapToDraft(null),
 			}),
-		).toEqual({ perTurnCapCredits: 12_345, monthlyCapCredits: null });
+		).toEqual({
+			perTurnCapCredits: 12_345,
+			monthlyCapCredits: null,
+			appAiMonthlyCapCredits: null,
+		});
 	});
 });
 

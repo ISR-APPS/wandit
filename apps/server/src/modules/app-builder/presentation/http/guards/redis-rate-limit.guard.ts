@@ -5,6 +5,8 @@
  * `open` counts SSE slots instead: a slot frees on `release`, or when its
  * window ends. A Redis error lets the request through and sends a Sentry
  * warning. The MCP tools count their buckets with `findRateLimitDenial`.
+ * The store also counts byte budgets with `reserveRateBudget`, for the
+ * upload route and the MCP `apply_changes` tool.
  */
 import {
 	type CanActivate,
@@ -76,6 +78,17 @@ export interface RateLimitStore {
 	hit(key: string, windowMs: number): Promise<RateLimitHit>;
 	/** `DECR` floored at 0; frees one `open` slot. */
 	release(key: string): Promise<void>;
+	/**
+	 * Adds `amount` to the fixed-window sum of `key` only when the new sum stays at or below `cap`.
+	 * Returns false and adds nothing when the sum would pass `cap`.
+	 * One Lua call, so two parallel calls cannot both pass.
+	 */
+	reserve(
+		key: string,
+		amount: number,
+		cap: number,
+		windowMs: number,
+	): Promise<boolean>;
 }
 
 /** Nest token so the guard and the stream relay can take a fake store. */
@@ -139,6 +152,19 @@ export const APP_PUBLISH_RATE_LIMIT = {
 } satisfies RateLimitOptions;
 
 /**
+ * `POST /v2/projects` and the MCP `create_project` tool: 10 per user and 30 per IP in 24 h (WANDIT-181).
+ * Each create can provision a backend and starts a first turn, so the cap stops a script that farms them.
+ * The IP cap is three times the user cap: three people behind one office IP fit, one person with many accounts does not.
+ * `POST /v2/projects/from-starter-template` takes the same numbers with its own key.
+ */
+export const PROJECT_CREATE_RATE_LIMIT = {
+	ipLimit: 30,
+	key: "project-create",
+	limit: 10,
+	windowMs: 24 * 60 * 60_000,
+} satisfies RateLimitOptions;
+
+/**
  * Full Redis key for one subject in one bucket. The subject is a user id,
  * or `ip:<client ip>` for the IP cap.
  */
@@ -161,6 +187,24 @@ return {count, redis.call("PTTL", KEYS[1])}
 `;
 
 /**
+ * Lua: add `ARGV[1]` to the sum only when the sum stays at or below `ARGV[2]`.
+ * Returns 1 when it adds, 0 when it refuses. The window starts at the first
+ * write (`ARGV[3]` ms). A later write never extends it.
+ */
+const RATE_BUDGET_RESERVE_SCRIPT = `
+local used = tonumber(redis.call("GET", KEYS[1]) or "0")
+local amount = tonumber(ARGV[1])
+if used + amount > tonumber(ARGV[2]) then
+	return 0
+end
+redis.call("INCRBY", KEYS[1], amount)
+if redis.call("PTTL", KEYS[1]) < 0 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[3])
+end
+return 1
+`;
+
+/**
  * Lua: `DECR` floored at 0 — a double release must not go negative, or the
  * next `INCR` starts under zero and admits extra streams.
  */
@@ -179,6 +223,27 @@ const RATE_LIMIT_MAX_RETRIES_PER_REQUEST = 2;
 // A hung or unreachable Redis throws after this wait, so the guard fails
 // open fast. Same value as the Better Auth rate-limit store.
 const RATE_LIMIT_COMMAND_TIMEOUT_MS = 500;
+// 60 s between Sentry warnings on Redis failures so an outage does not flood quota.
+const SENTRY_FAILURE_THROTTLE_MS = 60_000;
+let lastSentryFailureAt = Number.NEGATIVE_INFINITY;
+
+// Throttle: reports at most one Sentry warning per 60 s per process during a Redis outage.
+function captureRedisFailureWarning(
+	message: string,
+	bucket: string,
+	error: unknown,
+): void {
+	const now = Date.now();
+	if (now - lastSentryFailureAt < SENTRY_FAILURE_THROTTLE_MS) {
+		return;
+	}
+	lastSentryFailureAt = now;
+	Sentry.captureMessage(message, {
+		extra: { error: getErrorMessage(error) },
+		level: "warning",
+		tags: { bucket },
+	});
+}
 
 /**
  * The Redis side of `RateLimitStore`. One lazy ioredis connection for each
@@ -207,6 +272,23 @@ export class RedisRateLimitStore implements RateLimitStore, OnModuleDestroy {
 
 	async release(key: string): Promise<void> {
 		await this.redis.eval(RATE_LIMIT_RELEASE_SCRIPT, 1, key);
+	}
+
+	async reserve(
+		key: string,
+		amount: number,
+		cap: number,
+		windowMs: number,
+	): Promise<boolean> {
+		const added = await this.redis.eval(
+			RATE_BUDGET_RESERVE_SCRIPT,
+			1,
+			key,
+			String(amount),
+			String(cap),
+			String(windowMs),
+		);
+		return added === 1;
 	}
 
 	async onModuleDestroy(): Promise<void> {
@@ -255,14 +337,59 @@ export async function findRateLimitDenial(
 		// its stream closes, so the user can hold one extra stream for each
 		// Redis error until the count floors at 0. Upgrade: fail closed for
 		// `open` mode.
-		// LIMIT: one Sentry event per request while Redis is down. Upgrade:
-		// one warning per minute per process.
-		Sentry.captureMessage("Rate limit store failed; request allowed", {
-			extra: { error: getErrorMessage(error) },
-			level: "warning",
-			tags: { bucket: options.key },
-		});
+		captureRedisFailureWarning(
+			"Rate limit store failed; request allowed",
+			options.key,
+			error,
+		);
 		return null;
+	}
+}
+
+/** One fixed-window budget for `reserveRateBudget`. A sum of amounts, not a count of hits. */
+export type RateBudgetOptions = {
+	/** Bucket name. The Redis key is `builder:rate:{key}:{userId}`. Use a name no `RateLimit` bucket uses. */
+	key: string;
+	/** Maximum sum per window for one user, in the unit of the caller. Both callers count bytes. */
+	cap: number;
+	/** Window length in milliseconds. The window starts at the first counted amount. */
+	windowMs: number;
+};
+
+/**
+ * Counts `amount` against the budget of `userId`. True when the amount fits and is now
+ * counted; false when it would pass the cap, and then nothing is counted.
+ * A Redis error returns true and sends a Sentry warning, the same as `findRateLimitDenial`.
+ * @param amount A whole number at or above 0, in the unit of `budget.cap`.
+ */
+export async function reserveRateBudget(
+	store: Pick<RateLimitStore, "reserve">,
+	budget: RateBudgetOptions,
+	userId: string,
+	amount: number,
+): Promise<boolean> {
+	// `INCRBY` refuses a fraction, which fails open below. A negative amount lowers the sum.
+	if (!Number.isSafeInteger(amount) || amount < 0) {
+		throw new RangeError(
+			`Rate budget amount must be a whole number at or above 0, got ${amount}`,
+		);
+	}
+	try {
+		return await store.reserve(
+			rateLimitKey(budget.key, userId),
+			amount,
+			budget.cap,
+			budget.windowMs,
+		);
+	} catch (error) {
+		// Fail open: a Redis outage must not stop uploads or MCP changes.
+		// LIMIT: a Redis outage lets every request through. Upgrade: fail closed for byte budgets.
+		captureRedisFailureWarning(
+			"Rate budget store failed; request allowed",
+			budget.key,
+			error,
+		);
+		return true;
 	}
 }
 
@@ -327,11 +454,11 @@ export class RedisRateLimitGuard implements CanActivate {
 			try {
 				await this.store.release(rateLimitKey(options.key, userId));
 			} catch (error) {
-				Sentry.captureMessage("Rate limit slot release failed", {
-					extra: { error: getErrorMessage(error) },
-					level: "warning",
-					tags: { bucket: options.key },
-				});
+				captureRedisFailureWarning(
+					"Rate limit slot release failed",
+					options.key,
+					error,
+				);
 			}
 		}
 

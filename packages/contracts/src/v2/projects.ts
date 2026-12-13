@@ -6,13 +6,22 @@
  * the app engine needs.
  */
 import { z } from "zod";
-import { fileRefSchema } from "../v1/attachments";
 import { composerMetadataSchema } from "../v1/chats";
 import { projectSchema } from "../v1/projects";
-import { uuidSchema } from "../v1/shared/primitives";
+import { starterTemplateIdSchema, uuidSchema } from "../v1/shared/primitives";
 import { projectEngineSchema } from "../v1/shared/project-engine";
-import { targetPlatformSchema } from "../v1/shared/target-platform";
-import { builderMessageMaxLength, builderTurnModeSchema } from "./turns";
+import {
+	desktopEngineSchema,
+	targetPlatformSchema,
+} from "../v1/shared/target-platform";
+import {
+	builderAttachmentSchema,
+	builderMessageMaxLength,
+	builderThinkingSchema,
+	builderTurnActionSchema,
+	builderTurnModeSchema,
+	isActionAllowedInMode,
+} from "./turns";
 
 // The engine enum moved to the V1 shared folder (WANDIT-175): the V1
 // `projectSchema` carries it now. This line keeps earlier V2 imports working.
@@ -25,6 +34,9 @@ export {
 // The target platform enum moved to the V1 shared folder (WANDIT-192): the
 // V1 `projectSchema` carries it now. This line keeps V2 imports working.
 export {
+	type DesktopEngine,
+	desktopEngineSchema,
+	desktopEngines,
 	type TargetPlatform,
 	targetPlatformSchema,
 	targetPlatforms,
@@ -40,29 +52,61 @@ export const appLanguageSchema = z.enum(appLanguages);
 export type AppLanguage = z.infer<typeof appLanguageSchema>;
 
 /**
- * Body of `POST /api/v2/projects`. Same admission rule as V1: a non-empty
- * prompt or at least one attachment, never both empty.
+ * Body of `POST /api/v2/projects`. It needs a non-empty prompt, at least one
+ * attachment, or a clone_site tag. A clone_site tag needs a build turn of a web project.
+ * `desktopEngine` is valid only with the target platform "desktop".
  */
 export const createAppProjectRequestSchema = z
 	.object({
 		prompt: z.string().max(builderMessageMaxLength),
 		composer: composerMetadataSchema.optional(),
-		attachments: z.array(fileRefSchema).max(6).optional(),
+		attachments: z.array(builderAttachmentSchema).max(6).optional(),
 		targetPlatform: targetPlatformSchema.default("web"),
+		// Native shell of a desktop app. Absent on a desktop create: the server
+		// stores "tauri". The engine never changes after the create.
+		desktopEngine: desktopEngineSchema.optional(),
 		// 1 to 3 UI locales (D7). The agent reads them as a hint for the app language only.
 		languages: z.array(appLanguageSchema).min(1).max(3),
 		// The mode of the first turn: the Plan toggle of the prompt box. Absent: `build`.
 		mode: builderTurnModeSchema.optional(),
 		// The model of the first turn, same rule as `model` of the create-turn
-		// body. The session row stores it. Absent: the deploy default.
+		// body. The session row stores it. Absent: V2_DEFAULT_MODEL for a paid
+		// owner, else STANDARD_MODEL_IDS[0].
 		model: z.string().min(1).optional(),
+		// The thinking level of the first turn, same rule as `thinking` of the
+		// create-turn body. Absent: "balanced".
+		thinking: builderThinkingSchema.optional(),
+		// The @-tag of the sources menu for the first turn. Absent: no forced action.
+		action: builderTurnActionSchema.optional(),
 	})
 	.refine(
 		(body) =>
-			body.prompt.trim().length > 0 || (body.attachments?.length ?? 0) > 0,
+			body.prompt.trim().length > 0 ||
+			(body.attachments?.length ?? 0) > 0 ||
+			// A clone tag carries its own request: the URL.
+			body.action?.kind === "clone_site",
 		{
-			message: "prompt or at least one attachment is required",
+			message: "prompt, an attachment, or a clone tag is required",
 			path: ["prompt"],
+		},
+	)
+	// `capture_site` exists only in a build turn of a web project.
+	.refine(
+		(body) =>
+			isActionAllowedInMode(body.action, body.mode) &&
+			(body.action?.kind !== "clone_site" || body.targetPlatform === "web"),
+		{
+			message: "clone_site needs a build turn of a web project",
+			path: ["action"],
+		},
+	)
+	// Only a desktop project has a native shell, so only it can select an engine.
+	.refine(
+		(body) =>
+			body.desktopEngine === undefined || body.targetPlatform === "desktop",
+		{
+			message: "desktopEngine is only valid for a desktop project",
+			path: ["desktopEngine"],
 		},
 	);
 
@@ -89,6 +133,26 @@ export type CreateAppProjectResponse = z.infer<
 >;
 
 /**
+ * Body of `POST /api/v2/projects/from-starter-template`. The schema checks
+ * only the format of the id. The API answers 404 STARTER_TEMPLATE_NOT_FOUND
+ * for an id that the catalog does not hold. The answer is
+ * `createAppProjectResponseSchema` with `turnId: null`: no turn runs.
+ */
+export const createAppProjectFromStarterTemplateRequestSchema = z.object({
+	starterTemplateId: starterTemplateIdSchema,
+	// UI language of the user. It selects the tagline in the first chat message.
+	locale: appLanguageSchema,
+	// Name the user typed in the "Use this template" dialog. Absent: the API uses the name of the starter template.
+	// The limits are the ones of the project rename (updateProjectBodySchema).
+	name: z.string().trim().min(1).max(120).optional(),
+});
+
+/** TypeScript create-from-starter-template body. */
+export type CreateAppProjectFromStarterTemplateRequest = z.infer<
+	typeof createAppProjectFromStarterTemplateRequestSchema
+>;
+
+/**
  * A V2 project row over the API: the V1 project fields plus the app-engine
  * fields. `framework`/`templateVersion` name the template the sandbox
  * boots from; null until the create flow assigns them.
@@ -96,14 +160,21 @@ export type CreateAppProjectResponse = z.infer<
 export const appProjectSchema = projectSchema.extend({
 	engine: projectEngineSchema,
 	targetPlatform: targetPlatformSchema.nullable(),
+	// Native shell of a desktop app. Null on a non-desktop project. Null on an
+	// old desktop project means "tauri". The default keeps an older API answer valid.
+	desktopEngine: desktopEngineSchema.nullable().default(null),
 	// Template archive prefix: "web-app" or "mobile-app". The sandbox boots
 	// from `templates/<framework>-<semver>.tar.gz`.
 	framework: z.string().nullable(),
 	// Version of the template the project was created from.
 	templateVersion: z.string().nullable(),
 	languages: z.array(appLanguageSchema),
-	// True when one version changed a file. False while the project holds
-	// only the template, so the web preview shows no app yet.
+	// Id of the starter template the project started from. Null for a project
+	// from a prompt, and after the host could not apply the starter template.
+	starterTemplateId: z.string().nullable(),
+	// True when one version changed a file other than src/styles/theme.json.
+	// False while the project holds only the template, so the web preview
+	// shows no app yet. A theme alone does not make the template an app.
 	hasCodeChanges: z.boolean(),
 	// Count of saved versions: the `app_commits` rows of the project.
 	versionNumber: z.int().nonnegative(),

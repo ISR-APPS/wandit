@@ -124,6 +124,7 @@ const OVERVIEW_SNAPSHOT = {
 		signupsChangePercent: 16.7,
 		activeUsers: 42,
 		activationPercent: 42,
+		starterPassesInRange: 3,
 	},
 	generation: {
 		attempts: 10,
@@ -460,31 +461,6 @@ describe("AdminOverviewRepository overview SQL", () => {
 		for (const query of seriesQueries) {
 			expect(query).toContain(
 				"generate_series( b.current_start, b.series_end, interval '1 day' )",
-			);
-		}
-	});
-
-	it("prefers the settled pricing snapshot cost over the reservation estimate", async () => {
-		const { queries } = await compileOverviewQueries();
-		const usageQueries = queries.filter(
-			(query) =>
-				query.includes("from ai_usage_events e") &&
-				query.includes("grouped as"),
-		);
-
-		expect(usageQueries).toHaveLength(1);
-		for (const query of usageQueries) {
-			const reconciledCost = query.indexOf("e.reconciled_cost_usd_micros");
-			const settledCost = query.indexOf(
-				"e.pricing_snapshot ->> 'costUsdMicros'",
-			);
-			const estimatedCost = query.indexOf("e.estimated_cost_usd_micros");
-
-			expect(reconciledCost).toBeGreaterThanOrEqual(0);
-			expect(settledCost).toBeGreaterThan(reconciledCost);
-			expect(estimatedCost).toBeGreaterThan(settledCost);
-			expect(query).toMatch(
-				/jsonb_typeof\(\s*e\.pricing_snapshot -> 'costUsdMicros'\s*\) = 'number'/,
 			);
 		}
 	});

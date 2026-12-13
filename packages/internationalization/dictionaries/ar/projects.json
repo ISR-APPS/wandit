@@ -6,6 +6,10 @@
 	"filterAll": "الكل",
 	"filterPublished": "منشورة",
 	"filterDrafts": "مسودات",
+	"filterAllKinds": "كل الأنواع",
+	"filterTemplates": "القوالب",
+	"filterKindLabel": "التصفية حسب النوع",
+	"filterStatusLabel": "التصفية حسب الحالة",
 	"emptyTitle": "لا توجد مشاريع بعد",
 	"emptyBody": "لا توجد مشاريع بعد — صِف صفحتك الأولى في الأعلى.",
 	"emptyCta": "اكتب أول وصف لك",
@@ -112,6 +116,7 @@
 		"micError": "تعذّر تفريغ الصوت. حاول مرة أخرى.",
 		"addMenuLabel": "إضافة سياق",
 		"addSkillLabel": "إضافة مهارة",
+		"addSkillHint": "أدلة توجّه الوكيل",
 		"attachLabel": "إرفاق",
 		"attachHint": "أرفق صورًا أو فيديوهات أو ملفات صوتية أو ملفات PDF أو مستندات أو جداول بيانات",
 		"connectApps": "ربط التطبيقات",
@@ -140,6 +145,10 @@
 			"desktop": {
 				"label": "تطبيق سطح مكتب",
 				"description": "لنظام Windows. تبقى البيانات على الحاسوب."
+			},
+			"desktop-electron": {
+				"label": "تطبيق سطح مكتب 2",
+				"description": "تجريبي. مبني بمحرك Electron."
 			}
 		},
 		"outputLabel": "المُخرَج",

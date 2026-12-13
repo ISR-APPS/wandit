@@ -1,12 +1,15 @@
 /**
  * Prompt box of the builder chat, a white card: the request tray slot, the
- * chips of the preview picks, the files, and the long pastes, the textarea,
- * then the add menu (a file or an image), the Plan chip, the model menu, the
- * credit estimate, dictation, and send. While the tray shows, send becomes
- * the answer pill of the tray.
- * Rendered by chat-pane.tsx. Calls `onSend` with the trimmed draft joined to
- * the pasted texts, and the uploaded files; a send that the API refuses puts
- * them back. Uploads and pastes go through the projects feature.
+ * chips of the preview picks, the files, and the long pastes, the textarea
+ * with its @-tag, then the sources menu (files, web search, deep search, and
+ * clone website for a web project; "@" opens it too), the Plan chip, the
+ * model menu with the thinking row inside (after the first turn, a lock chip
+ * with a Fast mode row too), the credit estimate, the context ring,
+ * dictation, and send. While the tray shows, send becomes the answer button
+ * of the tray. Rendered by chat-pane.tsx. Calls `onSend` with the trimmed
+ * draft joined to the pasted texts, the uploaded files, and the tag; a send
+ * that the API refuses puts them back. Uploads and pastes go through the
+ * projects feature.
  */
 
 import { ArrowUpIcon } from "@phosphor-icons/react/ArrowUp";
@@ -14,24 +17,11 @@ import { ArticleIcon } from "@phosphor-icons/react/Article";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { FileTextIcon } from "@phosphor-icons/react/FileText";
-import { ImageIcon } from "@phosphor-icons/react/Image";
 import { MicrophoneIcon } from "@phosphor-icons/react/Microphone";
-import { PaperclipIcon } from "@phosphor-icons/react/Paperclip";
-import { PlusIcon } from "@phosphor-icons/react/Plus";
 import { StopIcon } from "@phosphor-icons/react/Stop";
 import { XIcon } from "@phosphor-icons/react/X";
-import {
-	ATTACHMENT_MEDIA_TYPES,
-	builderMessageMaxLength,
-	type PreviewTarget,
-} from "@wandit/contracts";
+import { builderMessageMaxLength, type PreviewTarget } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuTrigger,
-} from "@wandit/ui/components/dropdown-menu";
 import { Textarea } from "@wandit/ui/components/textarea";
 import { cn } from "@wandit/ui/lib/utils";
 import type { FileUIPart } from "ai";
@@ -48,9 +38,9 @@ import { toast } from "sonner";
 
 import { Spark } from "@/components/logo";
 import {
-	ATTACHMENT_ACCEPT,
 	AttachmentUploadError,
 	attachmentMaxBytesFor,
+	BUILDER_ATTACHMENT_ACCEPT,
 	describePastedText,
 	joinPastedText,
 	type PastedText,
@@ -60,18 +50,27 @@ import {
 } from "@/features/projects";
 import { formatNumber, type TranslationKey, useTranslation } from "@/lib/i18n";
 import type { SendBuilderMessageInput } from "../../api/app-builder.services";
+import type { ContextUsage } from "../../lib/turn-parts";
 import type { BuilderModelPick } from "../../lib/use-builder-model-pick";
-import { BuilderModelPicker, PROMPT_CHIP_CLASS } from "../builder-model-picker";
+import { BuilderModelPicker } from "../builder-model-picker";
 import { PlanModeToggle } from "../plan-mode-toggle";
 import { IconAction } from "../shell/top-bar";
+import { ContextRing } from "./context-ring";
+import { type ModelLock, ModelLockChip } from "./model-lock-chip";
+import {
+	canSendWithAction,
+	InlineActionTag,
+	PromptSourcesMenu,
+	usePromptSources,
+} from "./prompt-sources-menu";
 import { TargetChip } from "./target-chip";
 
 /**
- * The answer button that replaces the send circle while the request tray
+ * The answer button that replaces the send button while the request tray
  * shows. lib/use-request-tray.ts builds it.
  */
 export type ComposerSubmitOverride = {
-	/** Pill text, for example "Choose this option". */
+	/** Button text, for example "Choose this option". */
 	label: string;
 	/** True while the answer is incomplete; the empty draft does not decide it. */
 	disabled: boolean;
@@ -82,6 +81,7 @@ export type ComposerSubmitOverride = {
 	onSubmit: (text: string) => Promise<boolean>;
 };
 
+/** Props of the chat prompt box. chat-pane.tsx passes them; most values come from the page. */
 export type ComposerProps = {
 	/** Credits the next turn holds, whole credits, from the estimate route or the running turn. Null hides the text. */
 	turnEstimateCredits: number | null;
@@ -106,15 +106,18 @@ export type ComposerProps = {
 	onPlanModeChange: (isPlanMode: boolean) => void;
 	/** The model menu state of the project, from useBuilderModelPick on the page. The menu locks and hides like the Plan chip. */
 	modelPick: BuilderModelPick;
+	/** The locked model of the open conversation, from the page through the chat pane. Null before the first turn. Set, the lock chip shows in place of the menu. */
+	modelLock: ModelLock | null;
+	/** True for a web project, from the page through the chat pane. The sources menu then lists "Clone website". */
+	canCloneSite: boolean;
+	/** How full the model context is, from contextUsageOf through the chat pane. Null renders no ring: no turn wrote a count yet. The ring hides while the tray shows. */
+	contextUsage: ContextUsage | null;
+	/** Creates an empty conversation and opens it, from the page. The context ring offers it near the limit. */
+	onCreateChat?: () => void;
 };
 
 /** The turn route takes at most 6 attachments per message (createTurnRequestSchema). */
 const MAX_FILES = 6;
-
-/** The image types of the upload allow-list, for the "Add an image" picker. */
-const IMAGE_ACCEPT = ATTACHMENT_MEDIA_TYPES.filter((type) =>
-	type.startsWith("image/"),
-).join(",");
 
 /** One file chip above the textarea. */
 type ComposerFile = {
@@ -142,15 +145,15 @@ const UPLOAD_ERROR_KEYS: Record<
 	failed: "projects.promptBox.attachments.failed",
 };
 
-// The send circle and the answer pill share the ember face, with a soft
-// ember (#d16022) glow. Disabled is a flat navy tint, not a faded ember: a
-// pale orange reads as "almost ready".
+// The send circle and the answer pill share the ember face (shadow-ember).
+// A press moves it down 1 px. Disabled is a flat navy tint, not a faded
+// ember: a pale orange reads as "almost ready".
 const SEND_CLASS =
-	"rounded-full bg-primary text-primary-foreground shadow-[0_1px_0_rgb(11_16_51/0.08),0_4px_12px_-4px_rgb(209_96_34/0.55)] transition-colors duration-150 hover:bg-ember-deep disabled:bg-night/10 disabled:text-night/35 disabled:opacity-100 disabled:shadow-none dark:hover:bg-primary/90 dark:disabled:bg-white/10 dark:disabled:text-foreground/35";
+	"rounded-full bg-primary text-primary-foreground shadow-ember transition-[background-color,box-shadow,translate] duration-150 hover:bg-ember-deep active:translate-y-px disabled:bg-night/10 disabled:text-night/35 disabled:opacity-100 disabled:shadow-none dark:hover:bg-primary/90 dark:disabled:bg-white/10 dark:disabled:text-foreground/35";
 
 /**
  * The chat prompt box. Enter sends the trimmed draft joined to the pasted
- * texts, and the uploaded files. Shift+Enter adds a line. With `submitOverride` set, Enter and the pill
+ * texts, and the uploaded files. Shift+Enter adds a line. With `submitOverride` set, Enter and the button
  * answer the tray.
  */
 export function Composer({
@@ -166,6 +169,10 @@ export function Composer({
 	isPlanMode,
 	onPlanModeChange,
 	modelPick,
+	modelLock,
+	canCloneSite,
+	contextUsage,
+	onCreateChat,
 }: ComposerProps) {
 	const { t, locale } = useTranslation();
 	const [draft, setDraftState] = useState("");
@@ -186,7 +193,22 @@ export function Composer({
 	};
 	const [files, setFiles] = useState<ComposerFile[]>([]);
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const imageInputRef = useRef<HTMLInputElement>(null);
+	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	const sources = usePromptSources({
+		draft,
+		setDraft,
+		textareaRef,
+		canCloneSite,
+		filesBlockedReason:
+			files.length >= MAX_FILES
+				? t("appBuilder.chat.sourcesMenu.filesFull", { max: MAX_FILES })
+				: null,
+		onAddFiles: () => fileInputRef.current?.click(),
+		// A Plan turn has no capture tool, so the clone needs a build turn.
+		onPickClone: () => onPlanModeChange(false),
+	});
+	// The tray answer takes text only, so the tag waits, hidden, for the next message.
+	const action = submitOverride ? null : sources.action;
 	// The unmount cleanup reads the chips of the last render.
 	const filesRef = useRef(files);
 	useEffect(() => {
@@ -221,9 +243,11 @@ export function Composer({
 	// an empty draft. A message waits for its uploads.
 	const canSend = submitOverride
 		? !submitOverride.disabled && !isSending
-		: (message.length > 0 || readyParts.length > 0) &&
+		: canSendWithAction(action, message.length > 0, readyParts.length > 0) &&
 			!isUploading &&
 			!isSending;
+	// The tray answer button needs the room of the ring, like the room of the Plan chip.
+	const showsContextRing = contextUsage !== null && !submitOverride;
 	const tooLongText = t("projects.promptBox.attachments.textTooLong", {
 		max: formatNumber(builderMessageMaxLength, locale),
 	});
@@ -327,7 +351,12 @@ export function Composer({
 			});
 		} else {
 			const sentFiles = files;
-			void onSend({ text: message, files: readyParts }).then((isAccepted) => {
+			const sentAction = action;
+			void onSend({
+				text: message,
+				files: readyParts,
+				...(sentAction ? { action: sentAction } : {}),
+			}).then((isAccepted) => {
 				if (isAccepted) {
 					revokePreviews(sentFiles);
 					return;
@@ -336,15 +365,20 @@ export function Composer({
 				const restoredFiles = [...sentFiles, ...filesRef.current];
 				revokePreviews(restoredFiles.slice(MAX_FILES));
 				setFiles(restoredFiles.slice(0, MAX_FILES));
+				// A tag picked while the send waited is newer, so it stays.
+				sources.setAction((current) => current ?? sentAction);
 				restoreText();
 			});
 			setFiles([]);
+			sources.setAction(null);
 		}
 		setPastedTexts([]);
 		setDraft("");
 	}
 
 	function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+		// The open "@" menu takes Enter and the arrows; Backspace at the start removes the tag.
+		if (!submitOverride && sources.handleKeyDown(event)) return;
 		// Enter sends. Shift+Enter, and Enter that ends an IME composition, insert a newline.
 		if (
 			event.key !== "Enter" ||
@@ -364,11 +398,16 @@ export function Composer({
 	);
 
 	return (
-		// The ember ring shows while any control of the card has focus.
-		<div className="flex flex-col overflow-hidden rounded-[22px] border border-night/[0.08] bg-white shadow-[0_1px_0_rgb(11_16_51/0.04),0_12px_32px_-20px_rgb(11_16_51/0.35)] transition-[box-shadow,border-color] duration-200 focus-within:border-ember/40 focus-within:ring-[3px] focus-within:ring-ember/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:shadow-none dark:focus-within:border-spark/40 dark:focus-within:ring-spark/15">
+		// At rest, two navy shadows lift the card: a contact line and a short drop.
+		// While a control of the card has focus, the border turns ember and a 3 px
+		// ember ring shows. An ember aura then replaces the two navy shadows.
+		// Dark mode uses the spark for the border, the ring, and the aura.
+		// The chat column clips the aura at its bottom edge.
+		// That edge is 16 px under the card, or lower when the cost line shows.
+		<div className="flex flex-col overflow-hidden rounded-[24px] border border-night/[0.1] bg-white shadow-[0_1px_2px_rgb(11_16_51/0.05),0_10px_28px_-14px_rgb(11_16_51/0.22)] transition-[box-shadow,border-color] duration-200 focus-within:border-ember/40 focus-within:shadow-[0_14px_36px_-14px_rgb(209_96_34/0.5)] focus-within:ring-[3px] focus-within:ring-ember/15 dark:border-white/[0.1] dark:bg-white/[0.05] dark:shadow-none dark:focus-within:border-spark/40 dark:focus-within:shadow-[0_14px_40px_-14px_rgb(250_171_63/0.35)] dark:focus-within:ring-spark/15">
 			{topSlot}
-			{/* The padding sits here, not on the card, so the tray reaches the card edges. */}
-			<div className="flex flex-col px-3 pt-3 pb-2.5">
+			{/* The padding sits here, not on the card, so the tray reaches the card edges. The tag floats in this box. */}
+			<div className="relative flex flex-col px-3.5 pt-3.5 pb-3">
 				{targets.length > 0 ? (
 					<div className="mx-1 mb-1.5 flex flex-wrap gap-1.5">
 						{targets.map((target, index) => (
@@ -405,83 +444,98 @@ export function Composer({
 						))}
 					</div>
 				) : null}
+				{action ? (
+					<InlineActionTag
+						action={action}
+						textareaRef={textareaRef}
+						onRemove={() => sources.setAction(null)}
+					/>
+				) : null}
 				{/* The kit textarea grows with its content (field-sizing), so no resize code here. */}
 				<Textarea
+					ref={textareaRef}
 					rows={1}
 					// The turn route refuses a longer message or typed answer.
 					maxLength={builderMessageMaxLength}
-					dir="auto"
+					// With a tag, the text takes the UI side, like the tag (InlineActionTag).
+					dir={action ? undefined : "auto"}
 					value={draft}
 					placeholder={placeholder}
 					disabled={isSending}
-					onChange={(event) => setDraft(event.target.value)}
+					onChange={(event) => {
+						setDraft(event.target.value);
+						if (!submitOverride) {
+							sources.trackDraft(
+								event.target.value,
+								event.target.selectionStart,
+							);
+						}
+					}}
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
-					className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent px-1 py-1.5 font-sans text-[15px] text-night leading-[1.5] caret-ember shadow-none placeholder:text-night/40 focus-visible:ring-0 disabled:opacity-60 dark:bg-transparent dark:text-foreground dark:caret-spark dark:placeholder:text-foreground/40"
+					className="max-h-40 min-h-[52px] resize-none border-0 bg-transparent px-1 py-1.5 font-sans text-[15px] text-night leading-[1.5] caret-ember shadow-none placeholder:text-night/40 focus-visible:ring-0 disabled:opacity-60 dark:bg-transparent dark:text-foreground dark:caret-spark dark:placeholder:text-foreground/40"
 				/>
 				<input
 					ref={fileInputRef}
 					type="file"
 					multiple
-					accept={ATTACHMENT_ACCEPT}
+					accept={BUILDER_ATTACHMENT_ACCEPT}
 					onChange={addFiles}
 					className="hidden"
 				/>
-				<input
-					ref={imageInputRef}
-					type="file"
-					multiple
-					accept={IMAGE_ACCEPT}
-					onChange={addFiles}
-					className="hidden"
-				/>
-				<div className="mt-1 flex items-center gap-1.5">
-					<DropdownMenu>
-						<IconAction label={t("appBuilder.chat.addContext")}>
-							<DropdownMenuTrigger asChild>
-								<Button
-									variant="outline"
-									size="icon-sm"
-									disabled={files.length >= MAX_FILES}
-									className={cn(
-										PROMPT_CHIP_CLASS,
-										"text-night dark:text-foreground",
-									)}
-								>
-									<PlusIcon weight="bold" className="size-4" aria-hidden />
-								</Button>
-							</DropdownMenuTrigger>
-						</IconAction>
-						<DropdownMenuContent align="start" sideOffset={8} className="w-60">
-							<DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
-								<PaperclipIcon weight="duotone" aria-hidden />
-								{t("appBuilder.chat.attach")}
-							</DropdownMenuItem>
-							<DropdownMenuItem onSelect={() => imageInputRef.current?.click()}>
-								<ImageIcon weight="duotone" aria-hidden />
-								{t("appBuilder.chat.attachImage")}
-							</DropdownMenuItem>
-						</DropdownMenuContent>
-					</DropdownMenu>
-					{/* The tray answer pill needs this room. The answers keep the mode and the model; the skip X shows the chips again. */}
+				{/* The row is a size container: the estimate reads the row width below. */}
+				<div className="@container mt-1 flex items-center gap-1.5">
+					{/* The tray answer button needs this room. The answers keep the mode and the model; the skip X shows the chips again. */}
 					{submitOverride ? null : (
 						<>
+							<PromptSourcesMenu sources={sources} />
 							<PlanModeToggle
 								isPlanMode={isPlanMode}
-								onPlanModeChange={onPlanModeChange}
+								onPlanModeChange={(isOn) => {
+									// A Plan turn has no capture tool, so Plan Mode drops a clone tag.
+									if (isOn && sources.action?.kind === "clone_site") {
+										sources.setAction(null);
+									}
+									onPlanModeChange(isOn);
+								}}
 								disabled={isSending}
+								// A row under 380 px shows only the icon, so the ring, dictation, and
+								// send fit in the default 400 px column. The tooltip and the screen
+								// reader still give the name.
+								labelClassName="@max-[380px]:sr-only"
 							/>
-							<BuilderModelPicker pick={modelPick} disabled={isSending} />
+							{/* Product rule: after its first turn, a conversation keeps its model tier. */}
+							{modelLock === null ? (
+								<BuilderModelPicker pick={modelPick} disabled={isSending} />
+							) : (
+								<ModelLockChip
+									pick={modelPick}
+									lock={modelLock}
+									onCreateChat={onCreateChat}
+								/>
+							)}
 						</>
 					)}
-					{turnEstimateCredits !== null ? (
-						<span className="ms-auto flex items-center gap-1 whitespace-nowrap font-grotesk text-[12px] text-night/50 tabular-nums dark:text-foreground/50">
-							<Spark className="size-3 text-spark" />
-							{t("appBuilder.chat.estimate", { count: turnEstimateCredits })}
-						</span>
-					) : (
-						<span className="ms-auto" />
-					)}
+					{/* The auto margin pushes the estimate, the ring, dictation, and send to the end of the row. */}
+					<span className="ms-auto">
+						{turnEstimateCredits !== null ? (
+							<span
+								className={cn(
+									"items-center gap-1 whitespace-nowrap font-grotesk text-[12px] text-night/50 tabular-nums dark:text-foreground/50",
+									// A row under 420 px cannot hold the estimate and the ring, so the ring shows alone.
+									// A 420 px row is a chat column of about 498 px. The default 400 px column shows no estimate with the ring.
+									// LIMIT: the row fits from a chat column of about 345 px (380 px with the Fast mark), and about 18 px more with the brain mark. Upgrade: a larger CHAT_PANEL_MIN_WIDTH.
+									showsContextRing ? "@min-[420px]:flex hidden" : "flex",
+								)}
+							>
+								<Spark className="size-3 text-spark" />
+								{t("appBuilder.chat.estimate", { count: turnEstimateCredits })}
+							</span>
+						) : null}
+					</span>
+					{showsContextRing ? (
+						<ContextRing usage={contextUsage} onCreateChat={onCreateChat} />
+					) : null}
 					{dictation.supported ? (
 						<IconAction label={dictationLabel}>
 							<Button
@@ -524,7 +578,7 @@ export function Composer({
 							onClick={send}
 							className={cn(
 								SEND_CLASS,
-								"h-9 min-w-0 shrink gap-1.5 px-3.5 font-grotesk font-semibold text-[13px] has-[>svg]:px-3.5",
+								"h-8 min-w-0 shrink gap-1.5 px-3.5 font-grotesk font-medium text-[13px] has-[>svg]:px-3.5",
 							)}
 						>
 							<CheckIcon weight="bold" className="size-3.5" aria-hidden />
@@ -533,7 +587,7 @@ export function Composer({
 					) : (
 						<IconAction label={t("appBuilder.chat.send")}>
 							<Button
-								size="icon"
+								size="icon-sm"
 								disabled={!canSend}
 								onClick={send}
 								className={SEND_CLASS}

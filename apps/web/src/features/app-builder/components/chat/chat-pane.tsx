@@ -1,31 +1,38 @@
 /**
- * The chat column of the app builder. It has no card and lies on the sand
- * desk. The header shows the title, the dev view switch in local dev, and
- * the collapse button; a running turn adds a "Building" or "Planning" chip
- * and a Stop pill. Below sit the message list, one status line while a
+ * The chat column of the app builder. It has no card and lies on the
+ * desk. The header shows the conversation switcher, the dev view switch in
+ * local dev, and the collapse button; a running turn adds a "Building" or
+ * "Planning" chip and a Stop pill. While another conversation holds the
+ * project, the send locks and a strip above the composer opens that
+ * conversation. Below sit the message list, one status line while a
  * turn runs, an alert row (`errorText`), and the composer. The list has a
  * "Load earlier messages" button while older pages exist. The alert row
  * shows a refused send or a lost stream. It has a Reconnect button when
  * `onReconnect` is set.
  * When the agent asks the user something, the request tray opens on top of
- * the composer. While the payer has no credits, the send locks and a
+ * the composer. While the payer has no credits or needs the Starter pass, the send locks and a
  * strip shows above the composer: the upgrade strip when the payer is the
- * active workspace, else a note to ask the owner. While GitHub has commits
+ * active workspace, else a note to ask the owner. While the host applies a
+ * starter template, the send locks and a hint shows there. While GitHub has commits
  * that the project did not pull, a GitHub strip with Update shows above the
  * composer too. A project viewer gets a note instead of the composer, no
  * Stop, no Retry, no GitHub strip, and no card actions.
  * A failed last reply gets a Retry button that sends its user message
  * again, except a stop on the daily AI limit, and while the payer has no
  * credits. The plan card's
- * "Build this plan" sends a build turn. The other sends carry no mode. The
+ * "Build this plan" sends a build turn, and Retry of a failed security scan
+ * sends a scan. A follow-up idea under the last finished reply sends like
+ * the composer. The other sends carry no mode. The
  * thread hook then uses the Plan toggle. An approval answer is always a
  * build. In the production view, the live
  * reply shows only as the status line. Under the composer, a line shows the
  * full cost of the chat after its first turn. Rendered by
  * pages/app-builder-page.tsx, which owns the thread hook, the model pick,
- * the chat cost, the GitHub pull, and the details panel. Renders
- * chat-message.tsx, working-row.tsx, composer.tsx, chat-cost-line.tsx,
- * github-update-banner.tsx, and the request tray.
+ * the chat cost, the GitHub pull, the conversation list, and the details
+ * panel. The page gives the pane a new React key for each conversation.
+ * The draft, the files, the tray, and the scroll state then start again.
+ * Renders chat-switcher.tsx, chat-message.tsx, working-row.tsx, composer.tsx,
+ * chat-cost-line.tsx, github-update-banner.tsx, and the request tray.
  */
 
 import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
@@ -33,9 +40,12 @@ import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
 import { StopIcon } from "@phosphor-icons/react/Stop";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import {
+	type BuilderTurnAction,
 	type ChatCostResponse,
 	DAILY_CAP_TURN_ERROR_CODE,
+	MEMBER_LIMIT_TURN_ERROR_CODE,
 	type PreviewTarget,
+	type ProjectChat,
 	type TurnQuestionAnswer,
 	type TurnStreamPhase,
 } from "@wandit/contracts";
@@ -49,7 +59,11 @@ import { OutOfCreditsBanner, useOutOfCredits } from "@/features/credits";
 import { useTranslation } from "@/lib/i18n";
 import type { SendBuilderMessageInput } from "../../api/app-builder.services";
 import type { BuilderMessage } from "../../api/dto";
-import { isActivityPart, liveStatusOf } from "../../lib/turn-parts";
+import {
+	type ContextUsage,
+	isActivityPart,
+	liveStatusOf,
+} from "../../lib/turn-parts";
 import { useAutoScroll } from "../../lib/use-auto-scroll";
 import type { BuilderModelPick } from "../../lib/use-builder-model-pick";
 import { type TrayQuestion, useRequestTray } from "../../lib/use-request-tray";
@@ -57,9 +71,11 @@ import { SegmentedControl } from "../shell/segmented-control";
 import { IconAction, TOOLBAR_ICON_BUTTON_CLASS } from "../shell/top-bar";
 import { ChatCostLine } from "./chat-cost-line";
 import { ChatMessageView } from "./chat-message";
+import { ChatSwitcher } from "./chat-switcher";
 import { Composer } from "./composer";
 import { GithubUpdateBanner } from "./github-update-banner";
-import { CARD_SECONDARY_PILL_CLASS } from "./message-card";
+import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
+import type { ModelLock } from "./model-lock-chip";
 import { RequestTray } from "./request-tray/request-tray";
 import { TrayReveal } from "./request-tray/tray-reveal";
 import { WorkingRow } from "./working-row";
@@ -80,12 +96,19 @@ export type ChatPaneProps = {
 	 * payer: the pane then reads the pool of the active workspace, as before.
 	 */
 	payerOutOfCredits: boolean | undefined;
+	/**
+	 * True when the paying pool must buy the Starter pass first, from the `payer` field of the
+	 * turn estimate. Undefined when an older API sends no payer: the pane then reads the active workspace pool.
+	 */
+	payerStarterPassRequired: boolean | undefined;
 	/** True when the paying pool is the active workspace pool. Only then the upgrade strip can sell the credits that unlock the send. */
 	isPayerActiveWorkspace: boolean;
 	/** Removes the target at this index of `targets`. */
 	onRemoveTarget: (index: number) => void;
 	/** True while a turn runs. Locks the composer and shows the status line. */
 	isSending: boolean;
+	/** True while the host applies the starter template of the project, from the page. Locks the composer and shows a hint above it. */
+	isStarterTemplateApplying: boolean;
 	/** Phase of the running turn, from useBuilderThread. With `isFirstTurn` it picks the status line label before the reply has steps. */
 	phase: TurnStreamPhase | null;
 	/** True on the first turn of the project, null while the history loads. From useBuilderThread. Picks the preparation lines. */
@@ -98,8 +121,18 @@ export type ChatPaneProps = {
 	onChangeDeveloperView: ((isDeveloperView: boolean) => void) | null;
 	/** Opens the details panel of one assistant reply. The summary line and the status line call it. */
 	onOpenActivity: (messageId: string) => void;
-	/** False until the project chat id resolves and the history loads or fails. Locks the composer together with `isSending`. */
+	/** False until a conversation is open and its history loads or fails. Locks the composer together with `isSending`. */
 	isReady: boolean;
+	/** Conversations of the project, the most recent activity first. From the conversation list query of the page; empty while it loads. */
+	chats: readonly ProjectChat[];
+	/** Id of the open conversation, a row of `chats`. Undefined while the list loads. */
+	openChatId: string | undefined;
+	/** Id of the conversation that holds the project, from useBuilderThread; null when none holds it. Another id than `openChatId` locks the send. */
+	busyChatId: string | null;
+	/** Opens one conversation. The page writes its id to `?chat=`. */
+	onOpenChat: (chatId: string) => void;
+	/** Creates an empty conversation and opens it. Absent for a project viewer. */
+	onCreateChat?: () => void;
 	/** Sends one turn. Resolves false when the API admitted no turn; the composer then gets the draft back. */
 	onSend: (input: SendBuilderMessageInput) => Promise<boolean>;
 	/** Sends an approval card decision; the pane drops it while a turn runs. */
@@ -110,6 +143,8 @@ export type ChatPaneProps = {
 		answers: TurnQuestionAnswer[];
 		/** Files of a typed message that also answers a skipped round. */
 		files?: FileUIPart[];
+		/** The @-tag of that typed message. */
+		action?: BuilderTurnAction;
 	}) => Promise<boolean>;
 	/**
 	 * State of the Plan toggle, from useBuilderThread. While a turn runs, it
@@ -120,8 +155,14 @@ export type ChatPaneProps = {
 	onPlanModeChange: (isPlanMode: boolean) => void;
 	/** The model menu state of the project, from useBuilderModelPick. The composer shows the menu next to the Plan chip. */
 	modelPick: BuilderModelPick;
+	/** The locked model of the open conversation, made by the page. Null before its first turn. Set, the composer shows a lock chip, not the menu. */
+	modelLock: ModelLock | null;
+	/** True for a web project, from `project.kind` in the page. The sources menu of the composer then lists "Clone website". */
+	canCloneSite: boolean;
 	/** The full cost of the chat, from the chat cost query of the page. Absent while it loads or after it failed: the line hides. */
 	chatCost?: ChatCostResponse;
+	/** How full the model context is, from useBuilderThread. The composer shows it as a ring; null shows no ring. */
+	contextUsage: ContextUsage | null;
 	/** Stops the running turn. The Stop button shows only while `isSending`. */
 	onCancel: () => void;
 	/** Sentence of the last rejected send or lost stream, or null. Shown as an alert under the list. */
@@ -132,6 +173,8 @@ export type ChatPaneProps = {
 	onCollapse: () => void;
 	/** Opens the Secrets panel from a step row. Absent while the Cloud panels are off. */
 	onOpenSecrets?: () => void;
+	/** Opens the Security panel from the card of a `security_scan` turn. */
+	onOpenSecurityReport: () => void;
 	/** True while the stored chat has an older page. Shows the "Load earlier messages" button. From useBuilderThread. */
 	hasOlderMessages: boolean;
 	/** True while the older page loads. Disables the button. */
@@ -162,9 +205,11 @@ export function ChatPane({
 	targets,
 	isReadOnly,
 	payerOutOfCredits,
+	payerStarterPassRequired,
 	isPayerActiveWorkspace,
 	onRemoveTarget,
 	isSending,
+	isStarterTemplateApplying,
 	phase,
 	isFirstTurn,
 	liveMessageId,
@@ -172,18 +217,27 @@ export function ChatPane({
 	onChangeDeveloperView,
 	onOpenActivity,
 	isReady,
+	chats,
+	openChatId,
+	busyChatId,
+	onOpenChat,
+	onCreateChat,
 	onSend,
 	onDecideApproval,
 	onAnswerQuestions,
 	isPlanMode,
 	onPlanModeChange,
 	modelPick,
+	modelLock,
+	canCloneSite,
 	chatCost,
+	contextUsage,
 	onCancel,
 	errorText,
 	onReconnect,
 	onCollapse,
 	onOpenSecrets,
+	onOpenSecurityReport,
 	hasOlderMessages,
 	isLoadingOlderMessages,
 	onLoadOlderMessages,
@@ -204,13 +258,27 @@ export function ChatPane({
 	const lastMessageId = messages.at(-1)?.id;
 	// The balance of the active workspace. An older API sends no payer state,
 	// and then this pool counts, as before sharing.
-	const { outOfCredits: isActivePoolEmpty } = useOutOfCredits();
+	const activePool = useOutOfCredits();
 	// A shared project can bill another pool than the active workspace (workspaces-sharing.md 4).
-	const outOfCredits = payerOutOfCredits ?? isActivePoolEmpty;
-	// False for a viewer, while a turn runs, the chat is not ready, or the
-	// payer has no credits: a send then only gets a 403 or a 402. The
-	// composer and the plan card button lock on it.
-	const canSend = !isReadOnly && !isSending && isReady && !outOfCredits;
+	const starterPassRequired =
+		payerStarterPassRequired ?? activePool.starterPassRequired;
+	// Product rule: a pool with no Starter pass cannot spend, so its credits do not unlock the send.
+	const outOfCredits =
+		(payerOutOfCredits ?? activePool.outOfCredits) || starterPassRequired;
+	// Product rule: one conversation at a time uses the project. The API
+	// refuses a turn of this conversation while another one holds it.
+	const otherBusyChatId = busyChatId === openChatId ? null : busyChatId;
+	// False for a viewer, while a turn runs, the chat is not ready, the payer
+	// has no credits, another conversation holds the project, or the host
+	// applies a starter template: a send then only gets a 403, a 402, or a 409.
+	// The composer and the plan card button lock on it.
+	const canSend =
+		!isReadOnly &&
+		!isSending &&
+		isReady &&
+		!outOfCredits &&
+		otherBusyChatId === null &&
+		!isStarterTemplateApplying;
 	// Retry is a send too, so it locks on the same rule.
 	const retryInput = canSend ? retryInputOf(messages) : null;
 
@@ -252,13 +320,20 @@ export function ChatPane({
 
 	return (
 		<div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
-			<div className="flex h-12 shrink-0 items-center gap-2 border-night/[0.08] border-b ps-5 pe-2 dark:border-white/[0.08]">
-				<h2 className="font-grotesk font-semibold text-[15px] text-night dark:text-foreground">
-					{t("appBuilder.chat.title")}
+			<div className="flex h-12 shrink-0 items-center gap-2 ps-5 pe-2">
+				{/* min-w-0 lets the switcher shrink and cut its title, so the chip and Stop stay in a 320 px column. */}
+				<h2 className="flex min-w-0">
+					<ChatSwitcher
+						chats={chats}
+						openChatId={openChatId}
+						busyChatId={busyChatId}
+						onOpenChat={onOpenChat}
+						onCreateChat={onCreateChat}
+					/>
 				</h2>
 				{isSending ? (
 					// No role="status" here: the status line in the list already announces the turn.
-					<span className="flex h-6 items-center gap-1.5 rounded-full bg-ember/[0.1] px-2.5 font-grotesk font-medium text-[12px] text-ember-text dark:bg-spark/[0.12]">
+					<span className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-ember/[0.1] px-2.5 font-grotesk font-medium text-[12px] text-ember-text dark:bg-spark/[0.12]">
 						<span
 							aria-hidden
 							className="size-1.5 animate-pulse-soft rounded-full bg-ember motion-reduce:animate-none dark:bg-spark"
@@ -270,7 +345,7 @@ export function ChatPane({
 						)}
 					</span>
 				) : null}
-				<span className="ms-auto flex items-center gap-1">
+				<span className="ms-auto flex shrink-0 items-center gap-1">
 					{onChangeDeveloperView !== null ? (
 						<SegmentedControl
 							className="me-1"
@@ -295,7 +370,7 @@ export function ChatPane({
 							variant="outline"
 							size="sm"
 							onClick={onCancel}
-							className="h-8 gap-1.5 border-night/25 bg-transparent px-3 font-grotesk font-medium text-[13px] text-night hover:bg-night/[0.05] hover:text-night has-[>svg]:px-3 dark:border-white/25 dark:bg-transparent dark:text-foreground dark:hover:bg-white/[0.06] dark:hover:text-foreground"
+							className="h-8 gap-1.5 border-night/[0.12] bg-white px-3 font-grotesk font-medium text-[13px] text-night hover:bg-night/[0.04] hover:text-night has-[>svg]:px-3 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground"
 						>
 							<StopIcon weight="fill" className="size-3.5" aria-hidden />
 							{t("appBuilder.chat.stop")}
@@ -357,6 +432,7 @@ export function ChatPane({
 							isDeveloperView={isDeveloperView}
 							onOpenActivity={onOpenActivity}
 							onOpenSecrets={onOpenSecrets}
+							onOpenSecurityReport={onOpenSecurityReport}
 							onRetry={
 								message.id === lastMessageId && retryInput !== null
 									? () => onSend(retryInput)
@@ -381,6 +457,15 @@ export function ChatPane({
 									: null
 							}
 							trayQuestionKey={tray.questionKey}
+							// Product rule: the ideas show only under the last reply, once it ended
+							// and waits for nothing, while the user can send. Like the composer: no mode.
+							onSendFollowUp={
+								message.id === lastMessageId &&
+								canSend &&
+								isSettledReply(message)
+									? (text) => void onSend({ text, files: [] })
+									: undefined
+							}
 						/>
 					))}
 					{isSending ? (
@@ -419,7 +504,7 @@ export function ChatPane({
 								variant="outline"
 								size="sm"
 								onClick={() => void onReconnect()}
-								className={cn("mt-2", CARD_SECONDARY_PILL_CLASS)}
+								className={cn("mt-2", CARD_SECONDARY_BUTTON_CLASS)}
 							>
 								<ArrowsClockwiseIcon weight="bold" aria-hidden />
 								{t("appBuilder.chat.reconnect")}
@@ -443,19 +528,56 @@ export function ChatPane({
 				{/* The strip sits above the composer and does not wrap it. The banner
 				changes its root element when `active` flips, so a wrapped composer
 				remounts and loses its draft and files. */}
-				{isReadOnly || !outOfCredits ? null : isPayerActiveWorkspace ? (
-					<OutOfCreditsBanner active className="mb-2">
-						{null}
-					</OutOfCreditsBanner>
-				) : (
-					// Credits bought here go to the active workspace, which does not pay for this project.
+				{/* A viewer cannot send, so a viewer sees no lock strip. */}
+				{/* The busy strip wins over the credit strip: credits do not unlock this send. */}
+				{!isReadOnly && otherBusyChatId !== null ? (
+					<div
+						role="status"
+						className="mb-2 flex min-h-9 items-center gap-2 rounded-[1.25rem] bg-primary/10 py-1 ps-4 pe-1.5"
+					>
+						<p className="min-w-0 flex-1 font-medium text-xs">
+							{t("appBuilder.chat.conversations.busy")}
+						</p>
+						<Button
+							type="button"
+							size="sm"
+							className="h-7 shrink-0 rounded-full px-3 text-xs"
+							onClick={() => onOpenChat(otherBusyChatId)}
+						>
+							{t("appBuilder.chat.conversations.open")}
+						</Button>
+					</div>
+				) : !isReadOnly && outOfCredits ? (
+					isPayerActiveWorkspace ? (
+						<OutOfCreditsBanner
+							active
+							starterPassRequired={starterPassRequired}
+							className="mb-2"
+						>
+							{null}
+						</OutOfCreditsBanner>
+					) : (
+						// Credits bought here go to the active workspace, which does not pay for this project.
+						<p
+							role="status"
+							className="mb-2 rounded-[1.25rem] bg-primary/10 px-4 py-2 text-xs"
+						>
+							{t(
+								starterPassRequired
+									? "appBuilder.chat.payerStarterPassRequired"
+									: "sharing.credits.payerEmpty",
+							)}
+						</p>
+					)
+				) : isStarterTemplateApplying ? (
+					// The preview says what happens. This line says why the composer does not send.
 					<p
 						role="status"
-						className="mb-2 rounded-[1.25rem] bg-primary/10 px-4 py-2 text-xs"
+						className="mb-2 rounded-[1.25rem] bg-spark/[0.14] px-4 py-2 text-night text-xs dark:bg-spark/[0.12] dark:text-foreground"
 					>
-						{t("sharing.credits.payerEmpty")}
+						{t("templates.composerHint")}
 					</p>
-				)}
+				) : null}
 				{isReadOnly ? (
 					<p className="rounded-[1.25rem] border border-night/[0.1] px-4 py-3 font-sans text-[13px] text-night/60 dark:border-white/[0.1] dark:text-foreground/60">
 						{t("sharing.readOnly.composer")}
@@ -465,9 +587,10 @@ export function ChatPane({
 						turnEstimateCredits={turnEstimateCredits}
 						targets={targets}
 						onRemoveTarget={onRemoveTarget}
-						// The composer also locks while the chat id and the history load,
-						// and while the payer has no credits. A send without the id drops
-						// the turn; a send before the history puts the reply above it.
+						// The composer also locks while the conversation and its history
+						// load, while the payer has no credits, and while another
+						// conversation holds the project. A send without the id drops the
+						// turn; a send before the history puts the reply above it.
 						isSending={!canSend}
 						onSend={(input) => {
 							// A plain message after the skip X also answers the skipped
@@ -479,6 +602,7 @@ export function ChatPane({
 										message: input.text,
 										answers,
 										files: input.files,
+										action: input.action,
 									});
 						}}
 						onDraftChange={setDraft}
@@ -486,6 +610,10 @@ export function ChatPane({
 						isPlanMode={isPlanMode}
 						onPlanModeChange={onPlanModeChange}
 						modelPick={modelPick}
+						modelLock={modelLock}
+						canCloneSite={canCloneSite}
+						contextUsage={contextUsage}
+						onCreateChat={onCreateChat}
 						submitOverride={tray.submit}
 						topSlot={
 							<MotionConfig reducedMotion="user">
@@ -517,13 +645,34 @@ export function ChatPane({
 }
 
 /**
+ * True for a reply that ended and waits for nothing: no error, no stop, and
+ * no open question, approval, or plan card.
+ */
+function isSettledReply(message: BuilderMessage): boolean {
+	return (
+		message.role === "assistant" &&
+		!message.parts.some(
+			(part) =>
+				part.type === "data-error" ||
+				part.type === "data-stopped" ||
+				((part.type === "data-question" ||
+					part.type === "data-approval" ||
+					part.type === "data-plan") &&
+					part.data.isOpen),
+		)
+	);
+}
+
+/**
  * The message that the Retry button of the last reply sends again, or null.
  * The last reply must hold an error, and the message before it must be the
  * user message of that turn. An approval answer has no user bubble, so its
  * failed reply gets no Retry. A stopped turn has no error: no Retry either.
- * The daily AI limit gets no Retry: a resend fails until 00:00 UTC. A stop
- * on no credits gets Retry only after a top-up: until then `canSend` hides
- * it, and the out-of-credits banner owns the upgrade action.
+ * The daily AI limit gets no Retry: a resend fails until 00:00 UTC. The
+ * monthly member limit gets no Retry: a resend fails until an admin raises
+ * the limit. A stop on no credits gets Retry only after a top-up: until then `canSend` hides
+ * it, and the out-of-credits banner owns the upgrade action. A failed
+ * security scan sends `mode: "security_scan"` again.
  */
 function retryInputOf(
 	messages: readonly BuilderMessage[],
@@ -534,7 +683,11 @@ function retryInputOf(
 	// Every other failure can be sent again, also a stop on a project credit
 	// cap: the agent then continues from the committed files.
 	const error = reply.parts.find((part) => part.type === "data-error");
-	if (error === undefined || error.data.code === DAILY_CAP_TURN_ERROR_CODE) {
+	if (
+		error === undefined ||
+		error.data.code === DAILY_CAP_TURN_ERROR_CODE ||
+		error.data.code === MEMBER_LIMIT_TURN_ERROR_CODE
+	) {
 		return null;
 	}
 	return {
@@ -544,5 +697,12 @@ function retryInputOf(
 		files: userMessage.parts.filter(
 			(part): part is FileUIPart => part.type === "file",
 		),
+		// The @-tag goes again too, so a failed clone retries as a clone.
+		action: userMessage.parts.find((part) => part.type === "data-action")?.data,
+		// A failed scan retries as a scan. With no mode, the toggle makes it a
+		// build turn with write tools. Other modes keep the toggle: a build approves an open plan.
+		...(error.data.mode === "security_scan"
+			? { mode: "security_scan" as const }
+			: {}),
 	};
 }

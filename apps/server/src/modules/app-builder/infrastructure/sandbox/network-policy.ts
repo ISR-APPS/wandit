@@ -27,8 +27,9 @@ export const SANDBOX_DENIED_RANGES = [
  * Hosts every sandbox may reach, independent of the project.
  * `registry.npmjs.org`: `pnpm install` at template init and inside turns.
  * `fonts.googleapis.com`, `fonts.gstatic.com`: fonts the template loads.
- * `api.stripe.com`, `api.resend.com`, `maps.googleapis.com`,
- * `api.openai.com`: the connectors a generated app can wire up.
+ * `maps.googleapis.com`: map embeds and tiles.
+ * Third-party API hosts (`api.stripe.com`, `api.resend.com`, `api.openai.com`)
+ * require per-project approval through `request_network_host` or connectors.
  * No `*.supabase.co` (WANDIT-283): it also reaches a Supabase project of an
  * attacker. `buildNetworkPolicy` adds only the project's own backend host.
  */
@@ -36,10 +37,7 @@ export const GLOBAL_ALLOWED_HOSTS = [
 	"registry.npmjs.org",
 	"fonts.googleapis.com",
 	"fonts.gstatic.com",
-	"api.stripe.com",
-	"api.resend.com",
 	"maps.googleapis.com",
-	"api.openai.com",
 ] as const;
 
 /**

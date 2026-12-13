@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DesktopBuildRunnerError } from "../../domain/ports/desktop-build-runner";
 import { GithubDesktopBuildRunner } from "./github-desktop-build-runner";
@@ -14,6 +14,7 @@ const DISPATCH = {
 	buildId: "22222222-2222-4222-8222-222222222222",
 	inputSha256: "a".repeat(64),
 	inputUrl: INPUT_URL,
+	engine: "tauri",
 	outputUrl: OUTPUT_URL,
 	platform: "windows",
 } as const;
@@ -47,6 +48,10 @@ function json(status: number, body: Record<string, string | number>): Response {
 }
 
 describe("GithubDesktopBuildRunner", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
 	// GitHub refuses an input that the workflow does not declare, so a Windows
 	// dispatch with `update_url` fails, and a macOS one without it cannot upload.
 	it.each([
@@ -59,6 +64,17 @@ describe("GithubDesktopBuildRunner", () => {
 			input: { ...DISPATCH, platform: "macos", updateUrl: UPDATE_URL } as const,
 			inputs: { ...DISPATCH_INPUTS, update_url: UPDATE_URL },
 			workflow: "build-macos.yml",
+		},
+		{
+			input: { ...DISPATCH, engine: "electron" } as const,
+			inputs: DISPATCH_INPUTS,
+			workflow: "build-electron.yml",
+		},
+		// An Electron Mac app updates from the disk image: no `update_url`.
+		{
+			input: { ...DISPATCH, engine: "electron", platform: "macos" } as const,
+			inputs: DISPATCH_INPUTS,
+			workflow: "build-electron-macos.yml",
 		},
 	])("dispatches $workflow on main with run details and answers the parsed run", async ({
 		input,
@@ -159,6 +175,53 @@ describe("GithubDesktopBuildRunner", () => {
 		);
 
 		await expect(runner.hasFailedSelfTest("987")).resolves.toBe(failed);
+	});
+
+	// GitHub bills each job rounded up to a full minute. Right after a cancel, a
+	// job has no end time yet, so it counts until now. A job with no start never ran.
+	it.each<[string, [string | null, string | null][], number | null]>([
+		[
+			"one job of 7 min 1 s",
+			[["2026-11-22T10:00:00Z", "2026-11-22T10:07:01Z"]],
+			8,
+		],
+		[
+			"two jobs of 30 s and 61 s",
+			[
+				["2026-11-22T10:00:00Z", "2026-11-22T10:00:30Z"],
+				["2026-11-22T10:01:00Z", "2026-11-22T10:02:01Z"],
+			],
+			3,
+		],
+		// The clock below is 10:45:30, so the job runs 45 min 30 s.
+		["a job that has not ended", [["2026-11-22T10:00:00Z", null]], 46],
+		[
+			"a job that ran and a job that never started",
+			[
+				["2026-11-22T10:00:00Z", "2026-11-22T10:07:01Z"],
+				[null, null],
+			],
+			8,
+		],
+	])("answers the billed minutes of %s", async (_label, times, minutes) => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date("2026-11-22T10:45:30Z"));
+		const { runner } = runnerAnswering(
+			new Response(
+				JSON.stringify({
+					jobs: times.map(([started_at, completed_at], index) => ({
+						completed_at,
+						id: index + 1,
+						started_at,
+						steps: [],
+					})),
+					total_count: times.length,
+				}),
+				{ status: 200 },
+			),
+		);
+
+		await expect(runner.getBilledMinutes("987")).resolves.toBe(minutes);
 	});
 
 	it("treats the 409 of a run that already ended as a done cancel", async () => {

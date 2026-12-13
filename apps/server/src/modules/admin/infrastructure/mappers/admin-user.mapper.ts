@@ -1,6 +1,12 @@
+/**
+ * Maps admin user rows of the repositories to the admin API contract.
+ * AdminUsersService calls it, also for the paged credit ledger. AdminOrganizationsService calls `mapAdminStarterPass`.
+ * Ledger sums go from centi-credits to decimal credits here.
+ */
 import {
 	type AdminAiSpend,
 	type AdminCreditLedgerEntry,
+	type AdminStarterPass,
 	type AdminUserDetail,
 	type AdminUserPlan,
 	type AdminUserProject,
@@ -17,6 +23,7 @@ import type {
 	AdminAiSpendRow,
 	AdminCreditLedgerRow,
 	AdminProjectRow,
+	AdminStarterPassRow,
 	AdminSubscriptionRow,
 	AdminUserDetailRow,
 	AdminUserSummaryRow,
@@ -40,6 +47,9 @@ export function mapAdminUserSummary(
 		createdAt: toIso(row.createdAt),
 		lastSeenAt: row.lastSeenAt === null ? null : toIso(row.lastSeenAt),
 		plan: normalizePlan(row.plan),
+		isPaidOwner: row.isPaidOwner,
+		starterPass:
+			row.starterPass === null ? null : mapAdminStarterPass(row.starterPass),
 		// Ledger sums are integer centi-credits; the API carries decimal credits.
 		creditsBalance: centiCreditsToCredits(Number(row.creditsBalance)),
 		creditsConsumed: centiCreditsToCredits(Number(row.creditsConsumed)),
@@ -47,11 +57,26 @@ export function mapAdminUserSummary(
 	};
 }
 
+/**
+ * Maps a live Starter pass to the API shape. The user summary and the user and organization routes call it.
+ * The JSON subquery gives `createdAt` as a Postgres timestamp text, so it goes through `toIso`.
+ */
+export function mapAdminStarterPass(
+	row: AdminStarterPassRow,
+): AdminStarterPass {
+	return {
+		source: row.source,
+		createdAt: toIso(row.createdAt),
+		grantedByUserId: row.grantedByUserId,
+		note: row.note,
+	};
+}
+
+/** Builds the user detail answer from the reads of one read transaction in AdminUsersService.getUserDetail. */
 export function mapAdminUserDetail(
 	row: AdminUserDetailRow,
 	subscription: AdminSubscriptionRow | null,
 	projects: AdminProjectRow[],
-	creditLedger: AdminCreditLedgerRow[],
 	memberships: AdminUserMembershipRow[],
 	aiSpend: AdminAiSpendRow,
 	adminViews: AdminUserDetail["adminViews"],
@@ -63,7 +88,6 @@ export function mapAdminUserDetail(
 		banReason: row.banReason,
 		subscription: subscription ? mapAdminUserSubscription(subscription) : null,
 		projects: projects.map(mapAdminUserProject),
-		creditLedger: creditLedger.map(mapAdminCreditLedgerEntry),
 		workspaces: memberships.map(mapAdminUserWorkspace),
 		aiSpend: mapAdminAiSpend(aiSpend),
 	};
@@ -113,7 +137,8 @@ export function mapAdminUserProject(row: AdminProjectRow): AdminUserProject {
 	};
 }
 
-function mapAdminCreditLedgerEntry(
+/** Maps one personal ledger row. Delta goes from centi-credits to decimal credits. AdminUsersService.listUserCreditLedger calls it. */
+export function mapAdminCreditLedgerEntry(
 	row: AdminCreditLedgerRow,
 ): AdminCreditLedgerEntry {
 	return {

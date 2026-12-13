@@ -43,6 +43,7 @@ const PROJECT: ScopedAppProject = {
 	engine: "v2_app",
 	framework: "web-app",
 	id: "p-1",
+	name: "My app",
 	organizationId: null,
 	templateVersion: "web-app@1.1.0",
 	userId: "user-1",
@@ -122,7 +123,7 @@ async function setup(state: ProjectState = {}) {
 		}),
 	};
 	// code.storage holds the stored theme only at the stored head.
-	const gitFiles: GitFileReader = {
+	const gitFiles: Pick<GitFileReader, "readFile"> = {
 		readFile: async (_projectId, ref, path) =>
 			ref === HEAD &&
 			path === APP_THEME_FILE_PATH &&

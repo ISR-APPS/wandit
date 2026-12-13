@@ -77,15 +77,28 @@ export const llmProxyRequests = pgTable(
 		outputTokens: integer("output_tokens"),
 		cacheReadTokens: integer("cache_read_tokens"),
 		cacheWriteTokens: integer("cache_write_tokens"),
-		// UNIT: micros of USD (1 USD = 1,000,000 micros). Null when the model
-		// has no price-table row or no usage was seen.
+		// UNIT: micros of USD (1 USD = 1,000,000 micros). The billed cost of the
+		// request: gateway_usd_micros when the gateway reported it, else the
+		// price-table cost of the token counts. Null for a rejection.
 		// LIMIT: integer fits $2,147 per request. Upgrade: bigint.
 		usdMicros: integer("usd_micros"),
+		// UNIT: micros of USD, rounded up. The real cost from the Vercel AI
+		// Gateway `provider_metadata.gateway`: `marketCost` for a BYOK host,
+		// else `cost`. Null means that the price table priced the row: the
+		// answer has no valid gateway cost above 0. Examples: count_tokens, a
+		// rejection, an abort or an upstream error before the final event.
+		// Also null for an upstream outside the gateway (Paper, a direct key).
+		gatewayUsdMicros: integer("gateway_usd_micros"),
+		// Host that answered (`routing.finalProvider`), for example `baseten`
+		// or `vertex`. Null when `gateway_usd_micros` is null.
+		gatewayProvider: text("gateway_provider"),
 		status: llmProxyRequestStatus("status").notNull(),
 		// Short machine-readable detail for rejected or failed rows, for
 		// example `run_cap` or `daily_cap`. Null on `ok`.
 		reason: text("reason"),
-		// `request-id` header of the upstream response, when sent.
+		// The gateway `x-generation-id` header (`gen_...`) when the upstream is
+		// the Vercel AI Gateway. Else the `request-id` header, else the
+		// `x-request-id` header. Null when the upstream sends none of them.
 		upstreamRequestId: text("upstream_request_id"),
 		// `x-claude-code-session-id` the sandbox sent; ties rows to one Claude
 		// Code session for debugging.

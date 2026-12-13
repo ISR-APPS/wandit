@@ -1,6 +1,6 @@
 /**
  * In-memory `fetch` for the specs of `SupabaseManagementClient`,
- * `CloudService`, the agent backend tools, and `WorkersForPlatformsClient`.
+ * `CloudService`, the agent backend tools, `WorkersForPlatformsClient`, and `WorkersAnalyticsClient`.
  * `scriptedFetch` records each call and answers a queue of responses in
  * order; `jsonResponse` builds one JSON answer.
  */

@@ -98,10 +98,15 @@ export * from "./v1/story-links";
 export * from "./v1/support";
 // Audio transcription contract.
 export * from "./v1/transcriptions";
+// Trophy catalog, levels, and routes. A trophy gives points only.
+export * from "./v1/trophies";
+// User referral program contracts: the invite code, the summary, and the claim.
+export * from "./v1/user-referrals";
 // Workspace (organization) contracts.
 export * from "./v1/workspaces";
 // V2 app AI gateway contracts: the request, the key, the tool, and the panel.
 export * from "./v2/app-ai";
+export * from "./v2/app-ai-media";
 // V2 web app publish contracts: the build rows, the status, and the stored output.
 export * from "./v2/app-publish";
 // The V2 app theme modules (v2/app-theme*.ts) are not exported here. Import them by subpath, for example
@@ -112,10 +117,14 @@ export * from "./v2/audit";
 export * from "./v2/backend-tools";
 // V2 paged chat history: the cursor query and one page of messages.
 export * from "./v2/chat-history";
+// V2 project conversations: one row, the list, and the create answer.
+export * from "./v2/chats";
 // V2 Cloud tab route contracts and the SQL classifier.
 export * from "./v2/cloud";
-// V2 Code view contracts: the sandbox file tree and one file.
+// V2 Code view contracts: the committed or sandbox file tree and one file.
 export * from "./v2/code";
+// V2 code.storage REST answers that the server parses.
+export * from "./v2/code-storage";
 // V2 project cost-cap contracts.
 export * from "./v2/cost-caps";
 // V2 desktop app contracts: the builds, the migration rules, and the updater manifest.
@@ -144,14 +153,20 @@ export * from "./v2/preview";
 export * from "./v2/preview-token";
 // V2 app project contracts.
 export * from "./v2/projects";
+// The 50 catalog entries are not exported here, for the same bundle reason as the theme modules.
+// Import them by subpath: "@wandit/contracts/v2/starter-template-catalog".
 // V2 publish contracts: the user Worker name, the KV host pointer, and the suspend codes.
 export * from "./v2/publish";
 // V2 app-builder route paths.
 export * from "./v2/routes";
 // V2 write-only project secrets contracts.
 export * from "./v2/secrets";
+// V2 security scan: the report, the chat card, and the audit output parsers.
+export * from "./v2/security-scan";
 // V2 project sharing: grants, invitations, invite link, transfer, move, and shared projects.
 export * from "./v2/sharing";
+// V2 starter template vocabulary: the kinds, the categories, and the entry schema.
+export * from "./v2/starter-templates";
 // V2 Supabase Management API contracts.
 export * from "./v2/supabase-management";
 // V2 builder turn and stream contracts.

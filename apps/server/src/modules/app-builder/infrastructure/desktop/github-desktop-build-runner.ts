@@ -1,12 +1,14 @@
 /**
  * `DesktopBuildRunner` on the GitHub Actions REST API (docs/v2/desktop-apps.md
- * section 9). The `desktop-build` task dispatches and polls the `build.yml`
- * (Windows) or `build-macos.yml` (macOS) run in `DESKTOP_BUILD_REPO`;
+ * section 9). The `desktop-build` task dispatches and polls the run of one
+ * workflow of `WORKFLOW_FILES` in `DESKTOP_BUILD_REPO`;
  * `DesktopBuildsService.cancel` cancels it. Every answer passes a schema of
  * packages/contracts before use.
  */
 import {
+	type DesktopEngine,
 	type DesktopPlatform,
+	type GithubWorkflowJobs,
 	type GithubWorkflowRun,
 	githubDispatchResponseSchema,
 	githubWorkflowJobsSchema,
@@ -22,11 +24,18 @@ import { DesktopBuildRunnerError } from "../../domain/ports/desktop-build-runner
 import type { V2EnvSource } from "../env/v2-env";
 
 const GITHUB_API_BASE_URL = "https://api.github.com";
-// The workflow file of each platform in tooling/desktop-builder, copied to the private repo.
+// The workflow file of each engine and platform in tooling/desktop-builder,
+// copied to the private repo.
 const WORKFLOW_FILES = {
-	macos: "build-macos.yml",
-	windows: "build.yml",
-} as const satisfies Record<DesktopPlatform, string>;
+	electron: {
+		macos: "build-electron-macos.yml",
+		windows: "build-electron.yml",
+	},
+	tauri: {
+		macos: "build-macos.yml",
+		windows: "build.yml",
+	},
+} as const satisfies Record<DesktopEngine, Record<DesktopPlatform, string>>;
 // The default branch of the private builder repo. Dispatch needs a ref,
 // and only this branch holds the trusted workflow.
 const WORKFLOW_REF = "main";
@@ -34,7 +43,7 @@ const WORKFLOW_REF = "main";
 const GITHUB_TIMEOUT_MS = 15_000;
 // A run id is a positive decimal integer. It goes into the URL path.
 const RUN_ID_PATTERN = /^[1-9]\d{0,19}$/;
-// The self-test step name in build.yml and build-macos.yml. A rename there must
+// The self-test step name in the 4 workflow files. A rename there must
 // change it here too, else a failed self-test reads as `ci_failed`.
 const SELF_TEST_STEP = "Self-test the installed app";
 
@@ -53,15 +62,15 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 	constructor(private readonly config: GithubDesktopBuildRunnerConfig) {}
 
 	/**
-	 * POSTs a dispatch of the workflow of `input.platform` with
-	 * `return_run_details`, so GitHub answers the run id.
+	 * POSTs a dispatch of the workflow of `input.engine` and `input.platform`
+	 * with `return_run_details`, so GitHub answers the run id.
 	 */
 	async dispatch(
 		input: DesktopBuildDispatchInput,
 	): Promise<DesktopBuildDispatch> {
 		const response = await this.call(
 			"dispatch",
-			`/actions/workflows/${WORKFLOW_FILES[input.platform]}/dispatches`,
+			`/actions/workflows/${WORKFLOW_FILES[input.engine][input.platform]}/dispatches`,
 			{
 				body: JSON.stringify({
 					inputs: {
@@ -71,7 +80,7 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 						output_url: input.outputUrl,
 						// GitHub refuses an input that the workflow does not declare,
 						// and only build-macos.yml declares `update_url`.
-						...(input.platform === "macos"
+						...(input.platform === "macos" && input.engine === "tauri"
 							? { update_url: input.updateUrl }
 							: {}),
 					},
@@ -123,6 +132,52 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 
 	/** Reads the jobs of the latest attempt of one run. Each step has its name and conclusion. */
 	async hasFailedSelfTest(runId: string): Promise<boolean> {
+		const jobs = await this.listJobs(runId);
+		// A step after a failed step has the conclusion `skipped`, not `failure`.
+		return jobs.some((job) =>
+			job.steps.some(
+				(step) => step.name === SELF_TEST_STEP && step.conclusion === "failure",
+			),
+		);
+	}
+
+	/**
+	 * Sums the job times of the latest attempt of one run. The task records the cost of the run with it.
+	 * A job that has not ended counts until now. The timeout and stop paths read a run that they just canceled.
+	 */
+	async getBilledMinutes(runId: string): Promise<number | null> {
+		let minutes = 0;
+		for (const job of await this.listJobs(runId)) {
+			// A job with no start time never ran, and GitHub does not bill it.
+			if (!job.started_at) {
+				continue;
+			}
+			// GitHub bills a canceled job until its runner stops, a few seconds after the cancel.
+			const endedAt = job.completed_at ?? new Date().toISOString();
+			// GitHub rounds each job up to a full minute.
+			minutes += Math.max(
+				0,
+				Math.ceil((Date.parse(endedAt) - Date.parse(job.started_at)) / 60_000),
+			);
+		}
+		return minutes === 0 ? null : minutes;
+	}
+
+	/** Asks GitHub to cancel one run. GitHub answers 409 for a run that already ended. */
+	async cancel(runId: string): Promise<void> {
+		const response = await this.call(
+			"cancel run",
+			`/actions/runs/${checkedRunId(runId)}/cancel`,
+			{ method: "POST" },
+		);
+		if (response.status !== 202 && response.status !== 409) {
+			throw this.failure("cancel run", response);
+		}
+	}
+
+	// The jobs of the latest attempt of one run. Each workflow file has one job,
+	// so the first page of 30 jobs holds all of them.
+	private async listJobs(runId: string): Promise<GithubWorkflowJobs["jobs"]> {
 		const response = await this.call(
 			"list jobs",
 			`/actions/runs/${checkedRunId(runId)}/jobs`,
@@ -140,24 +195,7 @@ export class GithubDesktopBuildRunner implements DesktopBuildRunner {
 				response.status,
 			);
 		}
-		// A step after a failed step has the conclusion `skipped`, not `failure`.
-		return parsed.data.jobs.some((job) =>
-			job.steps.some(
-				(step) => step.name === SELF_TEST_STEP && step.conclusion === "failure",
-			),
-		);
-	}
-
-	/** Asks GitHub to cancel one run. GitHub answers 409 for a run that already ended. */
-	async cancel(runId: string): Promise<void> {
-		const response = await this.call(
-			"cancel run",
-			`/actions/runs/${checkedRunId(runId)}/cancel`,
-			{ method: "POST" },
-		);
-		if (response.status !== 202 && response.status !== 409) {
-			throw this.failure("cancel run", response);
-		}
+		return parsed.data.jobs;
 	}
 
 	// One request to the repo API. A network error or a timeout becomes a

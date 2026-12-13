@@ -7,14 +7,20 @@
  */
 import { z } from "zod";
 import { askUserKindSchema, worldCardSchema } from "../v1/ai-chat";
+import { aiErrorKindSchema } from "../v1/ai-errors";
 import { fileRefSchema } from "../v1/attachments";
 import { composerMetadataSchema } from "../v1/chats";
-import { uuidSchema } from "../v1/shared/primitives";
+import { starterTemplateIdSchema, uuidSchema } from "../v1/shared/primitives";
 import {
 	askUserHostToolActionSchema,
 	presentPlanHostToolInputSchema,
+	publicWebUrlSchema,
 } from "./host-tools";
 import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
+import {
+	type TurnSecurityReportData,
+	turnSecurityReportDataPartSchema,
+} from "./security-scan";
 import { appCommitNumstatEntrySchema, commitShaSchema } from "./versions";
 
 /**
@@ -46,14 +52,28 @@ export type BuilderTurnStatus = z.infer<typeof builderTurnStatusSchema>;
 /**
  * How the agent works on a turn. `plan` is Plan Mode: the agent interviews
  * the user and presents a plan, and it cannot change files. `build` builds.
+ * `security_scan` runs the host checks and the Cloudflare skill audit, and it
+ * cannot change project files (see `security-scan.ts`).
  */
-export const builderTurnModes = ["plan", "build"] as const;
+export const builderTurnModes = ["plan", "build", "security_scan"] as const;
 
 /** Runtime validator for a builder turn mode. */
 export const builderTurnModeSchema = z.enum(builderTurnModes);
 
-/** `plan` or `build`; see `builderTurnModes`. */
+/** `plan`, `build`, or `security_scan`; see `builderTurnModes`. */
 export type BuilderTurnMode = z.infer<typeof builderTurnModeSchema>;
+
+/**
+ * How long the model thinks on one turn. The LLM proxy maps it to
+ * `output_config.effort` of each Messages call. `light` sets "medium".
+ * `balanced` keeps the value Claude Code sends ("high"). `deep` sets "xhigh",
+ * or "max" on an Anthropic model. A turn can change it, and so can Fast
+ * mode; the tier of a chat stays locked.
+ */
+export const builderThinkingSchema = z.enum(["light", "balanced", "deep"]);
+
+/** `light`, `balanced`, or `deep`; see `builderThinkingSchema`. */
+export type BuilderThinking = z.infer<typeof builderThinkingSchema>;
 
 /**
  * Max length of a V2 user message or typed answer, in UTF-16 chars. About
@@ -63,6 +83,52 @@ export type BuilderTurnMode = z.infer<typeof builderTurnModeSchema>;
  */
 // LIMIT: 8 answers of 50K chars can pass the 1 MiB body limit. Upgrade: a total cap per round.
 export const builderMessageMaxLength = 50_000;
+
+/**
+ * True for a media type that a builder composer accepts. Video and audio are
+ * refused: no builder model and no agent tool can open them. The v1 chat keeps them.
+ */
+export function isBuilderAttachmentMediaType(mediaType: string): boolean {
+	return !mediaType.startsWith("video/") && !mediaType.startsWith("audio/");
+}
+
+/** One composer file of a builder turn or a builder project create. */
+export const builderAttachmentSchema = fileRefSchema.refine(
+	(file) => isBuilderAttachmentMediaType(file.mediaType),
+	"video and audio files are not accepted",
+);
+
+/**
+ * The @-tag the user picked in the sources menu of a composer. The task
+ * turns it into one host line in front of the prompt, so the agent runs
+ * that action: `web_search` and `deep_search` call the `web_search` tool,
+ * and `clone_site` calls `capture_site` with `url`. One tag per message.
+ */
+export const builderTurnActionSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("web_search") }),
+	z.object({ kind: z.literal("deep_search") }),
+	z.object({
+		kind: z.literal("clone_site"),
+		// The page to clone. The same guard as the `capture_site` input.
+		url: publicWebUrlSchema,
+	}),
+]);
+
+/** One composer @-tag; see `builderTurnActionSchema`. */
+export type BuilderTurnAction = z.infer<typeof builderTurnActionSchema>;
+
+/**
+ * True when a body can run with this action and mode. `capture_site` exists
+ * only in a build turn, so a clone never runs in Plan Mode or a scan.
+ */
+export function isActionAllowedInMode(
+	action: BuilderTurnAction | undefined,
+	mode: BuilderTurnMode | undefined,
+): boolean {
+	return (
+		action?.kind !== "clone_site" || mode === undefined || mode === "build"
+	);
+}
 
 /** The answer to a `data-approval` card: the card id and the decision. */
 export const turnApprovalAnswerSchema = z.object({
@@ -107,14 +173,19 @@ export const createTurnRequestSchema = z
 	.object({
 		chatId: uuidSchema,
 		message: z.string().max(builderMessageMaxLength),
-		attachments: z.array(fileRefSchema).max(6).optional(),
+		attachments: z.array(builderAttachmentSchema).max(6).optional(),
 		composer: composerMetadataSchema.optional(),
-		// The model the user picked; absent means the deploy default. Any
-		// model with a price row is legal (`GET /api/v2/models` lists them).
-		// Another id answers 400 `V2_MODEL_DENIED`.
+		// The model the user picked; absent means V2_DEFAULT_MODEL for a paid
+		// owner, else STANDARD_MODEL_IDS[0]. Any model with a price row is
+		// legal (`GET /api/v2/models` lists them).
+		// Another id answers 400 `V2_MODEL_DENIED`. After the first turn of a
+		// chat, the chat keeps its model: absent runs on it, another id answers
+		// 409 `V2_MODEL_LOCKED`.
 		model: z.string().min(1).optional(),
 		// The Plan toggle of the composer; absent means `build`.
 		mode: builderTurnModeSchema.optional(),
+		// The thinking control of the composer; absent means `balanced`.
+		thinking: builderThinkingSchema.optional(),
 		// The answer to a `data-approval` card.
 		approval: turnApprovalAnswerSchema.optional(),
 		// The answers to the open `data-question` cards. Without them, the
@@ -127,18 +198,27 @@ export const createTurnRequestSchema = z
 			.min(1)
 			.max(PREVIEW_TARGETS_MAX)
 			.optional(),
+		// The @-tag of the sources menu. Absent: no forced action.
+		action: builderTurnActionSchema.optional(),
 	})
 	.refine(
 		(body) =>
 			body.message.trim().length > 0 ||
 			(body.attachments?.length ?? 0) > 0 ||
 			body.approval !== undefined ||
-			body.answers !== undefined,
+			body.answers !== undefined ||
+			// A clone tag carries its own request: the URL.
+			body.action?.kind === "clone_site",
 		{
-			message: "message, an attachment, an approval, or an answer is required",
+			message:
+				"message, an attachment, an approval, an answer, or a clone tag is required",
 			path: ["message"],
 		},
-	);
+	)
+	.refine((body) => isActionAllowedInMode(body.action, body.mode), {
+		message: "clone_site needs a build turn",
+		path: ["action"],
+	});
 
 /** TypeScript create-turn body. */
 export type CreateTurnRequest = z.infer<typeof createTurnRequestSchema>;
@@ -180,6 +260,8 @@ export const turnEstimateResponseSchema = z.object({
 			isActor: z.boolean(),
 			// True when the payer pool has no credits for a new turn.
 			outOfCredits: z.boolean(),
+			// True when the payer pool must buy the Starter pass before a turn. Optional: older servers omit it.
+			starterPassRequired: z.boolean().optional(),
 		})
 		.optional(),
 });
@@ -262,11 +344,15 @@ export type CancelTurnResponse = z.infer<typeof cancelTurnResponseSchema>;
 /**
  * Answer of `GET /api/v2/projects/:id/turns/active`. The builder page polls
  * it to show a turn or a commit of another client, such as a coding agent
- * over MCP or a teammate.
+ * over MCP or a teammate. `busyChatId` tells a conversation that another
+ * conversation uses the project.
  */
 export const activeTurnStateResponseSchema = z.object({
 	// The turn that holds the project slot: queued, running, or cancelling. Null when no turn runs.
 	activeTurnId: uuidSchema.nullable(),
+	// The conversation that holds the project, else null. It has an unfinished turn:
+	// queued, parked, running, cancelling, or one that waits for an answer or an approval.
+	busyChatId: uuidSchema.nullable(),
 	// `app_branches(main).head_sha`. Null before the first commit of the project.
 	headSha: commitShaSchema.nullable(),
 });
@@ -344,6 +430,15 @@ export const turnErrorDataSchema = z.object({
 	code: z.string(),
 	message: z.string(),
 	retryable: z.boolean(),
+	// The mode of the failed turn. The stored reply has no other place for it,
+	// and Retry sends a failed `security_scan` turn as a scan again.
+	// Absent on rows stored before it and when the turn spec has no valid mode.
+	mode: builderTurnModeSchema.optional(),
+	// The classified AI error kind. The web shows the `errors.ai.<kind>` sentence in the user's language.
+	// Absent on a stop, on rows stored before it, and on errors the relay makes.
+	kind: aiErrorKindSchema.optional(),
+	// Display name of the provider, for example "Anthropic". Fills `{provider}` in the sentence.
+	providerLabel: z.string().nullable().optional(),
 });
 
 /** Inferred from `turnErrorDataSchema`; `retryable` tells the UI whether a resend can help. */
@@ -355,6 +450,13 @@ export type TurnErrorData = z.infer<typeof turnErrorDataSchema>;
  * shows the reset time at 00:00 UTC and no Retry.
  */
 export const DAILY_CAP_TURN_ERROR_CODE = "daily_cap";
+
+/**
+ * The `code` of a turn error when the monthly member credit limit of the
+ * workspace stops the turn. The builder-turn runtime writes it; the web
+ * shows its own sentence and no Retry, because only an admin can raise the limit.
+ */
+export const MEMBER_LIMIT_TURN_ERROR_CODE = "member_limit";
 
 /**
  * Payload of a `done` envelope event and of the `data-turn-done` browser
@@ -629,6 +731,16 @@ export const turnTargetsDataPartSchema = z.object({
 	data: turnTargetsDataSchema,
 });
 
+/**
+ * The `data-action` part of a user message: the @-tag the user picked. The
+ * API stores it in the user row, so the bubble shows the tag after a reload.
+ */
+export const turnActionDataPartSchema = z.object({
+	type: z.literal("data-action"),
+	id: z.literal("action"),
+	data: builderTurnActionSchema,
+});
+
 /** The picks of one user message, 1 to 10, in pick order. */
 export type TurnTargetsData = z.infer<typeof turnTargetsDataSchema>;
 
@@ -660,11 +772,84 @@ export const turnSummaryDataPartSchema = z.object({
 export type TurnSummaryData = z.infer<typeof turnSummaryDataSchema>;
 
 /**
+ * `data` of the `data-turn-context` part the task writes once, at the end
+ * of a turn that ended normally. A turn that pauses for the user writes none.
+ * Both counts come from Claude Code. The composer shows them as a context
+ * ring. The ring turns to its warning tone when `tokens` nears
+ * `compactAtTokens`. `ClaudeCodeHarness` parses the bridge value with it too.
+ */
+export const turnContextDataSchema = z.object({
+	// Tokens of the conversation that Claude Code sends on its next model call.
+	tokens: z.int().nonnegative(),
+	// Claude Code summarizes the conversation when `tokens` reaches this
+	// count: 450,000 on a 1M-window model, 167,000 on a 200K model (Haiku 4.5).
+	compactAtTokens: z.int().positive(),
+});
+
+/** One `data-turn-context` part; id is `context-${turnId}`. */
+export const turnContextDataPartSchema = z.object({
+	type: z.literal("data-turn-context"),
+	id: z.string(),
+	data: turnContextDataSchema,
+});
+
+/** Inferred from `turnContextDataSchema`; the conversation size after one turn. */
+export type TurnContextData = z.infer<typeof turnContextDataSchema>;
+
+/**
+ * `data` of the `data-starter-template` part: the note of a project that
+ * started from a starter template. The apply task stores it once, in one
+ * assistant message, and no turn stream sends it. The chat shows "ready"
+ * for `applied`, and a notice that the project is empty for `failed`.
+ */
+export const starterTemplateNoteDataSchema = z.object({
+	// The web reads the name and the kind with `findStarterTemplate`.
+	starterTemplateId: starterTemplateIdSchema,
+	status: z.enum(["applied", "failed"]),
+});
+
+/** The `data-starter-template` part of an assistant message; see `starterTemplateNoteDataSchema`. */
+export const starterTemplateNoteDataPartSchema = z.object({
+	type: z.literal("data-starter-template"),
+	id: z.literal("starter-template"),
+	data: starterTemplateNoteDataSchema,
+});
+
+/** Inferred from `starterTemplateNoteDataSchema`; the result of the starter template apply step. */
+export type StarterTemplateNoteData = z.infer<
+	typeof starterTemplateNoteDataSchema
+>;
+
+/**
+ * Name of the dynamic tool part that `HarnessAgent` (`@ai-sdk/harness`)
+ * writes when Claude Code compacts the conversation. The stored reply keeps
+ * the part, so the chat shows the compaction line after a reload too.
+ */
+export const HARNESS_COMPACTION_TOOL_NAME = "compaction";
+
+/**
+ * `output` of the compaction tool part. The vendor output also holds the
+ * summary text; the chat does not show it, so the parse drops it.
+ */
+export const harnessCompactionOutputSchema = z.object({
+	// `auto` when Claude Code reached its compaction point, `manual` for `/compact`.
+	trigger: z.enum(["auto", "manual"]),
+	// Conversation tokens before and after the summary. Claude Code can omit them.
+	tokensBefore: z.int().nonnegative().optional(),
+	tokensAfter: z.int().nonnegative().optional(),
+});
+
+/** Inferred from `harnessCompactionOutputSchema`; one compaction of the conversation. */
+export type HarnessCompactionOutput = z.infer<
+	typeof harnessCompactionOutputSchema
+>;
+
+/**
  * The `data-*` chunks the API relay writes on the browser stream.
  * `useChat` + `DefaultChatTransport` accept them as custom data parts;
  * every other frame on the wire is a raw AI SDK chunk or `[DONE]`.
- * `data-targets` is the exception: only the user message row holds it, and
- * `hydrateTurnMessages` parses it.
+ * `data-targets` and `data-starter-template` are the exceptions: only a
+ * stored message row holds them, and `hydrateTurnMessages` parses them.
  */
 export const turnDataPartSchema = z.discriminatedUnion("type", [
 	turnCreatedDataPartSchema,
@@ -677,7 +862,11 @@ export const turnDataPartSchema = z.discriminatedUnion("type", [
 	turnPlanDataPartSchema,
 	turnThoughtDataPartSchema,
 	turnTargetsDataPartSchema,
+	turnActionDataPartSchema,
 	turnSummaryDataPartSchema,
+	turnContextDataPartSchema,
+	turnSecurityReportDataPartSchema,
+	starterTemplateNoteDataPartSchema,
 ]);
 
 /** TypeScript browser data part (the union). */
@@ -698,7 +887,11 @@ export type TurnDataParts = {
 	plan: TurnPlanData;
 	thought: TurnThoughtData;
 	targets: TurnTargetsData;
+	action: BuilderTurnAction;
 	// The input type: live parts skip the zod parse, so `mode` can be absent
 	// on a summary from a worker before Plan Mode.
 	"turn-summary": z.input<typeof turnSummaryDataSchema>;
+	"turn-context": TurnContextData;
+	"security-report": TurnSecurityReportData;
+	"starter-template": StarterTemplateNoteData;
 };

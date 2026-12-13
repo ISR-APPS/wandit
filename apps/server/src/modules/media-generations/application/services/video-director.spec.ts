@@ -1,6 +1,8 @@
+import { STANDARD_MODEL_IDS } from "@wandit/contracts";
 import { generateText } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import { HIGGSFIELD_MULTISHOT_AUDIO_MODEL } from "../../../mcp-connectors/domain/higgsfield-models";
 import { VideoDirectorService } from "./video-director";
 
@@ -18,8 +20,11 @@ vi.mock("ai", () => ({
 
 const DIRECTED_PROMPT =
 	"Slow dolly-in on the serum bottle as morning light sweeps across it, settling into a hero close-up";
+const PAYER: CreditOwner = { type: "user", userId: "user_1" };
 
-function setup() {
+function setup(
+	isPaidOwner: (owner: CreditOwner) => Promise<boolean> = async () => true,
+) {
 	const meteringService = {
 		captureGeneration: vi.fn(
 			async (): Promise<{ id: string } | null> => ({ id: "generation_ref_1" }),
@@ -28,7 +33,9 @@ function setup() {
 
 	return {
 		meteringService,
-		service: new VideoDirectorService(meteringService as never),
+		service: new VideoDirectorService(meteringService as never, {
+			isPaidOwner,
+		}),
 	};
 }
 
@@ -70,6 +77,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			referenceMediaCount: 1,
 			userId: "user_1",
 		});
@@ -84,6 +92,27 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 		);
 	});
 
+	it("runs the standard model when the actor pool is paid and the payer pool is not", async () => {
+		mockDirection(DIRECTED_PROMPT);
+		// The member topped up. The owner of the shared personal workspace did not.
+		const { service } = setup(
+			async (owner) => owner.type === "user" && owner.userId === "user_1",
+		);
+
+		await service.craftConnectorVideoPrompt({
+			brief: "SUBJECT: a serum bottle… KEY MOMENT: the drop lands…",
+			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
+			organizationId: null,
+			parentEventId: undefined,
+			payer: { type: "user", userId: "owner_1" },
+			userId: "user_1",
+		});
+
+		expect(generateText).toHaveBeenCalledWith(
+			expect.objectContaining({ model: STANDARD_MODEL_IDS[0] }),
+		);
+	});
+
 	it("omits the reference-media line for a from-scratch render", async () => {
 		const { service } = setup();
 		mockDirection(DIRECTED_PROMPT);
@@ -93,6 +122,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			userId: "user_1",
 		});
 
@@ -113,6 +143,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			talking: false,
 			userId: "user_1",
 			voiceoverLanguage: "fr",
@@ -140,6 +171,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			talking: true,
 			userId: "user_1",
 			voiceoverLanguage: "fr",
@@ -161,6 +193,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			referenceMediaCount: 1,
 			userId: "user_1",
 		});
@@ -182,6 +215,7 @@ describe("VideoDirectorService.craftConnectorVideoPrompt", () => {
 			model: HIGGSFIELD_MULTISHOT_AUDIO_MODEL,
 			organizationId: null,
 			parentEventId: undefined,
+			payer: PAYER,
 			userId: "user_1",
 		});
 

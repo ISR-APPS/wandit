@@ -50,6 +50,7 @@ export class FakeSandboxSessionsRepository {
 			lastSnapshotAt: null,
 			networkPolicyHash: null,
 			organizationId: input.organizationId,
+			previewAuthToken: null,
 			previewHost: null,
 			projectId: input.projectId,
 			provider: input.provider,
@@ -62,6 +63,14 @@ export class FakeSandboxSessionsRepository {
 		return Promise.resolve(row);
 	}
 
+	markProviderSandboxId(id: string, providerSandboxId: string): Promise<void> {
+		const row = this.rows.get(id);
+		if (row && isLive(row)) {
+			row.providerSandboxId = providerSandboxId;
+		}
+		return Promise.resolve();
+	}
+
 	markRunning(id: string, input: MarkSandboxRunningInput): Promise<boolean> {
 		const row = this.rows.get(id);
 		if (!row || !isLive(row)) {
@@ -71,6 +80,7 @@ export class FakeSandboxSessionsRepository {
 		row.expiresAt = input.expiresAt;
 		row.image = input.image;
 		row.lastActiveAt = new Date();
+		row.previewAuthToken = input.previewAuthToken ?? null;
 		row.previewHost = input.previewHost;
 		row.providerSandboxId = input.providerSandboxId;
 		row.status = "running";

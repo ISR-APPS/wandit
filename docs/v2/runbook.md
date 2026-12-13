@@ -10,8 +10,13 @@ production values on every environment, so staging tests show the real
 stops and upgrade prompts. Do not lift them again without a gate on who
 can sign in.
 
-- `BACKEND_DEFAULTS.backendsPerPlan`: starter 0, pro 1, business 1000.
-- `DEVICE_MINUTES_PER_PLAN`: starter 0, pro 60, business 180.
+- `BACKEND_DEFAULTS.backendsPerPaidOwner` (pricing v8 section 6): a free
+  owner 0, a paid personal owner 1, a paid team 10. A pool stays a paid
+  owner while its top-up is not refunded: its net top-up credits must stay
+  at 100 credits or more (`paidOwnerCondition`).
+- `DEVICE_MINUTES_PER_PAID_OWNER`: a free owner 0, a paid personal owner
+  60, a paid team 180 each month. These are caps. Each minute costs 0.72
+  credit.
 - `LLM_PROXY_DAILY_USER_CAP_USD`: 50.
 - `PROJECT_CREATE_LIMIT` 10 and `PROJECT_CREATE_IP_LIMIT` 30 per day.
 - `TURN_CREATE_IP_LIMIT`: 90 per 10 min.
@@ -19,13 +24,31 @@ can sign in.
 - The signup grant in the admin app (Product controls): decide per
   environment. Each new account gets it, so it is a cost per sign-up.
 
+## Custom domains on staging
+
+Custom domains work only in production. Staging and production use the same wandit.app SaaS zone. A customer host matches only the production edge route, so a staging domain always shows 404. A staging hostname write can also adopt or delete the hostname of a production customer. Thus staging (`SITES_SLUG_SUFFIX=-stg`) refuses search, purchase, attach, and verify with the error `CUSTOM_DOMAINS_PRODUCTION_ONLY` (`areCustomDomainsEnabled` in `domain-provisioning-rules.ts`). `CustomHostnameService` refuses each create and refresh, and a delete makes no Cloudflare call. Detach of an old staging row still works. Its configuration run fails the row once and stops.
+
 ## Before production
 
 These limits are still lifted. Restore them before V2 goes to production.
 
-- Model picks: every priced model runs on every plan. Restore a plan rule
-  for model picks: the turn check (`assertPickableModel`) and the token
-  `model` in the LLM proxy.
+- Set `V2_DEFAULT_MODEL=deepseek/deepseek-v4.1-flash-1017` (Standard) on the
+  API, the Trigger worker, and harness-host. A send with no model and no
+  chat lock runs this default for a paid owner. For a pool that is not a
+  paid owner, it runs `STANDARD_MODEL_IDS[0]`. Today the default is Opus
+  5.5, about 13 times the cost of Standard.
+
+## Turn off one model (provider incident)
+
+Use this when one tier fails for many users, for example a Google outage.
+
+1. In the admin app, open Product controls. In "Disabled models", type the
+   model id, for example `google/gemini-4-hydrogen`. Save.
+2. In about 1 minute, the web model menu hides that tier. A user who picked
+   it moves to the first tier that stays visible.
+3. A new turn on that model gets 400 `V2_MODEL_DENIED`. A running turn gets
+   403 `V2_MODEL_DISABLED` from the LLM proxy on its next model call.
+4. When the provider is healthy again, remove the id and save.
 
 ## Harness host deploys (audit P0-05)
 
@@ -62,8 +85,8 @@ sends SIGKILL.
 
 Keep two terminals open: `railway connect Redis` (environment staging)
 and `psql` on the staging `DATABASE_URL`. Ask the user to click Stop
-first. Stop runs the full cleanup: it ends the row, refunds the hold,
-releases the lock, and starts the next queued turn.
+first. Stop runs the full cleanup: it ends the row, settles the hold at
+the tokens used (D39), releases the lock, and starts the next queued turn.
 
 1. Find the turn of a user:
    ```sql
@@ -215,10 +238,153 @@ and before the event.
 - The `backend-provisioning` queue runs 10 at the same time (was 3). If you
   set a concurrency override in the Trigger dashboard, remove it after the
   event: an override stays after a deploy.
-- Provisioning now always turns off email confirmation, also without
-  `PREVIEW_DOMAIN`. Backends that went active before this change keep email
-  confirmation on: turn it off in the Supabase dashboard (Authentication >
-  Email > "Confirm email").
+- Provisioning always sends the email settings, also without
+  `PREVIEW_DOMAIN`. Without the sender of the code email (see "Sign-up code
+  email of generated apps"), it turns off email confirmation. A backend that
+  went active before the P0-08 fix can have email confirmation on with no
+  sender: turn it off in the Supabase dashboard (Authentication > Email >
+  "Confirm email").
+
+## Sign-up code email of generated apps (D41)
+
+An app backend can send a 6-digit code by email at sign-up. The sender is
+`<App name> <APP_AUTH_EMAIL_FROM>`, through Resend SMTP. Provisioning chooses
+the mode one time for each backend. A backend that is active keeps its mode.
+
+### Setup
+
+Do these steps after the API and the Trigger worker have the code of D41.
+The two env values are the switch.
+
+1. In Resend, add the domain of the sender, for example `auth.wandit.app`.
+   Use a subdomain that sends only these emails. Add the DKIM, SPF, and DMARC
+   records that Resend shows. Wait until the domain is verified.
+2. Keep open tracking and click tracking off on that domain. They are off by
+   default.
+3. Create a Resend API key with the permission `sending_access`, restricted
+   to that domain. Do not use a `full_access` key: Supabase stores the key
+   as the SMTP password of each backend that sends the code email. Never
+   paste the key in a chat.
+4. Set two values in the Trigger.dev environment and on the API service in
+   Railway, for staging first:
+   - `APP_AUTH_EMAIL_FROM`: a bare address on the domain, for example
+     `no-reply@auth.wandit.app`. No name and no angle brackets: a value that
+     is not an email address stops the boot.
+   - `RESEND_PLATFORM_API_KEY`: the key of step 3.
+   The Trigger worker reads them at provisioning. `GET /api/v2/health`
+   reports the two names for the API process only.
+5. Check the Resend plan. The free plan stops at 100 emails per day for all
+   apps together. Each backend sends at most 100 emails per hour.
+
+With only one of the two values, provisioning logs the warning
+`supabase.provisioning.email-confirmation-off` and uses the mode without
+email. A project older than `web-app@1.2.0` or `mobile-app@1.3.0` also gets
+the mode without email, because its login page has no code step. The
+warning holds the reason. Read it in the run log of the `provision-backend`
+task in Trigger.dev. Sentry does not show it: the Sentry client of the
+worker drops log lines.
+
+You can stop the feature for the backends that provisioning creates later.
+Remove one of the two values from the Trigger.dev environment. Backends
+that have the sender keep it.
+
+### Change the Resend key
+
+Each backend that sends the code email holds the key that was set at its
+provisioning. A new env value changes only the backends that provisioning
+creates after the change.
+
+1. Create the new key in Resend (step 3 of "Setup"). Set it as
+   `RESEND_PLATFORM_API_KEY` in the Trigger.dev environment and on the API
+   service. Each later provisioning uses the new key.
+2. Do not delete the old key while a backend holds it.
+3. To move one backend, open its Supabase dashboard: Authentication >
+   Emails > SMTP Settings. Set the new key as the password and save.
+   When all backends are moved, delete the old key in Resend.
+
+To find the backends that hold the key: no database column holds the mode.
+Start with the `app_backends` rows that have a `ref` and whose project has
+`template_version` `web-app@1.2.0` or later, or `mobile-app@1.3.0` or
+later. A backend holds the key when its Supabase dashboard shows the SMTP
+host `smtp.resend.com`.
+
+To stop the code email of one active backend, turn off "Confirm email" in
+its Supabase dashboard. Do this when the key leaked or when Resend stopped
+the account. Each later sign-up then gives a session with no email. An
+account that waits for a code stays not confirmed, and its sign-in still
+answers `email_not_confirmed`. But a new sign-up call with its address
+confirms it and gives a session. That call needs no code and does not
+check the password, and the account keeps its first password. The account
+gets its `app_access` row only at that confirmation. So check these
+accounts first: open Authentication > Users and delete each account that
+is not confirmed. The person can then sign up again. Source: the Supabase
+Auth code of 2026-11-17 (`signup.go`, `token.go`). The hosted version can
+be different.
+
+### Staging checks
+
+Before a local test, run `node templates/pack-all.mjs` from the repo root.
+The local archives can be older than the template files with the same
+version text. Such an archive has no code step on its login page.
+
+1. Create a new web project and wait until its backend is active. In the
+   Supabase dashboard of the backend, Authentication > Email shows "Confirm
+   email" on and the SMTP host `smtp.resend.com`.
+2. Sign up in the preview with a real address. One email arrives from
+   `<project name> <APP_AUTH_EMAIL_FROM>` with the subject "Confirm your
+   email" and a 6-digit code. The code opens the app.
+3. Rename the project with an active backend. After the
+   `sync-backend-auth-urls` run, the sender name in the Supabase dashboard
+   is the new name. A paused backend keeps the old name until the next
+   publish or rename.
+4. Set a wrong `RESEND_PLATFORM_API_KEY` in the Trigger.dev staging
+   environment and create one more project. Each sign-up in that app then
+   answers HTTP 500 "Error sending confirmation email", and no account is
+   created. Set the correct key again. The backend of this test keeps the
+   wrong key: delete the project.
+5. Open the email templates in the Supabase dashboard of the backend of
+   check 1. Look at three templates: password reset, magic link, and email
+   change. Each one shows the subject "No action is needed" and a body with
+   no `{{`. Then ask for a password recovery for the address of check 2.
+   Send `POST https://<ref>.supabase.co/auth/v1/recover` with the header
+   `apikey: <anon key>` and the JSON body `{"email":"<address>"}`. One
+   email arrives with the subject "No action is needed". It holds no link
+   and no code. If it holds a link, Supabase did not apply the templates.
+   This is a defect. See the symptom about an email with a link.
+
+### Symptoms
+
+- Each sign-up of one app answers 500: the key of that backend is wrong or
+  revoked, the Resend domain is not verified, or the Resend quota is used
+  up. Look at the Resend dashboard first. No task writes a new key to a
+  backend that is active. So a deleted Resend key breaks sign-up in every
+  backend that holds it. See "Change the Resend key".
+- Sign-up answers 429 `over_email_send_rate_limit`: the app sent 100 emails
+  in one hour, or the same address asked again too soon (Supabase waits 60
+  seconds by default).
+- The line `supabase.provisioning.email-confirmation-refused` in the run log
+  of the `provision-backend` task in Trigger.dev, and a Sentry event with
+  `Supabase answered the auth config call with HTTP <status>`:
+  Supabase refused the sender settings. The backend is active in the mode
+  without email. The error never holds the answer text of Supabase, because
+  that text can repeat the key. Status 402 is the plan gate of Supabase.
+- The sender is "Your app": the project name is empty, holds the name
+  "Wandit", or holds a phishing term (`findPhishingTerm`). Look-alike letters
+  count. Two adjacent words can also make a term or the platform name:
+  "Design Inc" holds "signin", and "Wand Items" holds "wandit". Rename the
+  project.
+- A person gets an email with the subject "No action is needed" from an
+  app: someone asked that backend for a password recovery, a magic link, or
+  an email change. On a backend that sends the code email, these three
+  emails hold no link and no code. They cannot confirm an account or open
+  a session. Password reset by email is not available.
+- A person gets an email with a link from an app that sends the code
+  email: this is a defect. One GET of such a link confirms the account
+  with no code. Supabase Auth sends its default text, with a link, when it
+  cannot load the body of the backend. A staging backend that got its
+  sender before the emails with no link existed also has the default text.
+  Open the Supabase dashboard of the backend. Give the recovery, magic
+  link, and email change templates a body with no `{{`.
 
 ## Rotate `APP_SECRETS_ENCRYPTION_KEY` (WANDIT-185)
 
@@ -297,21 +463,82 @@ keeps its wider scopes (Workers Scripts and Workers Routes). Do not put the
 narrow token of step 3 into GitHub, and do not put the CI token into
 Railway or Trigger.dev.
 
+## Hosting meter (Cloudflare usage of live apps)
+
+The hourly Trigger task `app-hosting` (minute 17, UTC) debits one
+`app_hosting` event for each live V2 app and UTC day. The price is the
+Cloudflare cost plus 20 percent. It reads the requests and the CPU time of
+each `app-<projectId>` Worker from the Cloudflare GraphQL Analytics API. A
+live app also pays three fixed lines each day: the Worker script, the
+stored builds, and the custom hostnames. The monthly rates are 0.02 USD
+per script, 0.015 USD per GB of R2 storage, and 0.10 USD per hostname. A
+hostname counts in the status `configuring` or `active`. The task bills
+each monthly rate x 12 / 365 per day (`domain/app-hosting.ts`). An app
+that is not live now (unpublished or deleted) also gets an event. It
+pays only its requests and CPU time. The task bills no UTC day before
+2026-12-01. Do these steps before that day.
+
+1. Create the token: Dashboard > My Profile > API Tokens > Create Token >
+   Custom token. Give it one permission, "Account: Account Analytics:
+   Read", on the account of the W4P namespaces only. Do not reuse another
+   token.
+2. Set `CLOUDFLARE_ANALYTICS_TOKEN` in the Trigger.dev environment, for
+   staging and for production. The task also needs `CLOUDFLARE_ACCOUNT_ID`
+   and `CLOUDFLARE_W4P_NAMESPACE` (see "Workers for Platforms"). Set the
+   token on the API service in Railway too: `GET /api/v2/health` then
+   reports it as `true`.
+3. Check on staging that Cloudflare accepts `dispatchNamespaceName` and
+   `cpuTimeUs` (UNVERIFIED in the client). Put the token in the shell
+   variable `CF_TOKEN` and the account id in `CF_ACCOUNT`, then run:
+   ```sh
+   curl -sS https://api.cloudflare.com/client/v4/graphql \
+     -H "Authorization: Bearer $CF_TOKEN" \
+     -H "Content-Type: application/json" \
+     --data "{\"query\":\"query AppHostingUsage(\$accountTag: string!, \$namespace: string!, \$start: Time!, \$end: Time!) { viewer { accounts(filter: { accountTag: \$accountTag }) { workersInvocationsAdaptive(limit: 10000, filter: { dispatchNamespaceName: \$namespace, datetime_geq: \$start, datetime_lt: \$end }) { dimensions { scriptName } sum { requests cpuTimeUs } } } } }\",\"variables\":{\"accountTag\":\"$CF_ACCOUNT\",\"namespace\":\"staging\",\"start\":\"2026-11-21T00:00:00Z\",\"end\":\"2026-11-22T00:00:00Z\"}}"
+   ```
+   A good answer has no `errors` and lists rows with a `scriptName` of the
+   form `app-<projectId>`. An error that names one of the two fields means
+   that the query is wrong. Tell engineering before the first billed day.
+
+The task runs only in the Trigger.dev PRODUCTION and STAGING environments,
+on the namespace of that environment. Log lines in Sentry:
+
+- `hosting.unconfigured`: the token, the account id, or the namespace is
+  not set. The run bills nothing.
+- `hosting.day-failed`: the usage read of one day failed. That day gets no
+  debit, and the next hour reads it again.
+- `hosting.namespace-mismatch`: `CLOUDFLARE_W4P_NAMESPACE` is not the
+  namespace of the environment. The run bills nothing.
+- `hosting.day-ceiling`: one project-day cost more than 1,000 credits. The
+  debit stops at 1,000 credits. Check the app.
+- `hosting.orphan-usage` (warning): Cloudflare reports usage of a project
+  that has no payer now (a purged project). The platform pays this usage.
+- `hosting.bill-failed`, `hosting.payment-failed`, `hosting.lift-failed`:
+  one project failed. The next hour tries it again.
+
+A payer with a settled balance of 0 or less gets 7 days of grace. Then the
+task suspends the app with the reason `billing`. A newest billed day of 1
+credit or more suspends it at once. After a top-up, the next run lifts the
+suspension.
+
 ## Backend lifecycle (WANDIT-184)
 
 The operator steps to pause or wake one backend by hand, and to test the
 daily `backend-pause-sweep` on staging, are in
 `docs/v2/backend-lifecycle.md` ("Operator steps"). The sweep needs
 `SUPABASE_PLATFORM_TOKEN` and `SUPABASE_PLATFORM_ORG_ID` in the Trigger.dev
-environment and runs only in PRODUCTION and STAGING. `BACKEND_IDLE_DAYS`
+environment. It runs every step in PRODUCTION and STAGING, and there it
+bills the hosting (`backend_hosting`). In DEVELOPMENT it runs only the
+steps that a restore can undo. There it pauses idle backends, but it never
+deletes, never bills, and never stops a published app. `BACKEND_IDLE_DAYS`
 and `BACKEND_IDLE_DAYS_PUBLISHED` override the idle windows; leave them
 unset in production until WANDIT-153 settles the numbers.
 `LLM_DAILY_CAP_OFF=true` on the API removes the $50 daily LLM spend cap per
 user; the run cap still applies. Set it only on staging; on Railway
 production the API forces it to false.
-`BACKEND_LIMIT_OFF=true` on the API removes the plan limit on backends, so
-testers without a plan get one. Set it only on staging; on Railway
-production the API forces it to false.
+`BACKEND_LIMIT_OFF=true` on the API removes the paid-owner limit on
+backends, so testers who never topped up get one. Set it only on staging or on a
+local API for tests; on Railway production the API forces it to false.
 
 ## Mobile builds (WANDIT-194)
 
@@ -356,9 +583,12 @@ Check these facts on the first real build (UNVERIFIED):
 
 A desktop build runs in three places: the `desktop-build` Trigger task, a
 sandbox for the frontend build, and a workflow of the private builder repo:
-`build.yml` for Windows, `build-macos.yml` for macOS. The contract is
+`build.yml` for Windows, `build-macos.yml` for macOS. A project with the
+Electron engine ("Desktop app 2", D37) uses `build-electron.yml` and
+`build-electron-macos.yml`. The contract is
 `docs/v2/desktop-apps.md`. Security notes: section 14 of
 `docs/v2/security.md`. The macOS steps are in "macOS desktop builds" below.
+The Electron steps are in "Electron engine (Desktop app 2)" below.
 
 ### Setup
 
@@ -789,7 +1019,11 @@ weekly cost check below grows.
 
 A failed build refunds its hold, but GitHub bills the runner minutes. A
 macOS minute costs $0.062. One payer has at most 2 live builds, so one payer
-can cost about $7.44 per hour (`desktop-apps.md` section 11).
+can cost about $7.44 per hour (`desktop-apps.md` section 11). A
+`self_test_failed` build is not refunded: it settles at the build price
+(D32), so this check leaves it out. The refunded event keeps the GitHub
+cost in `ai_usage_events.reconciled_cost_usd_micros` when the task read
+the job minutes.
 
 1. Each Monday, run this query on the production database. The payer comes
    from `projects`: `desktop_builds.user_id` holds the user who asked.
@@ -799,12 +1033,13 @@ can cost about $7.44 per hour (`desktop-apps.md` section 11).
    JOIN projects p ON p.id = b.project_id
    WHERE b.platform = 'macos'
      AND b.status = 'failed'
+     AND b.error_code <> 'self_test_failed'
      AND b.completed_at > now() - interval '7 days'
    GROUP BY 1, 2
    ORDER BY 3 DESC;
    ```
 2. Look for a payer with many failures of one code, for example
-   `self_test_failed` again and again.
+   `ci_failed` again and again.
 3. Count the `ci_failed` rows whose run failed in "Check the signatures and
    mount the disk image" with `hdiutil` "Resource busy". Record the rate.
 4. When the cost grows, set the flag to `false` (kill switch above), and tell
@@ -1003,3 +1238,171 @@ fail.
     - Pass: the macOS build passes the migration gate with the frozen
       files and gets the next version. The Windows app finds no update.
     - Result: not run.
+
+### Electron engine (Desktop app 2)
+
+An Electron build makes a setup exe (Windows) or a disk image (macOS) with
+the shell of `templates/desktop-shell-electron` (D37, experimental). The
+contract is `docs/v2/desktop-apps.md` section 13. The engine has no flag
+of its own: `DESKTOP_MACOS_BUILDS_ENABLED` also gates its macOS builds.
+
+#### Setup on staging
+
+Do "Setup" of "Desktop apps" first. The builder repo and its variable
+`DESKTOP_BUILD_BUCKET_URLS` must exist. Then use this order. Use it again
+after each change of the Electron shell or its `package-lock.json`.
+
+1. Apply the database migration `0095_desktop-engine.sql`
+   (`pnpm db:migrate`). It adds the enum `desktop_engine` and the nullable
+   column `projects.desktop_engine`. Old rows keep NULL, which means Tauri.
+2. In the builder repo, open Settings > Actions > General. The allowed
+   actions must include the actions of GitHub: the 2 new workflows use
+   `actions/setup-node`.
+3. In a checkout of the builder repo, make a branch. Copy these files from
+   `tooling/desktop-builder/.github/workflows/`:
+   - `build-electron.yml` (new).
+   - `build-electron-macos.yml` (new).
+   - `warm-cache.yml` (it now has the jobs `warm-electron` and
+     `warm-electron-macos`).
+4. From the root of this repo, run
+   `node tooling/desktop-builder/sync-shell.mjs <builder checkout>`. It
+   writes `shell-electron/` and writes `shell/` again. Commit both
+   folders. `git status` must show `shell-electron/shell/package-lock.json`
+   and `shell-electron/shell/wandit.desktop.json`.
+5. Merge the pull request to `main`. "Desktop cache warm-up" starts. Wait
+   until `warm-electron` and `warm-electron-macos` are green. Each job
+   builds the fixture app, so a green job also proves the packaging on
+   its system. An Electron job takes about 5 to 10 minutes (ESTIMATE).
+6. Open Actions > Caches. It must show a
+   `desktop-electron-v1-windows-x64-...` entry and a
+   `desktop-electron-v1-macos-arm64-...` entry. Open the `warm-electron`
+   log and make sure that the saved cache holds the Electron zip
+   (UNVERIFIED: the path `~\AppData\Local\electron\Cache` did not run
+   before this test). A missing cache only adds download time.
+7. Pack the templates, then deploy the API and the Trigger worker. The
+   worker image gets `templates/desktop-shell-electron/shell` through
+   `additionalFiles` of `apps/server/trigger.config.ts`, and the template
+   `desktop-app@1.1.0`. A worker without the shell fails each Electron
+   build with `unconfigured`.
+8. Deploy the web app. The create prompt box then shows "Desktop app 2".
+
+Why this order: the API dispatches `build-electron.yml` by name on `main`.
+A dispatch before step 5 finds no workflow, and the build fails.
+
+#### Electron staging checks
+
+Do these checks on staging before any production use. You need a Windows
+10 or 11 PC (x64), a Mac with Apple silicon and macOS 15 or later, and a
+staging account with credits. Record each result on the "Result" line: the
+date, the system version, and pass or fail. No Windows build of this shell
+ran before these checks.
+
+1. Create. In the prompt box, select "Desktop app 2". Ask for a notes app
+   with one `notes` table.
+   - Pass: `select desktop_engine, framework, template_version from projects where id = '<id>';`
+     answers `electron`, `desktop-app`, and `desktop-app@1.1.0` or later.
+     The preview works as for a Tauri project.
+   - Result: not run.
+2. Old projects. Create a project with "Desktop app". Read an older
+   desktop project.
+   - Pass: the new row holds `tauri`. The old row holds NULL, and its
+     build still dispatches `build.yml`.
+   - Result: not run.
+3. Windows build. Build Windows for the project of check 1.
+   - Pass: the run "Desktop build (Electron)" is green. The step
+     "Self-test the installed app" shows `wandit-self-test: ok`. The build
+     is `ready`. The SHA-256 of the log line "Installer ..." equals
+     `desktop_builds.installer_sha256`.
+   - Result: not run.
+4. Windows first start. Release the build. Download the setup exe and run
+   it. Pass SmartScreen with "More info", then "Run anyway".
+   - Pass: no admin prompt shows. The app opens on its home page, not a
+     white window. The title and the shortcut show the product name.
+     `%LOCALAPPDATA%\<identifier>\data\app.db` exists. Add 3 notes.
+   - Result: not run.
+5. Windows menu. Try File > Back up now, Export data, and Import data.
+   Try Help > Check for updates and About. Start the app a second time.
+   - Pass: each dialog shows. The second start focuses the first window.
+   - Result: not run.
+6. Windows update. Ask for a `pinned` column with `DEFAULT 0`. Build and
+   release v2. In the app, click Help > Check for updates > Install.
+   - Pass: the app closes, installs with no window, and starts again as
+     v2 with the 3 notes. `backups\` holds a `before-update-1.0.1-...`
+     file. About shows `1.0.2`.
+   - Result: not run.
+7. macOS build. Set the staging flag `DESKTOP_MACOS_BUILDS_ENABLED` to
+   `true`. Build macOS for the same project.
+   - Pass: the run "Desktop build (Electron, macOS)" is green, with the
+     `wandit-self-test: ok` line. The build is `ready`, and its
+     `update_archive_key` is NULL. The SHA-256 of the log line
+     "Disk image ..." equals `desktop_builds.installer_sha256`.
+   - Result: not run.
+8. macOS first start. Release the build. Download the disk image with
+   Safari, drag the app to Applications, and open it with Open Anyway.
+   - Pass: the app opens on its home page, not a white window. The menu
+     bar, the Dock, and Finder show the product name. Cmd+C and Cmd+V work
+     in a text field. Cmd+W closes the window, and the app quits.
+   - Result: not run.
+9. macOS update. Release a second macOS build. In the old app, click
+   Help > Check for updates > Install.
+   - Pass: `latest-macos.json` has a url that ends in `.dmg`. The app
+     starts again in the new version with no Gatekeeper alert, and the
+     notes are there. No mounted disk image stays in Finder.
+     `codesign --verify --deep --strict /Applications/<name>.app` passes.
+   - Result: not run.
+10. macOS update from a read-only place. Open the app from the mounted
+    disk image, and try an update.
+    - Pass: "Update failed" shows, with the line "Open the app from the
+      Applications folder, then try again." The app still runs.
+    - Result: not run.
+11. Network probe, on both systems. Use the probe project of macOS staging
+    check 6, made with "Desktop app 2". Watch the network with tcpdump or
+    Wireshark while the app starts.
+    - Pass: each fetch and the remote image fail. No packet goes to the
+      probe host, no DNS query names it, and no STUN packet shows. Only
+      the update check reaches the updates host.
+    - Result: not run.
+12. CSP. The probe app has an inline script in `index.html`, in a Worker,
+    and in an `.svg` page.
+    - Pass: no inline script runs.
+    - Result: not run.
+13. Product names. Build both platforms for a project named
+    "Gestion Café" and one named "متجر أحمد". Install, open, and update
+    each one.
+    - Pass: each build is `ready`. Each app opens and updates. The file
+      names hold only the ASCII binary name.
+    - Result: not run.
+14. Data exchange. Export the data in a Tauri app of a project with the
+    same migrations, if one exists. Else export in the Electron Windows
+    app and import in the Electron Mac app.
+    - Pass: the import passes, and the rows show.
+    - Result: not run.
+15. Size and time. Read the job minutes of checks 3 and 7 and the file
+    sizes.
+    - Pass: each file is below 300 MB. Record the numbers in
+      `desktop-apps.md` section 13, "Limits of the Electron engine".
+    - Result: not run.
+
+#### A failed Electron build
+
+Use "A stuck or failed build" above. These causes are specific:
+
+- `ci_failed` in "Build the installer" with an npm usage error: the
+  workflow has `npx --no`. It must be `npx --no-install`.
+- `ci_failed` with "did not match expected checksum": the Electron zip does
+  not match `electron/checksums.json`. Do not build again until you know
+  the reason.
+- `unconfigured`: the worker image has no
+  `templates/desktop-shell-electron/shell/package.json`. Deploy the
+  Trigger worker again.
+
+#### After a change of the Electron shell
+
+1. Run `node --test` in `templates/desktop-shell-electron/shell` (Node
+   24.22 or later).
+2. Merge the change. Run `sync-shell.mjs`, and merge `shell-electron/` to
+   `main` of the builder repo.
+3. When `package-lock.json` changed, wait for the green `warm-electron`
+   and `warm-electron-macos` jobs.
+4. Deploy the Trigger worker. A worker and a builder repo with different
+   `package-lock.json` files only miss the cache.

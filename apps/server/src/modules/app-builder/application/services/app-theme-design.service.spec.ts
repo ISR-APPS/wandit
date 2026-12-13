@@ -31,6 +31,7 @@ const PROJECT: ScopedAppProject = {
 	engine: "v2_app",
 	framework: "web-app",
 	id: "p-1",
+	name: "My app",
 	organizationId: null,
 	templateVersion: "web-app@1.1.0",
 	userId: "user-1",
@@ -85,6 +86,7 @@ const HOLD: AiUsageEvent = {
 	id: "hold-1",
 	idempotencyKey: "theme_design:design-1",
 	inputTokens: null,
+	liveSpendCredits: null,
 	messageId: null,
 	model: null,
 	nextReconcileAttemptAt: null,
@@ -140,6 +142,7 @@ function setup(project: ScopedAppProject | null = PROJECT) {
 	const service = new AppThemeDesignService(
 		{ findScopedProject: async () => project },
 		metering,
+		{ isPaidOwner: async () => true },
 	);
 	return { metering, service };
 }

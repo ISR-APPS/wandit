@@ -2,13 +2,28 @@
  * The pure rules of the backend lifecycle (WANDIT-184, D3): which backends
  * the daily sweep pauses, deletes, or moves to `deleting`, when a wake is
  * stuck, what happens to the project of an `error` row, and how many
- * backends a plan may own. `backend-pause-sweep.runtime.ts` and
+ * backends an owner may hold. `backend-pause-sweep.runtime.ts` and
  * `CloudService` call the rules; `BackendsService` hands
  * `assertBackendEntitlement` to the locked write of `AppBackendsRepository`.
  * No I/O here.
  */
-import type { BillingPlanId, SupabaseProjectStatus } from "@wandit/contracts";
+import {
+	CENTI_CREDITS_PER_CREDIT,
+	type SupabaseProjectStatus,
+} from "@wandit/contracts";
 import type { appBackendStatus } from "@wandit/db/schema/app-backends";
+
+import type { CreditOwner } from "../../credits/domain/credit-owner";
+
+/** Whole credits of settled balance that unlock one backend slot for a paid owner (1 USD at 10 credits/USD). */
+export const CREDITS_PER_BACKEND_SLOT = 10;
+
+/** Minimum backend slots a paid owner holds, even with a low or zero settled balance. */
+export const MIN_BACKENDS_PER_PAID_OWNER = 1;
+
+// LIMIT: 50 active backends per paid owner. Upgrade: raise the cap after Supabase org quotas scale.
+/** Maximum backend slots one paid owner holds, regardless of credit balance. */
+export const MAX_BACKENDS_PER_PAID_OWNER = 50;
 
 // One day in milliseconds; every window below counts whole days.
 const DAY_MS = 86_400_000;
@@ -25,9 +40,9 @@ const RESTORE_TIMEOUT_MS = 600_000;
 const CREATE_TIMEOUT_MS = 1_800_000;
 
 /**
- * Every number of the lifecycle. All values are provisional defaults from
- * D3, not settled product rules. The Supabase for Platforms contract
- * (WANDIT-153) replaces them. Env values override the two idle windows.
+ * Every number of the lifecycle. The windows are provisional defaults from
+ * D3. The hosting meter bills each running minute at the Supabase rate card
+ * (founder rule F2). Env values override the two idle windows.
  */
 export const BACKEND_DEFAULTS = Object.freeze({
 	/** Provisional D3 default: idle days before the sweep pauses an unpublished backend. */
@@ -36,18 +51,21 @@ export const BACKEND_DEFAULTS = Object.freeze({
 	publishedIdleDays: 30,
 	/** Provisional D3 default: days between `deleting` and the real Supabase delete. */
 	deleteGraceDays: 7,
-	/** Provisional default (ESTIMATE): at most this many rows in each of the six steps of one sweep run. */
-	sweepBatchCap: 50,
 	/**
-	 * Backends one owner may hold per plan. A free user (`starter`) gets none.
-	 * Business gets 1000, which means no practical limit (Zack's choice).
-	 * WANDIT-153 decides the backend price.
+	 * At most this many rows in each of the seven capped steps of one sweep run.
+	 * The pause, status, and delete calls use the per-ref Supabase bucket, so
+	 * the cap protects only the run time.
+	 * LIMIT: 500 rows per step per day. Upgrade: an hourly run that skips a project which holds the turn lock.
 	 */
-	backendsPerPlan: Object.freeze({
-		starter: 0,
-		pro: 1,
-		business: 1000,
-	} satisfies Record<BillingPlanId, number>),
+	sweepBatchCap: 500,
+	/**
+	 * Fallback backends a paid owner holds when a caller omits `settledCentiCredits`.
+	 * Both personal and team paid owners default to 10 (one 10 USD / 100-credit top-up).
+	 */
+	backendsPerPaidOwner: Object.freeze({
+		user: 10,
+		org: 10,
+	} satisfies Record<CreditOwner["type"], number>),
 });
 
 /** The windows one sweep run applies, in whole days. The runtime builds them from the env and `BACKEND_DEFAULTS`. */
@@ -194,15 +212,51 @@ export function errorBackendAction(
 	return "wait";
 }
 
+/** Optional payer facts that refine the backend slot limit beyond `isPaidOwner`. */
+export type BackendLimitOptions = {
+	/** True when the pool holds a live Starter pass row in `starter_passes`. Read only when `isPaidOwner` is false. */
+	hasStarterPass?: boolean;
+	/** Settled wallet balance in integer centi-credits, from `CreditsService.getSettledBalance`. Read only when `isPaidOwner` is true. */
+	settledCentiCredits?: number;
+};
+
+/**
+ * Backends the pool of `owner` may hold. `isPaidOwner` comes from `PaidOwnerRepository`.
+ * A free owner gets 0; a Starter pass holder gets 1; a paid owner scales by
+ * `CREDITS_PER_BACKEND_SLOT` settled credits (clamped to MIN..MAX), or falls back to
+ * `BACKEND_DEFAULTS.backendsPerPaidOwner` when `options.settledCentiCredits` is omitted.
+ */
+export function backendLimitFor(
+	isPaidOwner: boolean,
+	owner: CreditOwner,
+	options?: BackendLimitOptions,
+): number {
+	if (!isPaidOwner) {
+		// Product rule: a Starter pass holder gets 1 backend (auto-paused after 1h idle); a free owner gets 0.
+		return options?.hasStarterPass === true ? 1 : 0;
+	}
+	if (options?.settledCentiCredits === undefined) {
+		// Product rule: callers that omit the balance fall back to 10 slots for any paid owner.
+		return BACKEND_DEFAULTS.backendsPerPaidOwner[owner.type];
+	}
+	// Convert integer centi-credits to whole slots (10 whole credits = 1,000 cc per slot).
+	const slotsFromCredits = Math.floor(
+		options.settledCentiCredits /
+			(CREDITS_PER_BACKEND_SLOT * CENTI_CREDITS_PER_CREDIT),
+	);
+	return Math.min(
+		MAX_BACKENDS_PER_PAID_OWNER,
+		Math.max(MIN_BACKENDS_PER_PAID_OWNER, slotsFromCredits),
+	);
+}
+
 /** Answer of `assertBackendEntitlement`: allowed, or the typed refusal. */
 export type BackendEntitlement =
 	| { allowed: true }
 	| {
 			allowed: false;
 			code: "backend_limit_reached";
-			/** The plan of the owner that pays for the backend. */
-			plan: BillingPlanId;
-			/** Backends the plan allows, from `BACKEND_DEFAULTS.backendsPerPlan`. */
+			/** Backends the owner may hold, from `backendLimitFor`. */
 			limit: number;
 	  };
 
@@ -210,17 +264,16 @@ export type BackendEntitlement =
 export type BackendRefusal = Extract<BackendEntitlement, { allowed: false }>;
 
 /**
- * Checks one more backend against the plan limit. `ownedBackends` counts
- * the owner's backends that are not `deleting` or `error`. At the limit
- * the answer is the `backend_limit_reached` refusal.
+ * Checks one more backend against `limit` from `backendLimitFor`.
+ * `ownedBackends` counts the owner's backends that are not `deleting` or
+ * `error`. At the limit the answer is the `backend_limit_reached` refusal.
  */
 export function assertBackendEntitlement(
-	plan: BillingPlanId,
+	limit: number,
 	ownedBackends: number,
 ): BackendEntitlement {
-	const limit = BACKEND_DEFAULTS.backendsPerPlan[plan];
 	if (ownedBackends < limit) {
 		return { allowed: true };
 	}
-	return { allowed: false, code: "backend_limit_reached", limit, plan };
+	return { allowed: false, code: "backend_limit_reached", limit };
 }
