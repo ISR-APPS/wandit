@@ -781,11 +781,7 @@ function AddContextMenu({
 							className={
 								isHero
 									? HERO_ICON_CHIP_CLASS
-									: cn(
-											"rounded-full border-border bg-transparent shadow-none transition-[transform,color,background-color,border-color] duration-200 hover:border-primary/30 hover:bg-primary/10 hover:text-foreground active:translate-y-px",
-											// Compact = ink plus icon on a plain hairline circle (dc reference).
-											"size-[30px] text-foreground",
-										)
+									: "size-8 border-transparent bg-muted text-foreground shadow-none hover:bg-accent aria-expanded:bg-night aria-expanded:text-paper dark:bg-white/[0.06] dark:aria-expanded:bg-spark dark:aria-expanded:text-night"
 							}
 						>
 							{isHero ? (
@@ -1126,15 +1122,7 @@ function ModePicker<Id extends string>({
 					className={
 						isHero
 							? HERO_MEDALLION_CHIP_CLASS
-							: cn(
-									// The mode chip is a small jewel: an ember medallion nested at the
-									// start of a parchment pill. Hover tints the hairline and lifts it
-									// a touch; open blooms a soft ember halo around it.
-									"group/trigger rounded-full border-border bg-background shadow-none transition-[border-color,box-shadow,background-color] duration-200",
-									"hover:border-primary/35 hover:text-foreground hover:shadow-[0_2px_10px_-4px_rgb(0_0_0_/_0.2)]",
-									"data-[state=open]:border-primary/40 data-[state=open]:text-foreground data-[state=open]:ring-[3px] data-[state=open]:ring-primary/10",
-									"h-[30px] gap-1.5 ps-1 pe-2.5 text-[13px] text-foreground",
-								)
+							: "group/trigger h-8 gap-1.5 border-transparent bg-night px-2.5 font-grotesk font-semibold text-[13px] text-paper shadow-key hover:bg-night/90 hover:text-paper aria-expanded:ring-2 aria-expanded:ring-spark/70 dark:border-white/10 dark:bg-white/10 dark:hover:bg-white/15"
 					}
 				>
 					<span
@@ -1142,16 +1130,10 @@ function ModePicker<Id extends string>({
 						className={
 							isHero
 								? HERO_MEDALLION_CLASS
-								: cn(
-										"grid shrink-0 place-items-center rounded-full bg-primary/10 text-primary transition-colors duration-200 group-hover/trigger:bg-primary/15 group-data-[state=open]/trigger:bg-primary/15",
-										"size-[22px]",
-									)
+								: "grid size-4 shrink-0 place-items-center text-spark"
 						}
 					>
-						<SelectedIcon
-							weight={isHero ? "duotone" : "bold"}
-							className={isHero ? "size-4" : "size-3"}
-						/>
+						<SelectedIcon weight="duotone" className="size-4" />
 					</span>
 					<span className="max-w-24 truncate">{selected.label}</span>
 					{/* The caret turns over while the menu is open. */}
@@ -1161,7 +1143,7 @@ function ModePicker<Id extends string>({
 							className="size-3.5 transition-transform duration-200 group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
 						/>
 					) : (
-						<ChevronDown className="size-[11px] opacity-50 transition-transform duration-200 group-data-[state=open]/trigger:rotate-180" />
+						<ChevronDown className="size-3 opacity-75 transition-transform duration-200 group-data-[state=open]/trigger:rotate-180 motion-reduce:transition-none" />
 					)}
 				</Button>
 			</DropdownMenuTrigger>
@@ -1417,7 +1399,7 @@ function OutputSettings({
 								isHero
 									? HERO_ICON_CHIP_CLASS
 									: // aria-expanded, not data-state: the tooltip on this button overwrites data-state.
-										"size-[30px] rounded-full border-border bg-transparent text-muted-foreground shadow-none transition-colors hover:border-primary/25 hover:bg-accent/70 hover:text-foreground aria-expanded:border-primary/30 aria-expanded:bg-primary/10 aria-expanded:text-foreground"
+										"size-8 border-transparent bg-muted text-muted-foreground shadow-none hover:bg-accent hover:text-foreground aria-expanded:bg-spark/20 aria-expanded:text-foreground"
 							}
 						>
 							<SlidersHorizontal className="size-4" />
@@ -2176,27 +2158,18 @@ export function PromptBox({
 		// biome-ignore lint/a11y/noStaticElementInteractions: file drag-and-drop enhances the existing keyboard-accessible attachment picker
 		<div
 			ref={boxRef}
-			className="group/prompt relative"
+			className="relative"
 			onDragEnter={handleFileDragEnter}
 			onDragOver={handleFileDragOver}
 			onDragLeave={handleFileDragLeave}
 			onDrop={handleFileDrop}
 		>
-			{/* Soft ember focus ring (DESIGN.md --wd-ring) — the composer itself is
-			    the one richly-shadowed surface, so focus stays quiet. The hero box
-			    has no ring: the dashboard lifts the whole key on focus instead. */}
-			{isHero ? null : (
-				<div
-					aria-hidden
-					className="pointer-events-none absolute inset-0 rounded-3xl opacity-0 shadow-[0_0_0_3px_oklch(0.62_0.16_45_/_0.10)] transition-opacity duration-300 group-focus-within/prompt:opacity-100"
-				/>
-			)}
 			<InputGroup
 				className={
 					isHero
 						? // The paper face of the dashboard key. The ring-0 removes the input group focus ring.
 							"relative h-auto flex-col items-stretch rounded-3xl border-0 bg-paper shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-card"
-						: "relative h-auto flex-col items-stretch rounded-3xl border-0 bg-background shadow-composer dark:bg-card dark:shadow-[inset_0_1px_0_0_oklch(1_0_0_/_0.04)]"
+						: "studio-composer relative h-auto flex-col items-stretch rounded-3xl bg-card dark:bg-card"
 				}
 				data-disabled={submissionPending || disabled}
 			>
@@ -2252,6 +2225,7 @@ export function PromptBox({
 					onKeyDown={handleKeyDown}
 					onPaste={handlePaste}
 					placeholder={resolvedPlaceholder}
+					aria-label={isHero ? undefined : resolvedPlaceholder}
 					rows={1}
 					maxLength={
 						acceptsLongText ? builderMessageMaxLength : projectPromptMaxLength
@@ -2261,7 +2235,7 @@ export function PromptBox({
 						isHero
 							? // The base textarea drops to text-sm from md up, so the hero size repeats at md.
 								"min-h-[84px] w-full overflow-y-auto px-5 py-0 pb-1 text-[1.0625rem] text-night leading-relaxed caret-ember placeholder:text-night/40 disabled:opacity-60 md:text-[1.0625rem] dark:text-foreground dark:placeholder:text-foreground/40"
-							: "min-h-[38px] w-full overflow-y-auto px-4 py-0 pb-0 text-[15px] text-foreground leading-[1.5] placeholder:text-muted-foreground disabled:opacity-60",
+							: "min-h-16 w-full overflow-y-auto px-4 py-0 font-grotesk text-base text-foreground leading-[1.55] caret-ember placeholder:text-muted-foreground disabled:opacity-60 md:text-[15px]",
 						attachedSkills.length > 0 ||
 							attachments.length > 0 ||
 							pastedTexts.length > 0
@@ -2275,7 +2249,9 @@ export function PromptBox({
 					align="block-end"
 					className={cn(
 						"flex w-full cursor-default flex-wrap items-center gap-2",
-						isHero ? "px-4 pb-4" : "px-4 pt-1.5 pb-3",
+						isHero
+							? "px-4 pb-4"
+							: "mx-2.5 mt-1 w-auto gap-1 border-border/70 border-t px-0 pt-2.5 pb-3",
 					)}
 				>
 					<TooltipProvider>
@@ -2436,21 +2412,19 @@ export function PromptBox({
 							) : (
 								<Tooltip>
 									<TooltipTrigger asChild>
-										<Button
+										<KeycapButton
 											type="button"
-											size="icon"
+											size="sm"
 											aria-label={submitLabel}
 											onClick={() => void handleSubmit()}
 											disabled={!canSubmit}
 											className={cn(
-												// The send circle is the gradient's one licensed cameo
-												// on a control (DESIGN.md, Gradient System).
-												"rounded-full bg-gradient-ember shadow-[0_2px_8px_-2px_rgb(0_0_0_/_0.3)] transition-opacity disabled:opacity-40",
+												"focus-visible:outline-night disabled:bg-spark/30 disabled:text-foreground/65 disabled:opacity-100 disabled:shadow-none dark:focus-visible:outline-white",
 												submitOverride
 													? isHero
 														? "h-9 w-auto gap-1.5 px-3"
-														: "h-[30px] w-auto gap-1.5 px-3"
-													: "size-[30px]",
+														: "h-8 w-auto gap-1.5 px-3"
+													: "size-8 px-0",
 											)}
 										>
 											{submitOverride ? (
@@ -2465,11 +2439,11 @@ export function PromptBox({
 													</span>
 												</>
 											) : submissionPending ? (
-												<Loader2 className="animate-spin" />
+												<Loader2 className="size-4 motion-safe:animate-spin" />
 											) : (
-												<ArrowUp className="size-3.5" strokeWidth={2.2} />
+												<ArrowUp className="size-4" strokeWidth={2.2} />
 											)}
-										</Button>
+										</KeycapButton>
 									</TooltipTrigger>
 									<TooltipContent>{submitLabel}</TooltipContent>
 								</Tooltip>

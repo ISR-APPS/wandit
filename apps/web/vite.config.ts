@@ -34,6 +34,28 @@ export default defineConfig(({ mode }) => ({
 			: undefined,
 	},
 	build: {
+		// Separate large libraries from the two editor bundles. Each route keeps only the modules it already imports.
+		rolldownOptions: {
+			output: {
+				codeSplitting: {
+					// Keep small icon sets in their route to avoid extra requests.
+					minSize: 150_000,
+					groups: [
+						{
+							name: "icons",
+							test: "node_modules/@phosphor-icons/",
+							entriesAware: true,
+						},
+						{ name: "chat", test: "node_modules/ai/", entriesAware: true },
+						{
+							name: "tasks",
+							test: "node_modules/@trigger.dev/",
+							entriesAware: true,
+						},
+					],
+				},
+			},
+		},
 		// Maps exist only when the Sentry plugin below will upload-and-delete
 		// them; without a token they'd be left sitting in dist/ (source
 		// disclosure on any static host) — so don't emit them at all.

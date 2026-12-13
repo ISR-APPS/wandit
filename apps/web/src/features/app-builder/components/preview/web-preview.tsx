@@ -1,19 +1,16 @@
 /**
- * Web preview of a web project and of a desktop project. pages/app-builder-page.tsx renders it and passes the live URL of the publish status.
- * A stage bar holds the address field, the Select toggle, and the Thème button.
- * The address field holds the viewport toggle, the page picker, the live app link, reload, and new tab.
- * The "Try to fix" error banner (PreviewErrorBanner) sits under the bar. Below it, the app shows at full width or in a phone of iPhone shape.
- * A desktop project has no viewport toggle: desktop-window.tsx shows the app in a Windows window.
- * usePreviewToken mints the preview URL. PreviewPanel shows the iframe and passes the bridge messages. RoutePicker lists the pages.
- * The Thème button lazy-loads theme-sheet.tsx. This file owns the draft theme, and PreviewPanel posts it to the app.
- * A project viewer gets the Thème button off, with the reason in its tooltip.
+ * AppBuilderPage uses this toolbar and PreviewPanel for web and desktop apps.
+ * RoutePicker changes the page. The live link points only to the published app.
+ * ThemeSheet sends a draft theme through PreviewPanel. A project viewer cannot edit it.
+ * DesktopWindowStage shows a desktop app in a fixed window.
  */
 
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
-import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
+import { CursorClickIcon } from "@phosphor-icons/react/CursorClick";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { GlobeSimpleIcon } from "@phosphor-icons/react/GlobeSimple";
+import { GlobeSimpleXIcon } from "@phosphor-icons/react/GlobeSimpleX";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
 import { PaletteIcon } from "@phosphor-icons/react/Palette";
 import { useQuery } from "@tanstack/react-query";
@@ -47,6 +44,7 @@ import {
 	type PreviewTokenDeps,
 	usePreviewToken,
 } from "../../lib/use-preview-token";
+import { SegmentedControl } from "../shell/segmented-control";
 import { IconAction, TOOLBAR_ICON_BUTTON_CLASS } from "../shell/top-bar";
 import { DesktopWindowStage } from "./desktop-window";
 import { PreviewErrorBanner } from "./preview-error-banner";
@@ -56,16 +54,9 @@ import { RoutePicker } from "./route-picker";
 // The sheet holds the contracts look catalog, so the builder chunk loads it only on the first open.
 const ThemeSheet = lazy(() => import("./theme-sheet"));
 
-// The flat outline of the Select and Thème buttons, for a kit Button with the outline variant.
-// The kit gives the pill corner. The button has a hairline and no shadow, like each second action.
+// Narrow preview panes keep the full button target and move the label to the accessible name.
 const STAGE_BUTTON_CLASS =
-	"h-8 shrink-0 gap-1.5 border-night/[0.12] bg-white px-3 font-grotesk font-medium text-[13px] text-night shadow-none hover:bg-night/[0.04] hover:text-night disabled:opacity-40 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground";
-// An active mode (select mode on, or the Thème sheet open) has the spark tint of a picked kit row.
-const STAGE_BUTTON_ACTIVE_CLASS =
-	"border-spark-deep/25 bg-spark/[0.18] text-night hover:border-spark-deep/40 hover:bg-spark/[0.24] dark:border-spark/30 dark:bg-spark/[0.16] dark:text-foreground dark:hover:bg-spark/[0.22]";
-
-// The buttons of the address pill are 28 px. The 32 px pill then leaves 2 px on each side.
-const ADDRESS_BUTTON_CLASS = cn(TOOLBAR_ICON_BUTTON_CLASS, "size-7");
+	"size-8 text-[13px] text-foreground hover:bg-muted aria-pressed:bg-ember/10 aria-pressed:text-ember-text disabled:opacity-40 has-[>svg]:px-0 @min-[620px]:w-auto @min-[620px]:has-[>svg]:px-2.5";
 
 // The stage padding, the dots, and the frame move together on a toggle. So the frame stays centered.
 // The ease is the quick start and long settle of an iOS sheet.
@@ -161,10 +152,6 @@ export function WebPreview({
 	// A desktop app runs in a fixed window, so the phone viewport does not apply to it.
 	const isDesktopApp = project.kind === "desktop";
 	const isMobileViewport = !isDesktopApp && viewport === "mobile";
-	// The button shows the icon of the next view, not of the current view.
-	// Users read a phone icon on the desktop view as "now on mobile".
-	const nextViewport: WebViewport = isMobileViewport ? "desktop" : "mobile";
-	const ViewportIcon = isMobileViewport ? MonitorIcon : DeviceMobileIcon;
 
 	// A click in select mode does not move the focus into the frame, so
 	// Escape mostly reaches this page and not the bridge in the app.
@@ -276,44 +263,60 @@ export function WebPreview({
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
-			{/* No Back or Forward: the page cannot read the history of the cross-origin preview frame. */}
-			<div className="flex h-12 shrink-0 items-center justify-center gap-2 border-night/[0.07] border-b px-3 dark:border-white/[0.07]">
-				{/* The address field is a flat ink pill, like the address field of a browser. The 2 px inset keeps its round ends parallel to the round buttons. */}
-				<div className="flex h-8 min-w-0 max-w-[680px] flex-1 items-center gap-0.5 rounded-full bg-night/[0.05] px-0.5 dark:bg-white/[0.06]">
-					{isDesktopApp ? null : (
-						<>
-							<IconAction
-								label={t(
-									nextViewport === "mobile"
-										? "appBuilder.viewport.switchToMobile"
-										: "appBuilder.viewport.switchToDesktop",
-								)}
-							>
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									className={ADDRESS_BUTTON_CLASS}
-									onClick={() => onChangeViewport(nextViewport)}
-								>
-									<ViewportIcon aria-hidden weight="bold" className="size-4" />
-								</Button>
-							</IconAction>
-							<span
-								aria-hidden
-								className="mx-0.5 h-4 w-px shrink-0 bg-night/[0.1] dark:bg-white/[0.1]"
-							/>
-						</>
-					)}
+		<div className="@container flex min-h-0 flex-1 flex-col">
+			{/* The split sets the toolbar width. A wide browser can still have a narrow preview. */}
+			<div className="flex h-12 shrink-0 items-center @min-[400px]:gap-1 gap-0.5 border-border border-b bg-card @min-[400px]:px-2.5 px-1.5">
+				{isDesktopApp ? null : (
+					<SegmentedControl
+						ariaLabel={t("appBuilder.device.ariaLabel")}
+						value={viewport}
+						onChange={onChangeViewport}
+						className="@min-[400px]:me-1"
+						options={[
+							{
+								value: "desktop",
+								label: t("appBuilder.viewport.switchToDesktop"),
+								icon: MonitorIcon,
+								iconOnly: true,
+							},
+							{
+								value: "mobile",
+								label: t("appBuilder.viewport.switchToMobile"),
+								icon: DeviceMobileIcon,
+								iconOnly: true,
+							},
+						]}
+					/>
+				)}
+				<IconAction label={t("appBuilder.topBar.reload")}>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className={TOOLBAR_ICON_BUTTON_CLASS}
+						onClick={onReload}
+					>
+						<ArrowClockwiseIcon aria-hidden />
+					</Button>
+				</IconAction>
+				<div className="@min-[400px]:mx-1 flex h-8 min-w-0 flex-1 items-center rounded-[14px] bg-muted p-0.5 ring-1 ring-foreground/5 ring-inset">
 					<RoutePicker
 						projectId={project.id}
 						currentPath={currentPath}
 						onNavigate={navigateTo}
 					/>
-					{/* The public host of the app links to the live app. The real sandbox host stays inside the iframe. */}
+					{/* The sandbox URL contains a secret. Only the public host can appear in the address bar. */}
 					{liveUrl === undefined ? null : liveUrl === null ? (
-						<span className="min-w-0 max-w-[40%] truncate px-2 text-[12px] text-night/50 dark:text-foreground/50">
-							{t("appBuilder.publish.notLive")}
+						<span
+							className="flex max-w-1/2 items-center px-2 text-muted-foreground text-xs"
+							title={t("appBuilder.publish.notLive")}
+						>
+							<GlobeSimpleXIcon
+								aria-hidden
+								className="@min-[460px]:hidden size-4 shrink-0"
+							/>
+							<span className="@max-[460px]:sr-only truncate">
+								{t("appBuilder.publish.notLive")}
+							</span>
 						</span>
 					) : (
 						<Tooltip>
@@ -322,15 +325,11 @@ export function WebPreview({
 									href={liveUrl}
 									target="_blank"
 									rel="noopener noreferrer"
-									className="flex h-7 min-w-0 max-w-[40%] items-center gap-1.5 rounded-full px-2 text-[12px] text-night/50 outline-none transition-colors hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 dark:text-foreground/50 dark:hover:text-foreground"
+									className="flex h-7 max-w-1/2 items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 								>
-									<GlobeSimpleIcon
-										aria-hidden
-										weight="bold"
-										className="size-3.5 shrink-0"
-									/>
+									<GlobeSimpleIcon aria-hidden className="size-4 shrink-0" />
 									{/* A host reads left to right in every locale. */}
-									<span dir="ltr" className="truncate">
+									<span dir="ltr" className="@max-[460px]:sr-only truncate">
 										{new URL(liveUrl).host}
 									</span>
 								</a>
@@ -340,51 +339,42 @@ export function WebPreview({
 							</TooltipContent>
 						</Tooltip>
 					)}
-					<IconAction label={t("appBuilder.topBar.reload")}>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className={ADDRESS_BUTTON_CLASS}
-							onClick={onReload}
-						>
-							<ArrowClockwiseIcon
-								aria-hidden
-								weight="bold"
-								className="size-4"
-							/>
-						</Button>
-					</IconAction>
-					<IconAction label={t("appBuilder.topBar.openExternal")}>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className={ADDRESS_BUTTON_CLASS}
-							disabled={preview.tabUrl === null}
-							onClick={openInNewTab}
-						>
-							<ArrowSquareOutIcon
-								aria-hidden
-								weight="bold"
-								className="size-4 rtl:-scale-x-100"
-							/>
-						</Button>
-					</IconAction>
 				</div>
+				<IconAction label={t("appBuilder.topBar.openExternal")}>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className={TOOLBAR_ICON_BUTTON_CLASS}
+						disabled={preview.tabUrl === null}
+						onClick={openInNewTab}
+					>
+						<ArrowSquareOutIcon
+							aria-hidden
+							className="size-4.5 rtl:-scale-x-100"
+						/>
+					</Button>
+				</IconAction>
+				<span
+					aria-hidden
+					className="mx-1 @min-[400px]:block hidden h-4 w-px bg-border"
+				/>
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<Button
-							variant="outline"
+							variant="ghost"
 							size="sm"
 							aria-pressed={isSelecting}
 							disabled={!canStartTurn || !hasBridge}
 							onClick={() => onSelectingChange(!isSelecting)}
-							className={cn(
-								STAGE_BUTTON_CLASS,
-								isSelecting && STAGE_BUTTON_ACTIVE_CLASS,
-							)}
+							className={STAGE_BUTTON_CLASS}
 						>
-							<CrosshairIcon aria-hidden weight="bold" className="size-4" />
-							{t("appBuilder.preview.select")}
+							<CursorClickIcon
+								aria-hidden
+								className="size-4.5 rtl:-scale-x-100"
+							/>
+							<span className="@max-[620px]:sr-only">
+								{t("appBuilder.preview.select")}
+							</span>
 						</Button>
 					</TooltipTrigger>
 					<TooltipContent side="bottom">
@@ -396,21 +386,20 @@ export function WebPreview({
 					<TooltipTrigger asChild>
 						<span
 							tabIndex={isThemeDisabled ? 0 : undefined}
-							className="inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ember/30"
+							className="inline-flex shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 						>
 							<Button
-								variant="outline"
+								variant="ghost"
 								size="sm"
 								aria-pressed={isThemeOpen}
 								disabled={isThemeDisabled}
 								onClick={toggleTheme}
-								className={cn(
-									STAGE_BUTTON_CLASS,
-									isThemeOpen && STAGE_BUTTON_ACTIVE_CLASS,
-								)}
+								className={STAGE_BUTTON_CLASS}
 							>
-								<PaletteIcon aria-hidden weight="bold" className="size-4" />
-								{t("appBuilder.theme.open")}
+								<PaletteIcon aria-hidden className="size-4.5" />
+								<span className="@max-[620px]:sr-only">
+									{t("appBuilder.theme.open")}
+								</span>
 							</Button>
 						</span>
 					</TooltipTrigger>

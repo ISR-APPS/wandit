@@ -5,8 +5,15 @@
  * Opened by share-button.tsx in the builder top bar and by the project card menu.
  * Reads projectSharingQuery and writes through sharing.mutations.ts.
  */
+import { BuildingsIcon } from "@phosphor-icons/react/Buildings";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { CopySimpleIcon } from "@phosphor-icons/react/CopySimple";
+import { CrownSimpleIcon } from "@phosphor-icons/react/CrownSimple";
+import { EnvelopeSimpleIcon } from "@phosphor-icons/react/EnvelopeSimple";
+import { LinkSimpleIcon } from "@phosphor-icons/react/LinkSimple";
+import { PaperPlaneTiltIcon } from "@phosphor-icons/react/PaperPlaneTilt";
+import { PlusIcon } from "@phosphor-icons/react/Plus";
+import { UsersThreeIcon } from "@phosphor-icons/react/UsersThree";
 import { XIcon } from "@phosphor-icons/react/X";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -32,6 +39,7 @@ import {
 import { Button } from "@wandit/ui/components/button";
 import {
 	Dialog,
+	DialogClose,
 	DialogContent,
 	DialogDescription,
 	DialogHeader,
@@ -59,7 +67,9 @@ import { Skeleton } from "@wandit/ui/components/skeleton";
 import { type ReactNode, useId, useState } from "react";
 import { toast } from "sonner";
 
+import { Spark } from "@/components/logo";
 import { useSession } from "@/features/auth";
+import { KeycapButton } from "@/features/landing";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { formatDate, useTranslation } from "@/lib/i18n";
 import {
@@ -85,11 +95,16 @@ export type ProjectShareDialogProps = {
 	onOpenChange: (open: boolean) => void;
 };
 
-/** Title of each section of the dialog. */
-const SECTION_TITLE_CLASS = "font-grotesk font-semibold text-sm";
+const SECTION_TITLE_CLASS =
+	"font-grotesk font-semibold text-sm text-popover-foreground";
+const HINT_CLASS =
+	"font-sans text-muted-foreground text-xs leading-relaxed [overflow-wrap:anywhere]";
 
-/** Hint line under a section title or a row. */
-const HINT_CLASS = "text-muted-foreground text-xs";
+// Keep role labels readable in French and Arabic, including the restricted workspace option.
+const ROLE_TRIGGER_CLASS =
+	"w-36 shrink-0 rounded-[12px] bg-card font-grotesk font-medium text-[13px] shadow-none hover:bg-muted focus-visible:ring-ember/20 dark:bg-muted";
+const ACCESS_ICON_CLASS =
+	"grid size-9 shrink-0 place-items-center rounded-[12px] bg-muted text-ink-soft";
 
 /** The dialog frame. The body loads the sharing state only while the dialog is open. */
 export function ProjectShareDialog({
@@ -99,22 +114,45 @@ export function ProjectShareDialog({
 	onOpenChange,
 }: ProjectShareDialogProps) {
 	const { t } = useTranslation();
+	const title = t("sharing.share.title", { name: projectName });
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
-				<DialogHeader>
-					<DialogTitle className="font-grotesk">
-						{t("sharing.share.title", { name: projectName })}
-					</DialogTitle>
-					<DialogDescription>
-						{t("sharing.share.description")}
-					</DialogDescription>
+			<DialogContent
+				showCloseButton={false}
+				overlayClassName="bg-night/50 backdrop-blur-sm"
+				className="flex max-h-[calc(100dvh-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-0 overflow-hidden rounded-[22px] bg-popover p-0 text-popover-foreground shadow-menu sm:max-w-[38rem]"
+			>
+				<DialogHeader className="relative isolate shrink-0 flex-row items-center gap-3 overflow-hidden bg-night py-5 ps-4 pe-14 text-start text-paper sm:ps-6">
+					<Spark className="pointer-events-none absolute -end-5 -top-14 -z-10 size-48 -rotate-12 fill-none stroke-spark/20 [stroke-width:1.5px] [&_path]:[vector-effect:non-scaling-stroke]" />
+					<span className="grid size-10 shrink-0 place-items-center rounded-[13px] bg-spark text-night">
+						<UsersThreeIcon weight="duotone" className="size-6" aria-hidden />
+					</span>
+					<div className="min-w-0">
+						<DialogTitle
+							title={title}
+							className="line-clamp-2 font-bold font-grotesk text-xl leading-tight tracking-tight [overflow-wrap:anywhere] rtl:tracking-normal"
+						>
+							{title}
+						</DialogTitle>
+						<DialogDescription className="mt-1 font-sans text-[13px] text-paper/80 leading-snug">
+							{t("sharing.share.description")}
+						</DialogDescription>
+					</div>
 				</DialogHeader>
-				<ShareDialogBody
-					projectId={projectId}
-					onLeft={() => onOpenChange(false)}
-				/>
+				<div className="scroll-warm min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6">
+					<ShareDialogBody
+						projectId={projectId}
+						onLeft={() => onOpenChange(false)}
+					/>
+				</div>
+				{/* Keep the close control after the form so Radix gives the email field first focus. */}
+				<DialogClose
+					aria-label={t("common.close")}
+					className="absolute end-3 top-4 grid size-8 place-items-center rounded-xl bg-white/10 text-paper outline-none transition-colors hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-spark sm:end-5"
+				>
+					<XIcon weight="bold" className="size-4" aria-hidden />
+				</DialogClose>
 			</DialogContent>
 		</Dialog>
 	);
@@ -134,11 +172,22 @@ function ShareDialogBody({
 
 	if (sharing.data === undefined) {
 		return sharing.isError ? (
-			<p role="alert" className="text-destructive text-sm">
+			<p
+				role="alert"
+				className="my-5 rounded-xl bg-destructive/5 p-4 text-destructive text-sm [overflow-wrap:anywhere]"
+			>
 				{getApiErrorMessage(sharing.error)}
 			</p>
 		) : (
-			<Skeleton className="h-48 rounded-xl" />
+			<div
+				className="space-y-5 py-5 motion-reduce:[&>*]:animate-none"
+				aria-hidden
+			>
+				<Skeleton className="h-4 w-28" />
+				<Skeleton className="h-10 rounded-xl" />
+				<Skeleton className="h-14 rounded-xl" />
+				<Skeleton className="h-14 rounded-xl" />
+			</div>
 		);
 	}
 
@@ -147,11 +196,13 @@ function ShareDialogBody({
 	const canInvite = isRoleAtLeast(state.role, "editor");
 
 	return (
-		<div className="flex flex-col gap-6">
+		<div className="divide-y divide-border">
 			{canInvite ? (
 				<InviteForm projectId={projectId} callerRole={state.role} />
 			) : (
-				<p className={HINT_CLASS}>{t("sharing.share.viewerNote")}</p>
+				<p className="py-4 font-sans text-muted-foreground text-sm">
+					{t("sharing.share.viewerNote")}
+				</p>
 			)}
 			<PeopleSection projectId={projectId} state={state} onLeft={onLeft} />
 			{state.invitations !== undefined && state.invitations.length > 0 ? (
@@ -189,7 +240,7 @@ function InviteForm({
 
 	return (
 		<form
-			className="flex flex-col gap-2"
+			className="flex flex-col gap-2.5 py-5"
 			onSubmit={(event) => {
 				event.preventDefault();
 				// The contract checks each email and the count before the request.
@@ -217,7 +268,7 @@ function InviteForm({
 			<Label htmlFor={emailsId} className={SECTION_TITLE_CLASS}>
 				{t("sharing.share.inviteLabel")}
 			</Label>
-			<div className="flex flex-col gap-2 sm:flex-row">
+			<div className="flex flex-col gap-2.5 sm:flex-row">
 				<Input
 					id={emailsId}
 					value={emailsText}
@@ -225,9 +276,9 @@ function InviteForm({
 					placeholder={t("sharing.share.invitePlaceholder")}
 					autoComplete="off"
 					dir="ltr"
-					className="min-w-0 flex-1"
+					className="h-10 min-w-0 rounded-[12px] bg-card font-sans shadow-none placeholder:text-xs focus-visible:border-ember focus-visible:ring-ember/15 sm:flex-1 sm:placeholder:text-[13px] dark:bg-muted dark:focus-visible:border-spark dark:focus-visible:ring-spark/20"
 				/>
-				<div className="flex gap-2">
+				<div className="flex items-start gap-2.5">
 					<Select
 						value={role}
 						onValueChange={(value) => {
@@ -237,7 +288,7 @@ function InviteForm({
 					>
 						<SelectTrigger
 							aria-label={t("sharing.share.inviteRole")}
-							className="w-32"
+							className={`${ROLE_TRIGGER_CLASS} data-[size=default]:h-10 max-sm:min-w-0 max-sm:flex-1`}
 						>
 							<SelectValue />
 						</SelectTrigger>
@@ -249,12 +300,20 @@ function InviteForm({
 							))}
 						</SelectContent>
 					</Select>
-					<Button
+					<KeycapButton
 						type="submit"
+						size="sm"
 						disabled={emailsText.trim() === "" || invite.isPending}
+						aria-busy={invite.isPending}
+						className="rounded-[12px] focus-visible:outline-night disabled:h-10 disabled:bg-spark/35 disabled:text-popover-foreground/75 disabled:opacity-100 disabled:shadow-none dark:focus-visible:outline-white"
 					>
+						<PaperPlaneTiltIcon
+							aria-hidden
+							weight="fill"
+							className="size-4 rtl:-scale-x-100"
+						/>
 						{t("sharing.share.inviteSubmit")}
-					</Button>
+					</KeycapButton>
 				</div>
 			</div>
 		</form>
@@ -277,14 +336,19 @@ function PeopleSection({
 	const sessionUserId = session?.user.id;
 
 	return (
-		<section className="flex flex-col gap-2">
+		<section className="flex flex-col gap-2 py-4">
 			<h3 className={SECTION_TITLE_CLASS}>{t("sharing.share.peopleTitle")}</h3>
 			<ul className="flex flex-col gap-1">
 				<PersonRow
 					person={state.owner}
 					isYou={state.owner.userId === sessionUserId}
 				>
-					<span className="text-muted-foreground text-sm">
+					<span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-spark/20 px-2.5 py-1 font-grotesk font-semibold text-night text-xs dark:text-spark">
+						<CrownSimpleIcon
+							weight="fill"
+							className="size-3.5 text-ember-text"
+							aria-hidden
+						/>
 						{t("sharing.roles.owner")}
 					</span>
 				</PersonRow>
@@ -322,23 +386,27 @@ function PersonRow({
 	const { t } = useTranslation();
 
 	return (
-		<li className="flex items-center gap-3 py-1.5">
-			<PersonAvatar person={person} />
+		<li className="flex items-center gap-2.5 py-1.5 sm:gap-3">
+			<PersonAvatar person={person} className="size-9" />
 			<div className="min-w-0 flex-1">
-				<p className="truncate font-medium text-sm">
-					{person.name || person.email}
+				<p className="flex items-center gap-1.5 font-grotesk font-semibold text-sm">
+					<bdi className="truncate" title={person.name || person.email}>
+						{person.name || person.email}
+					</bdi>
 					{isYou ? (
-						<span className="ms-1.5 text-muted-foreground text-xs">
+						<span className="shrink-0 rounded-md bg-muted px-1.5 py-px font-medium text-[11px] text-muted-foreground">
 							{t("sharing.share.you")}
 						</span>
 					) : null}
 				</p>
-				<p
-					dir="ltr"
-					className="truncate text-start text-muted-foreground text-xs"
-				>
-					{person.email}
-				</p>
+				{person.name ? (
+					<p
+						title={person.email}
+						className="truncate font-sans text-muted-foreground text-xs"
+					>
+						<bdi dir="ltr">{person.email}</bdi>
+					</p>
+				) : null}
 			</div>
 			{children}
 		</li>
@@ -356,7 +424,7 @@ export function PersonAvatar({
 	return (
 		<Avatar className={className}>
 			<AvatarImage src={person.image ?? undefined} alt="" />
-			<AvatarFallback>
+			<AvatarFallback className="bg-night font-grotesk font-semibold text-spark dark:bg-accent">
 				{(person.name || person.email).charAt(0).toUpperCase()}
 			</AvatarFallback>
 		</Avatar>
@@ -395,7 +463,11 @@ function MemberRoleMenu({
 	const roleLabel = t(`sharing.roles.${member.role}`);
 
 	if (!canChangeRole && !isYou) {
-		return <span className="text-muted-foreground text-sm">{roleLabel}</span>;
+		return (
+			<span className="shrink-0 font-grotesk text-[13px] text-muted-foreground">
+				{roleLabel}
+			</span>
+		);
 	}
 
 	return (
@@ -408,7 +480,7 @@ function MemberRoleMenu({
 						name: member.name || member.email,
 					})}
 					disabled={updateMember.isPending || removeMember.isPending}
-					className="gap-1 text-muted-foreground"
+					className="gap-2 rounded-xl bg-muted px-2.5 font-grotesk text-[13px] text-popover-foreground hover:bg-accent aria-expanded:bg-accent"
 				>
 					{roleLabel}
 					<CaretDownIcon aria-hidden weight="bold" className="size-3" />
@@ -478,21 +550,35 @@ function PendingInvitations({
 	const cancel = useCancelProjectInvitation(projectId);
 
 	return (
-		<section className="flex flex-col gap-2">
+		<section className="flex flex-col gap-2 py-4">
 			<h3 className={SECTION_TITLE_CLASS}>{t("sharing.share.pendingTitle")}</h3>
 			<ul className="flex flex-col gap-1">
 				{invitations.map((invitation) => (
 					<li key={invitation.id} className="flex items-center gap-2 py-1">
-						<p dir="ltr" className="min-w-0 flex-1 truncate text-start text-sm">
-							{invitation.email}
-						</p>
-						<span className="text-muted-foreground text-xs">
-							{t(`sharing.roles.${invitation.role}`)}
+						<span className={ACCESS_ICON_CLASS}>
+							<EnvelopeSimpleIcon
+								aria-hidden
+								weight="duotone"
+								className="size-[18px]"
+							/>
 						</span>
+						<div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
+							<p
+								title={invitation.email}
+								className="min-w-0 flex-1 truncate font-sans text-sm"
+							>
+								<bdi dir="ltr">{invitation.email}</bdi>
+							</p>
+							<span className="font-grotesk text-muted-foreground text-xs">
+								{t(`sharing.roles.${invitation.role}`)}
+							</span>
+						</div>
 						<Button
 							variant="ghost"
 							size="icon-sm"
+							title={t("sharing.share.copyInviteLink")}
 							aria-label={t("sharing.share.copyInviteLink")}
+							className="text-muted-foreground hover:text-foreground"
 							onClick={() =>
 								void copyAndToast(
 									`${window.location.origin}/project-invite/${invitation.id}`,
@@ -506,7 +592,9 @@ function PendingInvitations({
 						<Button
 							variant="ghost"
 							size="icon-sm"
+							title={t("sharing.share.cancelInvitation")}
 							aria-label={t("sharing.share.cancelInvitation")}
+							className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
 							disabled={cancel.isPending}
 							onClick={() =>
 								cancel.mutate(invitation.id, {
@@ -544,8 +632,11 @@ function WorkspaceAccessRow({
 		(isOwner || state.workspaceAccess !== "restricted");
 
 	return (
-		<section className="flex items-center gap-3">
-			<div className="min-w-0 flex-1">
+		<section className="flex flex-wrap items-center gap-3 py-4">
+			<span className={ACCESS_ICON_CLASS}>
+				<BuildingsIcon weight="duotone" className="size-[18px]" aria-hidden />
+			</span>
+			<div className="min-w-0 flex-[1_0_10rem]">
 				<h3 className={SECTION_TITLE_CLASS}>
 					{t("sharing.share.workspaceAccessTitle")}
 				</h3>
@@ -575,7 +666,7 @@ function WorkspaceAccessRow({
 			>
 				<SelectTrigger
 					aria-label={t("sharing.share.workspaceAccessTitle")}
-					className="w-36"
+					className={`${ROLE_TRIGGER_CLASS} max-sm:w-full`}
 				>
 					<SelectValue />
 				</SelectTrigger>
@@ -624,88 +715,69 @@ function InviteLinkRow({
 	}
 
 	return (
-		<section className="flex flex-col gap-2">
-			<h3 className={SECTION_TITLE_CLASS}>{t("sharing.share.linkTitle")}</h3>
-			<div className="flex items-center gap-2">
-				{linkUrl === null ? (
-					<p className={`${HINT_CLASS} min-w-0 flex-1`}>
-						{t("sharing.share.linkNone")}
+		<section className="flex flex-col gap-3 py-5">
+			<div className="flex flex-wrap items-center gap-3">
+				<span className={ACCESS_ICON_CLASS}>
+					<LinkSimpleIcon weight="bold" className="size-[18px]" aria-hidden />
+				</span>
+				<div className="min-w-0 flex-[1_0_10rem]">
+					<h3 className={SECTION_TITLE_CLASS}>
+						{t("sharing.share.linkTitle")}
+					</h3>
+					<p className={HINT_CLASS}>
+						{link === null
+							? t("sharing.share.linkNone")
+							: t("sharing.share.linkHelp", {
+									date: formatDate(link.expiresAt, locale, {
+										dateStyle: "medium",
+									}),
+								})}
 					</p>
-				) : (
-					<Input
-						readOnly
-						value={linkUrl}
-						dir="ltr"
-						aria-label={t("sharing.share.linkTitle")}
-						className="min-w-0 flex-1 font-mono text-xs"
-						onFocus={(event) => event.currentTarget.select()}
-					/>
-				)}
-				<Select
-					value={link?.role ?? newLinkRole}
-					disabled={isBusy}
-					onValueChange={(value) => {
-						const picked = projectInviteLinkRoles.find(
-							(option) => option === value,
-						);
-						if (picked === undefined) return;
-						// A new role needs a new link: the PUT revokes the old one.
-						if (link === null) setNewLinkRole(picked);
-						else if (picked !== link.role) createLink(picked);
-					}}
-				>
-					<SelectTrigger
-						aria-label={t("sharing.share.linkRole")}
-						className="w-32"
-					>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						{projectInviteLinkRoles.map((option) => (
-							<SelectItem key={option} value={option}>
-								{t(`sharing.roles.${option}`)}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
-			</div>
-			<div className="flex items-center gap-2">
-				{link === null ? (
-					<Button
-						size="sm"
+				</div>
+				<div className="flex items-center gap-2 max-sm:w-full">
+					<Select
+						value={link?.role ?? newLinkRole}
 						disabled={isBusy}
-						onClick={() => createLink(newLinkRole)}
+						onValueChange={(value) => {
+							const picked = projectInviteLinkRoles.find(
+								(option) => option === value,
+							);
+							if (picked === undefined) return;
+							// A new role needs a new link: the PUT revokes the old one.
+							if (link === null) setNewLinkRole(picked);
+							else if (picked !== link.role) createLink(picked);
+						}}
 					>
-						{t("sharing.share.linkCreate")}
-					</Button>
-				) : (
-					<>
-						<p className={`${HINT_CLASS} min-w-0 flex-1`}>
-							{t("sharing.share.linkHelp", {
-								date: formatDate(link.expiresAt, locale, {
-									dateStyle: "medium",
-								}),
-							})}
-						</p>
-						{linkUrl !== null ? (
-							<Button
-								size="sm"
-								variant="outline"
-								onClick={() =>
-									void copyAndToast(
-										linkUrl,
-										t("sharing.share.linkCopied"),
-										t("sharing.share.copyFailed"),
-									)
-								}
-							>
-								<CopySimpleIcon aria-hidden weight="bold" />
-								{t("sharing.share.linkCopy")}
-							</Button>
-						) : null}
+						<SelectTrigger
+							aria-label={t("sharing.share.linkRole")}
+							className={`${ROLE_TRIGGER_CLASS} max-sm:min-w-0 max-sm:flex-1`}
+						>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							{projectInviteLinkRoles.map((option) => (
+								<SelectItem key={option} value={option}>
+									{t(`sharing.roles.${option}`)}
+								</SelectItem>
+							))}
+						</SelectContent>
+					</Select>
+					{link === null ? (
+						<Button
+							type="button"
+							size="sm"
+							disabled={isBusy}
+							className="h-9 rounded-[12px] bg-night font-grotesk font-semibold text-[13px] text-paper shadow-key hover:bg-night/90 dark:bg-spark dark:text-night dark:hover:bg-spark/90"
+							onClick={() => createLink(newLinkRole)}
+						>
+							<PlusIcon weight="bold" aria-hidden className="size-3.5" />
+							{t("sharing.share.linkCreate")}
+						</Button>
+					) : (
 						<Button
 							size="sm"
 							variant="ghost"
+							className="h-9 rounded-[12px] font-grotesk text-[13px] text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
 							disabled={isBusy}
 							onClick={() =>
 								deleteLink.mutate(undefined, {
@@ -717,9 +789,36 @@ function InviteLinkRow({
 						>
 							{t("sharing.share.linkRevoke")}
 						</Button>
-					</>
-				)}
+					)}
+				</div>
 			</div>
+			{linkUrl !== null ? (
+				<div className="flex items-center gap-2">
+					<Input
+						readOnly
+						value={linkUrl}
+						dir="ltr"
+						aria-label={t("sharing.share.linkTitle")}
+						className="min-w-0 flex-1 rounded-[12px] border-transparent bg-muted font-mono text-xs shadow-none focus-visible:ring-ember/20 md:text-xs"
+						onFocus={(event) => event.currentTarget.select()}
+					/>
+					<Button
+						size="sm"
+						variant="outline"
+						className="h-9 rounded-[12px] border-input bg-card font-grotesk text-[13px] shadow-none"
+						onClick={() =>
+							void copyAndToast(
+								linkUrl,
+								t("sharing.share.linkCopied"),
+								t("sharing.share.copyFailed"),
+							)
+						}
+					>
+						<CopySimpleIcon aria-hidden weight="bold" />
+						{t("sharing.share.linkCopy")}
+					</Button>
+				</div>
+			) : null}
 		</section>
 	);
 }

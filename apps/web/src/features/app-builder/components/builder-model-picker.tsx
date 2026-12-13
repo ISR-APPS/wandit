@@ -1,25 +1,19 @@
 /**
- * The model menu of a V2 prompt box: a chip with the effort tier, and a
- * popover card with a tier slider (Standard, High, Max, Nuclear), a Fast
- * toggle, a reset, and the thinking row
- * (thinking-level-row.tsx). The thumb glides while the user drags it and snaps to
- * the nearest tier on release. The tier hint sits in an info tooltip.
- * Each stop shows the cost of a typical message against the base tier.
- * The builder composer and the dashboard prompt box
- * (features/projects, through the barrel) render it. useBuilderModelPick owns
- * the state. helpers.ts holds the tiers, pairs a model with its Fast row,
- * and gives the cost ratios. chat/model-lock-chip.tsx reuses the chip
- * class and the tier colors.
+ * The dashboard and the project composer use this menu to select a model tier.
+ * The slider and the tier buttons use the same price ratios from helpers.ts.
+ * ModelLockChip reuses the trigger, header and mode controls after the first message.
  */
 
+import type { Icon } from "@phosphor-icons/react";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { GaugeIcon } from "@phosphor-icons/react/Gauge";
-import { InfoIcon } from "@phosphor-icons/react/Info";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
+import type { BuilderThinking } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Popover,
+	PopoverAnchor,
 	PopoverContent,
 	PopoverTrigger,
 } from "@wandit/ui/components/popover";
@@ -33,15 +27,20 @@ import { cn } from "@wandit/ui/lib/utils";
 import {
 	type AnimationPlaybackControls,
 	animate as animateValue,
-	motion,
 	useReducedMotion,
 } from "motion/react";
-import { type KeyboardEvent, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 
+import { Spark } from "@/components/logo";
 import { formatNumber, useTranslation } from "@/lib/i18n";
 import { getModelLabel } from "@/lib/model-labels";
 import {
-	BUILDER_TIERS,
 	type BuilderTier,
 	type BuilderTierId,
 	builderTierOf,
@@ -51,6 +50,7 @@ import {
 	visibleBuilderTiers,
 } from "../lib/helpers";
 import type { BuilderModelPick } from "../lib/use-builder-model-pick";
+import { ModeSwitchRow } from "./mode-switch-row";
 import { NuclearLaunchDialog } from "./nuclear-launch-dialog";
 import { ThinkingLevelRow, ThinkingMark } from "./thinking-level-row";
 
@@ -64,43 +64,112 @@ export type BuilderModelPickerProps = {
 	size?: "sm" | "md";
 };
 
-/**
- * A soft navy chip that turns into a solid night pill (spark in dark mode)
- * while its menu is open. chat/composer.tsx uses it for its menu chips too.
- * A copy of HERO_CHIP_CLASS in features/projects/components/prompt-box.tsx,
- * so the two prompt boxes match. The open look keys on aria-expanded: a
- * tooltip on the same button overwrites data-state.
- */
-export const PROMPT_CHIP_CLASS =
-	"group/trigger rounded-full border-transparent bg-night/[0.05] font-grotesk font-medium text-night/75 shadow-none transition-colors duration-200 hover:bg-night/[0.09] hover:text-night aria-expanded:bg-night aria-expanded:text-paper dark:border-transparent dark:bg-white/[0.06] dark:text-foreground/75 dark:aria-expanded:bg-spark dark:aria-expanded:text-night dark:hover:bg-white/[0.1] dark:hover:text-foreground";
+/** Both menus stay inside the viewport when a phone keyboard reduces the available height. */
+export const MODEL_MENU_CLASS =
+	"scroll-warm max-h-(--radix-popover-content-available-height) w-[min(24rem,var(--radix-popover-trigger-width))] max-w-[calc(100vw-24px)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[18px] p-0";
 
-/** Colors of one tier. The color heats up from Standard to Nuclear. */
-type TierStyle = {
-	/** Text color of the tier name, the chip gauge, and the active stop label. */
-	text: string;
-	/** Background of the blurred glow under the slider fill. */
-	glow: string;
-};
+/** Both states open a menu. A lock replaces the gauge when the user can only change modes. */
+export function ModelTrigger({
+	icon: TierIcon,
+	title,
+	label,
+	isFast,
+	thinking,
+	disabled,
+	size = "sm",
+}: {
+	icon: Icon;
+	/** The localized tier name. The provider model id stays private. */
+	title: string;
+	/** The accessible name includes active modes and the lock state. */
+	label: string;
+	isFast: boolean;
+	/** Only a non-default level needs a mark next to the tier. */
+	thinking?: Exclude<BuilderThinking, "balanced">;
+	disabled?: boolean;
+	/** The dashboard uses the taller trigger. */
+	size?: BuilderModelPickerProps["size"];
+}) {
+	return (
+		<>
+			<PopoverTrigger asChild>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={disabled}
+					aria-label={label}
+					className={cn(
+						"group/trigger min-w-0 shrink gap-1.5 rounded-full border-transparent bg-night font-grotesk font-semibold text-paper shadow-key hover:bg-night/90 hover:text-paper aria-expanded:ring-2 aria-expanded:ring-spark/70 dark:border-white/10 dark:bg-white/10 dark:hover:bg-white/15",
+						size === "md"
+							? "h-9 text-[13.5px] has-[>svg]:px-3"
+							: "h-8 @max-[310px]:gap-0.5 gap-1 @max-[310px]:text-xs text-[13px] @max-[310px]:has-[>svg]:px-1.5 has-[>svg]:px-2",
+					)}
+				>
+					<TierIcon
+						weight="duotone"
+						className="@max-[310px]:size-3.5 size-4 text-spark"
+						aria-hidden
+					/>
+					<span className="min-w-0 truncate" title={title}>
+						{title}
+					</span>
+					{isFast ? (
+						<LightningIcon
+							weight="fill"
+							className="size-3.5 text-spark"
+							aria-hidden
+						/>
+					) : null}
+					{thinking ? <ThinkingMark level={thinking} /> : null}
+					<CaretDownIcon
+						weight="bold"
+						className="@max-[352px]:hidden size-3 text-paper/75 transition-transform group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
+						aria-hidden
+					/>
+				</Button>
+			</PopoverTrigger>
+			{/* Radix registers the last anchor. Place this after the trigger to keep the draft visible. */}
+			{size === "sm" ? (
+				<PopoverAnchor
+					aria-hidden
+					className="pointer-events-none absolute inset-0"
+				/>
+			) : null}
+		</>
+	);
+}
 
-/** Colors of each tier, from cool to hot. chat/model-lock-chip.tsx uses the text color for its lock icon. */
-export const TIER_STYLE: Record<BuilderTierId, TierStyle> = {
-	standard: { text: "text-sky-600 dark:text-sky-400", glow: "bg-sky-400" },
-	high: { text: "text-violet-600 dark:text-violet-400", glow: "bg-violet-500" },
-	max: {
-		text: "text-fuchsia-600 dark:text-fuchsia-400",
-		glow: "bg-fuchsia-500",
-	},
-	nuclear: {
-		text: "text-orange-600 dark:text-orange-400",
-		glow: "bg-orange-500",
-	},
-};
+/** The header shows the tier explanation without a hover. The reset action only applies to an unlocked tier. */
+export function ModelMenuHeader({
+	title,
+	hint,
+	children,
+}: {
+	title: string;
+	/** The selected tier description or the reason for a lock. */
+	hint: string;
+	/** Optional reset control. */
+	children?: ReactNode;
+}) {
+	return (
+		<div className="relative isolate overflow-hidden bg-night px-4 py-3.5 text-paper">
+			<Spark className="pointer-events-none absolute -end-8 -top-10 -z-10 size-40 -rotate-12 fill-none stroke-spark/15 [stroke-width:1.5px] [&_path]:[vector-effect:non-scaling-stroke]" />
+			<div className="flex min-h-7 items-center gap-2">
+				<Spark className="size-4.5 text-spark" />
+				<h3 className="flex-1 font-bold font-grotesk text-lg leading-tight tracking-tight rtl:tracking-normal">
+					{title}
+				</h3>
+				{children}
+			</div>
+			<p className="mt-1.5 min-h-[2lh] text-pretty font-sans text-[13px] text-paper/80 leading-snug">
+				{hint}
+			</p>
+		</div>
+	);
+}
 
-// One gradient over the full track: the empty-track cover shows more of it, and hotter colors, at each tier.
-const TRACK_GRADIENT_CLASS =
-	"bg-[linear-gradient(90deg,var(--color-cyan-400),var(--color-blue-500)_18%,var(--color-violet-500)_36%,var(--color-fuchsia-500)_54%,var(--color-pink-500)_66%,var(--color-orange-500)_78%,var(--color-red-500)_87%,var(--color-amber-300)_95%,var(--color-yellow-50))]";
-
-// The thumb class `size-5` is 20 px. The fill and the stop labels use this width to find the thumb center.
+// Radix keeps the entire thumb inside the track. Offset the endpoints by half the thumb width.
 const THUMB_SIZE_PX = 20;
 
 // Slider steps between two tiers while the user drags, so the thumb glides. A release snaps to the nearest tier.
@@ -109,9 +178,9 @@ const DRAG_STEPS_PER_TIER = 100;
 // The snap after a release or a stop click. A stiff spring with high damping lands without a bounce.
 const SNAP_SPRING = { type: "spring", stiffness: 420, damping: 36 } as const;
 
-// The kit slider draws a thin track and a small thumb. This card hides the track and draws its own layer behind it.
+// The marks behind the slider align with the tier names. Radix supplies the thumb and the drag target.
 const SLIDER_CLASS =
-	"h-5 [&_[data-slot=slider-range]]:bg-transparent [&_[data-slot=slider-thumb]]:size-5 [&_[data-slot=slider-thumb]]:border-0 [&_[data-slot=slider-thumb]]:bg-white [&_[data-slot=slider-thumb]]:shadow-[0_1px_6px_rgb(0_0_0/0.35)] [&_[data-slot=slider-track]]:bg-transparent";
+	"h-8 [&_[data-slot=slider-range]]:bg-transparent [&_[data-slot=slider-thumb]]:size-5 [&_[data-slot=slider-thumb]]:border-[3px] [&_[data-slot=slider-thumb]]:border-night [&_[data-slot=slider-thumb]]:bg-spark [&_[data-slot=slider-thumb]]:shadow-raised [&_[data-slot=slider-track]]:bg-transparent dark:[&_[data-slot=slider-thumb]]:border-paper";
 
 // The keys that move the slider by one tier. Radix would move it by one drag step.
 const TIER_KEY_DELTA: Partial<Record<string, number>> = {
@@ -123,35 +192,9 @@ const TIER_KEY_DELTA: Partial<Record<string, number>> = {
 	PageUp: 1,
 };
 
-// Sparkles per tier step: the first tier shows 3, the last tier the most.
-const SPARKLES_PER_TIER = 3;
-
-// Fixed pseudo-random spots, so the sparkles do not jump on each render. 37 and 53 spread them without a visible pattern.
-const SPARKLES = Array.from(
-	{ length: SPARKLES_PER_TIER * BUILDER_TIERS.length },
-	(_, index) => ({
-		id: `sparkle-${index}`,
-		/** Position along the filled part, 0 to 1. */
-		along: ((index * 37) % 100) / 100,
-		/** Top offset in the track, 20% to 80%. */
-		topPercent: 20 + ((index * 53) % 60),
-		/** Start delay in seconds, so the sparkles do not blink together. */
-		delaySec: (index * 0.23) % 1,
-	}),
-);
-
 /**
- * CSS offset of the thumb center at `fraction` (0 to 1) of the track. Radix
- * keeps the thumb inside the track, so the center runs from half a thumb to
- * the end minus half a thumb.
- */
-function thumbCenterAt(fraction: number): string {
-	return `calc(${fraction} * (100% - ${THUMB_SIZE_PX}px) + ${THUMB_SIZE_PX / 2}px)`;
-}
-
-/**
- * A chip that opens the tier card. The slider picks the tier model, and the
- * lightning toggle picks its Fast row when the server lists one. A pick
+ * A chip that opens the tier card. The slider picks the tier model. The
+ * Fast switch picks its Fast row when the server lists one. A pick
  * applies from the next send.
  */
 export function BuilderModelPicker({
@@ -165,6 +208,8 @@ export function BuilderModelPicker({
 	// Thumb position in tier units (1.5 is halfway from High to Max) while it glides or snaps. Null rests on the picked tier.
 	const [glideValue, setGlideValue] = useState<number | null>(null);
 	const snapRef = useRef<AnimationPlaybackControls | null>(null);
+	// A conversation change can unmount the picker during a snap.
+	useEffect(() => () => snapRef.current?.stop(), []);
 	// Model id of a Nuclear pick that waits for the dialog answer. Null when no dialog is open.
 	const [pendingNuclearModelId, setPendingNuclearModelId] = useState<
 		string | null
@@ -188,14 +233,11 @@ export function BuilderModelPicker({
 		pendingNuclearModelId === null ? tierIndex : nuclearIndex;
 	const position = glideValue ?? restingIndex;
 	const fraction = position / lastIndex;
-	// The header, the colors, and the sparkles follow the nearest tier while the thumb moves.
+	// Show the nearest tier while the user drags. Only a release selects it.
 	const shownTier = tiers[Math.round(position)] ?? tier;
 	const shownIndex = tiers.indexOf(shownTier);
-	const isNuclearShown = shownTier.id === "nuclear";
 	const fastModel = fastModelOf(models, tier.modelId);
 	const isFast = fastModel !== undefined && pick.modelId === fastModel.modelId;
-	const isNuclear = tier.id === "nuclear";
-	const tierStyle = TIER_STYLE[shownTier.id];
 	const tierName = (id: BuilderTierId) =>
 		t(`appBuilder.chat.model.tiers.${id}.name`);
 	const tierHint = t(`appBuilder.chat.model.tiers.${shownTier.id}.hint`);
@@ -218,7 +260,9 @@ export function BuilderModelPicker({
 	const resetLabel = t("appBuilder.chat.model.reset", {
 		tier: tierName(baseTier.id),
 	});
-	const fillWidth = `(${fraction} * (100% - ${THUMB_SIZE_PX}px) + ${THUMB_SIZE_PX}px)`;
+	// Each label owns one equal column. The first and last column centers define the track.
+	const halfColumn = `${50 / tiers.length}%`;
+	const railInset = `calc(${halfColumn} - ${THUMB_SIZE_PX / 2}px)`;
 	// Product rule: each stop shows its cost against the base tier. With Fast on, a stop with a Fast row shows the Fast cost.
 	const costRatioTexts = tiers.map((stop) => {
 		const stopModelId = isFast
@@ -232,8 +276,9 @@ export function BuilderModelPicker({
 				});
 	});
 	const shownCostRatioText = costRatioTexts[shownIndex];
-	// Sparkles drift faster at each tier: 2.6 s on Standard, 1.1 s on Nuclear.
-	const sparkleDurationSec = 2.6 - 0.5 * shownIndex;
+	const costCaption = t("appBuilder.chat.model.costRatioCaption", {
+		tier: tierName(baseTier.id),
+	});
 
 	// Glides the thumb from `from` to the tier `toIndex`. Reduced motion jumps at once.
 	const snapTo = (from: number, toIndex: number) => {
@@ -294,138 +339,37 @@ export function BuilderModelPicker({
 
 	return (
 		<Popover>
-			<PopoverTrigger asChild>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					disabled={disabled}
-					aria-label={chipLabel}
-					className={cn(
-						PROMPT_CHIP_CLASS,
-						"min-w-0 shrink gap-1.5",
-						// The kit `sm` size pads a button with an svg child through `has-[>svg]`, so the padding uses the same variant.
-						size === "md"
-							? "h-9 text-[13.5px] has-[>svg]:ps-3 has-[>svg]:pe-3"
-							: "h-8 text-[13px] has-[>svg]:ps-2.5 has-[>svg]:pe-2.5",
-					)}
-				>
-					<GaugeIcon
-						weight="bold"
-						className={cn("size-4 shrink-0", tierStyle.text)}
-						aria-hidden
-					/>
-					<span className="min-w-0 truncate">{tierName(tier.id)}</span>
-					{isFast ? (
-						<LightningIcon
-							weight="fill"
-							className="size-3.5 shrink-0 text-amber-500"
-							aria-hidden
-						/>
-					) : null}
-					{markedThinking === undefined ? null : (
-						<ThinkingMark level={markedThinking} />
-					)}
-					<CaretDownIcon
-						weight="bold"
-						className="size-3 shrink-0 transition-transform duration-200 group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
-						aria-hidden
-					/>
-				</Button>
-			</PopoverTrigger>
+			<ModelTrigger
+				icon={GaugeIcon}
+				title={tierName(tier.id)}
+				label={chipLabel}
+				isFast={isFast}
+				thinking={markedThinking}
+				disabled={disabled}
+				size={size}
+			/>
 			<PopoverContent
 				ref={cardRef}
-				align="start"
+				side={size === "sm" ? "top" : "bottom"}
 				collisionPadding={12}
-				className="w-72"
+				className={cn(MODEL_MENU_CLASS, size === "md" && "w-[360px]")}
+				aria-label={tierChipLabel}
 				onOpenAutoFocus={(event) => {
-					// The slider takes the focus, so the arrow keys move it at once and no header tooltip opens.
+					// A single tier disables the slider. Let Radix find the next available control.
+					const slider = cardRef.current?.querySelector<HTMLElement>(
+						'[role="slider"]:not([data-disabled])',
+					);
+					if (!slider) return;
 					event.preventDefault();
-					cardRef.current
-						?.querySelector<HTMLElement>('[role="slider"]')
-						?.focus();
+					slider.focus();
 				}}
 			>
-				<div className="flex items-start gap-2">
-					<Tooltip>
-						<TooltipTrigger asChild>
-							{/* aria-disabled, not disabled: a disabled button gets no hover, so its tooltip cannot say why. */}
-							<Button
-								type="button"
-								variant="ghost"
-								size="icon-sm"
-								aria-label={t("appBuilder.chat.model.fast")}
-								aria-pressed={isFast}
-								aria-disabled={fastModel === undefined}
-								onClick={() => {
-									if (fastModel === undefined) return;
-									pick.setModelId(isFast ? tier.modelId : fastModel.modelId);
-								}}
-								className={cn(
-									"shrink-0 rounded-full aria-disabled:cursor-not-allowed aria-disabled:opacity-40",
-									isFast
-										? "bg-amber-400/15 text-amber-600 hover:bg-amber-400/25 dark:text-amber-400"
-										: "text-muted-foreground",
-								)}
-							>
-								<LightningIcon
-									weight={isFast ? "fill" : "bold"}
-									className="size-4"
-									aria-hidden
-								/>
-							</Button>
-						</TooltipTrigger>
-						<TooltipContent side="top" className="max-w-56 text-center">
-							{fastModel === undefined ? (
-								t("appBuilder.chat.model.fastUnavailable", {
-									tier: tierName(tier.id),
-								})
-							) : (
-								<>
-									<span className="block font-semibold">
-										{t("appBuilder.chat.model.fast")}
-									</span>
-									<span className="block opacity-80">
-										{t("appBuilder.chat.model.fastWarning")}
-									</span>
-								</>
-							)}
-						</TooltipContent>
-					</Tooltip>
-					<div className="min-w-0 flex-1 text-center">
-						<div className="flex items-center justify-center gap-1">
-							<p
-								className={cn(
-									"font-grotesk font-semibold text-base leading-tight transition-colors duration-300",
-									tierStyle.text,
-									isNuclearShown &&
-										"[text-shadow:0_0_14px_rgb(249_115_22/0.6)]",
-								)}
-							>
-								{tierName(shownTier.id)}
-							</p>
-							<Tooltip>
-								<TooltipTrigger asChild>
-									<button
-										type="button"
-										aria-label={tierHint}
-										className="rounded-full text-muted-foreground transition-colors hover:text-foreground"
-									>
-										<InfoIcon weight="bold" className="size-3.5" aria-hidden />
-									</button>
-								</TooltipTrigger>
-								<TooltipContent side="top" className="max-w-56 text-center">
-									{tierHint}
-								</TooltipContent>
-							</Tooltip>
-						</div>
-						{/* Product rule: users never see a model name. Only a local dev build shows it, for testing. */}
-						{import.meta.env.DEV ? (
-							<p className="truncate text-muted-foreground text-xs">
-								{getModelLabel(shownTier.modelId)}
-							</p>
-						) : null}
-					</div>
+				<ModelMenuHeader
+					title={t("appBuilder.chat.model.chip", {
+						tier: tierName(shownTier.id),
+					})}
+					hint={tierHint}
+				>
 					<Tooltip>
 						<TooltipTrigger asChild>
 							<Button
@@ -438,7 +382,7 @@ export function BuilderModelPicker({
 									pick.setModelId(baseTier.modelId);
 									snapTo(position, 0);
 								}}
-								className="shrink-0 rounded-full text-muted-foreground"
+								className="size-7 rounded-xl bg-white/10 text-paper hover:bg-white/20 hover:text-paper focus-visible:ring-spark dark:hover:bg-white/20"
 							>
 								<ArrowCounterClockwiseIcon
 									weight="bold"
@@ -449,160 +393,132 @@ export function BuilderModelPicker({
 						</TooltipTrigger>
 						<TooltipContent side="top">{resetLabel}</TooltipContent>
 					</Tooltip>
-				</div>
-
-				{/* Radix reads the app DirectionProvider, which is rtl in Arabic. The Slider and this block both pin ltr, so they agree. */}
-				<div dir="ltr" className="relative mt-4">
-					<div
-						aria-hidden
-						className="pointer-events-none absolute inset-x-0 top-[3px] h-3.5"
-					>
-						{/* No CSS transition: the glide and the snap move the glow every frame. */}
+				</ModelMenuHeader>
+				<div className="px-3.5 pb-3.5">
+					{/* Product rule: only a local developer can see the model id. */}
+					{import.meta.env.DEV ? (
+						<p className="mt-2 truncate text-center font-mono text-muted-foreground text-xs">
+							{getModelLabel(shownTier.modelId)}
+						</p>
+					) : null}
+					{/* The slider and its labels keep the same left-to-right order in every locale. */}
+					<div dir="ltr" className="relative pt-2">
 						<div
-							className={cn(
-								"absolute inset-0 origin-left rounded-full blur-md",
-								tierStyle.glow,
-							)}
-							style={{
-								opacity: 0.15 + 0.45 * fraction,
-								transform: `scaleX(${0.15 + 0.85 * fraction})`,
-							}}
-						/>
-						<div
-							className={cn(
-								"absolute inset-0 overflow-hidden rounded-full",
-								TRACK_GRADIENT_CLASS,
-							)}
+							aria-hidden
+							className="pointer-events-none absolute top-6 h-1 -translate-y-1/2 rounded-full bg-input"
+							style={{ insetInline: halfColumn }}
 						>
-							{isReducedMotion
-								? null
-								: SPARKLES.slice(0, (shownIndex + 1) * SPARKLES_PER_TIER).map(
-										(sparkle) => (
-											<motion.span
-												key={sparkle.id}
-												className="absolute size-[3px] rounded-full bg-white"
-												style={{
-													insetInlineStart: `calc(${sparkle.along} * ${fillWidth})`,
-													top: `${sparkle.topPercent}%`,
-												}}
-												animate={{
-													opacity: [0, 1, 0],
-													y: [2, -2],
-													scale: [0.5, 1, 0.5],
-												}}
-												transition={{
-													duration: sparkleDurationSec,
-													delay: sparkle.delaySec,
-													repeat: Number.POSITIVE_INFINITY,
-													ease: "easeInOut",
-												}}
-											/>
-										),
-									)}
-							{isNuclearShown && !isReducedMotion ? (
-								<motion.span
-									className="absolute inset-y-0 start-0 w-1/3 bg-linear-to-r from-transparent via-white/60 to-transparent"
-									initial={{ x: "-100%" }}
-									animate={{ x: "300%" }}
-									transition={{
-										duration: 1.6,
-										repeat: Number.POSITIVE_INFINITY,
-										ease: "linear",
-									}}
-								/>
-							) : null}
-							{/* The empty part of the track. Its start edge sits under the thumb center, so the gradient shows up to the thumb. */}
 							<div
-								className="absolute inset-0 bg-muted"
-								style={{ transform: `translateX(${thumbCenterAt(fraction)})` }}
+								className="size-full origin-left rounded-full bg-ember dark:bg-spark"
+								style={{ transform: `scaleX(${fraction})` }}
 							/>
 						</div>
-						{/* Compares the position, not glideValue: a drag that ends where it began sends no commit, so glideValue stays set. */}
-						{isNuclear && position === tierIndex && !isReducedMotion ? (
-							<motion.span
-								className="absolute end-0 top-1/2 size-5 -translate-y-1/2 rounded-full bg-orange-500/70 blur-sm"
-								animate={{ scale: [1, 1.6, 1], opacity: [0.8, 0.25, 0.8] }}
-								transition={{
-									duration: 1.4,
-									repeat: Number.POSITIVE_INFINITY,
-									ease: "easeInOut",
+						<div
+							aria-hidden
+							className="pointer-events-none absolute inset-x-0 top-2 flex h-8 items-center"
+						>
+							{tiers.map((stop, index) => (
+								<div key={stop.id} className="flex flex-1 justify-center">
+									<span
+										className={cn(
+											"size-2.5 rounded-full border-2 border-popover",
+											index < shownIndex
+												? "bg-ember dark:bg-spark"
+												: "bg-muted-foreground",
+										)}
+									/>
+								</div>
+							))}
+						</div>
+						<div style={{ marginInline: railInset }}>
+							<Slider
+								dir="ltr"
+								min={0}
+								max={lastIndex * DRAG_STEPS_PER_TIER}
+								step={1}
+								value={[Math.round(position * DRAG_STEPS_PER_TIER)]}
+								disabled={tiers.length < 2}
+								onValueChange={([step]) => {
+									if (step === undefined) return;
+									snapRef.current?.stop();
+									setGlideValue(step / DRAG_STEPS_PER_TIER);
 								}}
+								onValueCommit={([step]) => {
+									if (step === undefined) return;
+									const from = step / DRAG_STEPS_PER_TIER;
+									moveToTier(Math.round(from), from);
+								}}
+								onKeyDown={moveByKey}
+								aria-label={tierChipLabel}
+								aria-valuetext={
+									shownCostRatioText === undefined
+										? tierName(shownTier.id)
+										: `${tierName(shownTier.id)}, ${shownCostRatioText}`
+								}
+								className={SLIDER_CLASS}
 							/>
-						) : null}
+						</div>
+						<div className="flex">
+							{tiers.map((stop, index) => (
+								// The slider owns the keyboard. Each label gives touch users a larger target.
+								<button
+									key={stop.id}
+									type="button"
+									tabIndex={-1}
+									aria-pressed={stop === tier}
+									onClick={() => moveToTier(index, position)}
+									className={cn(
+										"flex min-w-0 flex-1 flex-col items-center rounded-xl py-1.5 font-grotesk font-semibold text-[13px] leading-tight transition-colors",
+										stop === shownTier
+											? "bg-spark/20 text-popover-foreground dark:bg-spark/15 dark:text-spark"
+											: "text-muted-foreground hover:bg-muted hover:text-popover-foreground",
+									)}
+								>
+									<span>{tierName(stop.id)}</span>
+									{costRatioTexts[index] === undefined ? null : (
+										<span className="mt-0.5 font-medium text-[11px] tabular-nums">
+											{costRatioTexts[index]}
+										</span>
+									)}
+								</button>
+							))}
+						</div>
 					</div>
-					{/* The slider counts drag steps, so a drag glides. Only a release picks a tier. */}
-					<Slider
-						dir="ltr"
-						min={0}
-						max={lastIndex * DRAG_STEPS_PER_TIER}
-						step={1}
-						value={[Math.round(position * DRAG_STEPS_PER_TIER)]}
-						disabled={tiers.length < 2}
-						onValueChange={([step]) => {
-							if (step === undefined) return;
-							snapRef.current?.stop();
-							setGlideValue(step / DRAG_STEPS_PER_TIER);
-						}}
-						onValueCommit={([step]) => {
-							if (step === undefined) return;
-							const from = step / DRAG_STEPS_PER_TIER;
-							moveToTier(Math.round(from), from);
-						}}
-						onKeyDown={moveByKey}
-						aria-label={tierChipLabel}
-						aria-valuetext={
-							shownCostRatioText === undefined
-								? tierName(shownTier.id)
-								: `${tierName(shownTier.id)}, ${shownCostRatioText}`
+					{costRatioTexts.some((text) => text !== undefined) ? (
+						<p className="mt-2 text-center text-muted-foreground text-xs leading-snug">
+							{costCaption}
+						</p>
+					) : null}
+					<ModeSwitchRow
+						icon={LightningIcon}
+						title={t("appBuilder.chat.model.fast")}
+						hint={t("appBuilder.chat.model.fastWarning")}
+						checked={isFast}
+						unavailableHint={
+							fastModel === undefined
+								? t("appBuilder.chat.model.fastUnavailable", {
+										tier: tierName(tier.id),
+									})
+								: undefined
 						}
-						className={SLIDER_CLASS}
+						onCheckedChange={(nextFast) => {
+							// Only listed Fast rows can accept a message.
+							if (!fastModel) return;
+							pick.setModelId(nextFast ? fastModel.modelId : tier.modelId);
+						}}
 					/>
-					{/* Two lines per stop: the tier name, then its cost ratio. */}
-					<div className="relative mt-2 h-8">
-						{tiers.map((stop, index) => (
-							// The slider owns the keyboard, so the stop labels stay out of the tab order.
-							<button
-								key={stop.id}
-								type="button"
-								tabIndex={-1}
-								onClick={() => moveToTier(index, position)}
-								className={cn(
-									"absolute top-0 flex -translate-x-1/2 flex-col items-center whitespace-nowrap font-grotesk text-[11px] leading-4 transition-colors",
-									stop === shownTier
-										? cn("font-semibold", TIER_STYLE[stop.id].text)
-										: "text-muted-foreground hover:text-foreground",
-								)}
-								style={{ insetInlineStart: thumbCenterAt(index / lastIndex) }}
-							>
-								<span>{tierName(stop.id)}</span>
-								{costRatioTexts[index] === undefined ? null : (
-									<span className="font-normal text-[10px] tabular-nums opacity-80">
-										{costRatioTexts[index]}
-									</span>
-								)}
-							</button>
-						))}
-					</div>
+					<ThinkingLevelRow
+						level={hasThinking ? pick.thinking : "balanced"}
+						onLevelChange={pick.setThinking}
+						unavailableHint={
+							hasThinking
+								? undefined
+								: t("appBuilder.chat.model.thinking.unavailable", {
+										tier: tierName(tier.id),
+									})
+						}
+					/>
 				</div>
-				{costRatioTexts.some((text) => text !== undefined) ? (
-					<p className="mt-1 text-center text-[11px] text-muted-foreground">
-						{t("appBuilder.chat.model.costRatioCaption", {
-							tier: tierName(baseTier.id),
-						})}
-					</p>
-				) : null}
-				<ThinkingLevelRow
-					level={hasThinking ? pick.thinking : "balanced"}
-					onLevelChange={pick.setThinking}
-					unavailableHint={
-						hasThinking
-							? undefined
-							: t("appBuilder.chat.model.thinking.unavailable", {
-									tier: tierName(tier.id),
-								})
-					}
-				/>
-
 				{/* Inside the card, so the popover counts the dialog as its own layer and stays open. */}
 				<NuclearLaunchDialog
 					open={pendingNuclearModelId !== null}
@@ -611,6 +527,8 @@ export function BuilderModelPicker({
 						pendingNuclearModelId !== null &&
 						pendingNuclearModelId !== nuclearModelId
 					}
+					costRatio={costRatioTexts[nuclearIndex]}
+					costCaption={costCaption}
 					onConfirm={confirmNuclear}
 					onCancel={cancelNuclear}
 				/>

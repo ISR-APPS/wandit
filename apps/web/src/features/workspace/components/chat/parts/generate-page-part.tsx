@@ -376,6 +376,7 @@ const PHASE_RANK: Record<PageBuildPhase, number> = {
 
 type RowState = "pending" | "active" | "done" | "hidden";
 
+/** A disconnected subscription keeps the last checklist visible without live animations. */
 export function PageBuildProgressView({
 	progress,
 	runState,
@@ -468,7 +469,7 @@ export function PageBuildProgressView({
 				: (progress?.headline ?? "Starting up…");
 
 	return (
-		<div className="rounded-xl border border-border bg-background p-[15px]">
+		<div className="rounded-[14px] border bg-card p-3.5 shadow-raised">
 			<span
 				role="status"
 				aria-live="polite"
@@ -478,16 +479,18 @@ export function PageBuildProgressView({
 				{`${header}. ${headline}`}
 			</span>
 			<div className="mb-2.5 flex items-center justify-between gap-3">
-				<span className="min-w-0 truncate text-sm">
+				<span className="min-w-0 text-sm">
 					<span
 						className={cn(
-							"font-medium",
+							"font-semibold",
 							failed ? "text-destructive" : "text-foreground",
 						)}
 					>
 						{header}
 					</span>
-					<span className="text-muted-foreground"> · {headline}</span>
+					<span className="mt-0.5 block text-muted-foreground text-xs leading-relaxed [overflow-wrap:anywhere]">
+						{headline}
+					</span>
 				</span>
 				{failed ? (
 					<AlertTriangle
@@ -501,7 +504,7 @@ export function PageBuildProgressView({
 								type="button"
 								onClick={onStop}
 								disabled={stopping}
-								className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-60"
+								className="inline-flex h-7 items-center gap-1.5 rounded-xl border px-2 text-muted-foreground text-xs transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-60"
 							>
 								<Square
 									className="size-2.5 fill-current"
@@ -523,7 +526,7 @@ export function PageBuildProgressView({
 			{failed ? null : (
 				<div className="mb-[13px] h-1 overflow-hidden rounded-full bg-border">
 					<div
-						className="h-full rounded-full bg-gradient-ember transition-[width] duration-700"
+						className="h-full rounded-full bg-ember transition-[width] duration-700 motion-reduce:transition-none"
 						style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
 					/>
 				</div>
@@ -682,7 +685,7 @@ export function PageBuildProgressView({
 				<button
 					type="button"
 					onClick={() => setTab("page")}
-					className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/5 px-3 py-1.5 text-[12.5px] text-ember-text transition-colors hover:bg-primary/10"
+					className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-xl border bg-card px-3 font-medium text-[13px] text-foreground transition-colors hover:bg-muted"
 				>
 					<ExternalLink className="size-3.5" aria-hidden />
 					Open the Page tab

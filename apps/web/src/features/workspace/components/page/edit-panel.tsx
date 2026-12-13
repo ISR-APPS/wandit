@@ -8,6 +8,7 @@
 // requestMode, so the dirty-state discard confirm comes free from the
 // provider.
 
+import { PaletteIcon } from "@phosphor-icons/react/Palette";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Tabs,
@@ -20,6 +21,8 @@ import { cn } from "@wandit/ui/lib/utils";
 import { Loader2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { Spark } from "@/components/logo";
+import { KeycapButton } from "@/features/landing";
 import { useTranslation } from "@/lib/i18n";
 import { useVersionHtmlQuery } from "../../api/pages.queries";
 import { parsePageTheme } from "../../lib/preview-editor/parse-tokens";
@@ -29,6 +32,11 @@ import { DataPanel } from "./data-panel";
 import { EditorWorkingState, ElementPanel } from "./element-panel";
 import { ThemePanel } from "./theme-panel";
 
+// Keep the active tab distinct even when the user changes the colors of the preview.
+const TAB_CLASS =
+	"rounded-[12px] font-grotesk font-semibold text-[13px] data-[state=active]:bg-night data-[state=active]:text-paper dark:data-[state=active]:bg-spark dark:data-[state=active]:text-night";
+
+/** The panel stays mounted while the user switches between the chat and the theme editor. */
 export function EditPanel({ className }: { className?: string }) {
 	const { t } = useTranslation();
 	const { previewVersion } = useWorkspace();
@@ -55,15 +63,18 @@ export function EditPanel({ className }: { className?: string }) {
 				className,
 			)}
 		>
-			{/* Header — mirrors ChatPane's h-12 border-b px-4 pattern. */}
-			<div className="flex h-12 shrink-0 items-center justify-between border-b px-4">
-				<span className="font-medium text-[15px]">
+			<div className="relative isolate mx-3 flex shrink-0 items-center gap-3 overflow-hidden rounded-2xl bg-night px-3.5 py-3 text-paper dark:bg-card">
+				<Spark className="pointer-events-none absolute -end-6 -z-10 size-36 -rotate-12 fill-none stroke-spark/20 [stroke-width:1.5px] [&_path]:[vector-effect:non-scaling-stroke]" />
+				<span className="grid size-9 shrink-0 place-items-center rounded-xl bg-spark text-night">
+					<PaletteIcon weight="duotone" className="size-5" aria-hidden />
+				</span>
+				<span className="min-w-0 flex-1 font-bold font-grotesk text-lg leading-tight tracking-tight rtl:tracking-normal">
 					{t("workspace.page.editor.panelTitle")}
 				</span>
 				<Button
 					variant="ghost"
 					size="icon-sm"
-					className="text-muted-foreground"
+					className="bg-white/10 text-paper hover:bg-white/20 hover:text-paper focus-visible:ring-spark dark:hover:bg-white/20"
 					aria-label={t("workspace.page.editor.closePanel")}
 					onClick={() => editor.requestMode("browse")}
 				>
@@ -73,7 +84,7 @@ export function EditPanel({ className }: { className?: string }) {
 			<div
 				data-slot="edit-panel-body"
 				aria-busy={editor.isAskAiDispatching}
-				className="scroll-warm min-h-0 flex-1 overflow-y-auto"
+				className="scroll-warm min-h-0 flex-1 overflow-y-auto overscroll-contain"
 			>
 				{editor.isAskAiDispatching ? <EditorWorkingState /> : null}
 				<div
@@ -87,11 +98,11 @@ export function EditPanel({ className }: { className?: string }) {
 						className="gap-0"
 					>
 						<div className="px-3.5 pt-3.5">
-							<TabsList className="w-full">
-								<TabsTrigger value="theme" className="text-xs">
+							<TabsList className="w-full rounded-[14px] border-0 bg-muted">
+								<TabsTrigger value="theme" className={TAB_CLASS}>
 									{t("workspace.page.editor.theme")}
 								</TabsTrigger>
-								<TabsTrigger value="data" className="text-xs">
+								<TabsTrigger value="data" className={TAB_CLASS}>
 									{t("workspace.page.editor.data")}
 								</TabsTrigger>
 							</TabsList>
@@ -108,13 +119,9 @@ export function EditPanel({ className }: { className?: string }) {
 					</Tabs>
 				</div>
 			</div>
-			{/* Mobile-only save strip — the full-screen overlay covers PageTab's
-			    SaveBar (the desktop Save affordance), so dirty edits need their
-			    own way to persist here. Mirrors SaveBar byte-for-byte; the
-			    discard confirm dialog portals from PageTab, which stays mounted
-			    under the overlay. */}
+			{/* The phone overlay covers the save bar. PageTab still owns the discard dialog. */}
 			{!editor.isAskAiDispatching && isMobile && editor.dirtyCount > 0 ? (
-				<div className="flex shrink-0 items-center justify-between gap-3 border-t bg-card px-3.5 py-2">
+				<div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-card px-3.5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
 					<span className="text-muted-foreground text-xs">
 						{t("workspace.page.editor.changesCount", {
 							count: editor.dirtyCount,
@@ -124,15 +131,16 @@ export function EditPanel({ className }: { className?: string }) {
 						<Button
 							variant="ghost"
 							size="sm"
-							className="h-7"
+							className="h-9"
 							disabled={editor.isSaving}
 							onClick={() => editor.openDiscardPrompt(null)}
 						>
 							{t("workspace.page.editor.discard")}
 						</Button>
-						<Button
+						<KeycapButton
+							type="button"
 							size="sm"
-							className="h-7"
+							className="focus-visible:outline-night dark:focus-visible:outline-white"
 							disabled={editor.isSaving}
 							onClick={() => void editor.save()}
 						>
@@ -140,7 +148,7 @@ export function EditPanel({ className }: { className?: string }) {
 								<Loader2 className="size-3.5 animate-spin" aria-hidden />
 							) : null}
 							{t("workspace.page.editor.save")}
-						</Button>
+						</KeycapButton>
 					</div>
 				</div>
 			) : null}

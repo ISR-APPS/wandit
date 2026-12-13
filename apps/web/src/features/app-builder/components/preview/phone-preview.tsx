@@ -156,8 +156,8 @@ export function PhonePreview({
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="flex h-12 shrink-0 items-center gap-2 border-night/[0.07] border-b px-3 dark:border-white/[0.07]">
+		<div className="@container flex min-h-0 flex-1 flex-col">
+			<div className="flex h-12 shrink-0 items-center @min-[360px]:gap-2 gap-1 border-border border-b bg-card @min-[360px]:px-2.5 px-1">
 				{canRunOnDevice ? (
 					// The switch scrolls on a very narrow bar, so Stop and the countdown always stay in view.
 					// A scroll box also clips the vertical axis. The padding and its negative margin leave room for the shadow of the active segment.
@@ -176,8 +176,13 @@ export function PhonePreview({
 							}))}
 						/>
 					</div>
-				) : null}
-				<div className="ms-auto flex shrink-0 items-center gap-1">
+				) : (
+					<span className="flex items-center gap-2 ps-2 font-medium text-[13px] text-muted-foreground">
+						<MOBILE_TARGET_ICON.web aria-hidden className="size-4" />
+						{t("appBuilder.device.web")}
+					</span>
+				)}
+				<div className="ms-auto flex shrink-0 items-center @min-[360px]:gap-1">
 					{/* Every target keeps a way to the QR: the QR column on a wide stage, this popover on a narrow one. */}
 					{showsQrColumn ? null : (
 						<ExpoGoPopover
@@ -194,7 +199,7 @@ export function PhonePreview({
 								className={TOOLBAR_ICON_BUTTON_CLASS}
 								onClick={onReload}
 							>
-								<ArrowClockwiseIcon aria-hidden weight="bold" />
+								<ArrowClockwiseIcon aria-hidden />
 							</Button>
 						</IconAction>
 					) : (
@@ -217,7 +222,10 @@ export function PhonePreview({
 					onTryToFix={onTryToFix}
 				/>
 			) : null}
-			<div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
+			<div
+				ref={stageRef}
+				className="relative min-h-0 flex-1 overflow-hidden bg-background/70"
+			>
 				{/* The dots sit on their own layer: `bg-dots` carries a mask that would fade the phone too. */}
 				<div
 					aria-hidden
@@ -276,7 +284,7 @@ export function PhonePreview({
 						</div>
 					</div>
 					{showsQrColumn ? (
-						<aside className="scroll-warm max-h-full w-[264px] shrink-0 overflow-y-auto">
+						<aside className="scroll-warm max-h-full w-[264px] shrink-0 overflow-y-auto rounded-2xl border border-border bg-card p-4 shadow-raised">
 							<ExpoGoPanel
 								projectId={project.id}
 								previewStatus={preview.status}

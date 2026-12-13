@@ -24,7 +24,7 @@ import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
 
 // Text color of the arc for each tone; the arc draws with `stroke-current`.
 const ARC_CLASS: Record<ContextTone, string> = {
-	neutral: "text-night/55 dark:text-foreground/55",
+	neutral: "text-muted-foreground",
 	warning: "text-spark-deep dark:text-spark",
 	full: "text-destructive",
 };
@@ -54,7 +54,7 @@ export function ContextRing({
 					variant="ghost"
 					size="icon-sm"
 					aria-label={title}
-					className="rounded-full hover:bg-night/[0.06] dark:hover:bg-white/[0.08]"
+					className="@max-[310px]:w-7 hover:bg-muted aria-expanded:bg-muted"
 				>
 					<svg
 						viewBox="0 0 20 20"

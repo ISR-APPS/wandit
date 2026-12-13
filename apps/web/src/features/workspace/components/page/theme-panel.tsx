@@ -103,6 +103,7 @@ function useOriginalTheme(projectId: string) {
 	return { tokens, fontStylesheetHrefs, isLoading };
 }
 
+/** Preset and color controls read the pending edits so the preview and the panel agree. */
 export function ThemePanel({
 	baseTokens,
 	colorScheme = null,
@@ -158,12 +159,6 @@ export function ThemePanel({
 
 	return (
 		<section className="flex flex-col gap-4 p-3.5">
-			<header className="flex flex-col gap-0.5">
-				<span className="font-mono text-[10px] text-muted-foreground uppercase tracking-widest">
-					{t("workspace.page.editor.theme")}
-				</span>
-			</header>
-
 			{themeEnabled ? null : (
 				<p
 					role="status"
@@ -176,36 +171,38 @@ export function ThemePanel({
 			<fieldset
 				disabled={!themeEnabled}
 				aria-label={t("workspace.page.editor.theme")}
-				className="flex flex-col gap-4 border-0 p-0 disabled:pointer-events-none disabled:opacity-50"
+				className="flex min-w-0 flex-col gap-5 border-0 p-0 disabled:pointer-events-none disabled:opacity-50"
 			>
 				<div className="flex flex-col gap-2">
-					<span className="text-foreground/80 text-xs">
-						{t("workspace.page.editor.presets")}
-					</span>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						className="w-full"
-						disabled={resetDisabled}
-						aria-label={resetLabel}
-						aria-describedby={
-							resetUnavailable ? "theme-reset-unavailable" : undefined
-						}
-						aria-busy={originalTheme.isLoading || undefined}
-						title={resetUnavailable ? resetUnavailableLabel : undefined}
-						onClick={() => {
-							if (resetDisabled) return;
-							editor.resetTokens(
-								originalTheme.tokens,
-								baseTokens,
-								originalTheme.fontStylesheetHrefs,
-							);
-						}}
-					>
-						<RotateCcw className="size-3.5" aria-hidden />
-						{resetLabel}
-					</Button>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="font-bold font-grotesk text-[15px]">
+							{t("workspace.page.editor.presets")}
+						</span>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							className="h-auto min-h-8 max-w-full whitespace-normal bg-card py-1.5 font-grotesk text-xs shadow-raised dark:bg-card"
+							disabled={resetDisabled}
+							aria-label={resetLabel}
+							aria-describedby={
+								resetUnavailable ? "theme-reset-unavailable" : undefined
+							}
+							aria-busy={originalTheme.isLoading || undefined}
+							title={resetUnavailable ? resetUnavailableLabel : undefined}
+							onClick={() => {
+								if (resetDisabled) return;
+								editor.resetTokens(
+									originalTheme.tokens,
+									baseTokens,
+									originalTheme.fontStylesheetHrefs,
+								);
+							}}
+						>
+							<RotateCcw className="size-3.5" aria-hidden />
+							{resetLabel}
+						</Button>
+					</div>
 					{resetUnavailable ? (
 						<p
 							id="theme-reset-unavailable"
@@ -222,7 +219,7 @@ export function ThemePanel({
 					/>
 				</div>
 
-				<div className="flex flex-col gap-2.5">
+				<div className="flex flex-col gap-3 border-y py-4">
 					{COLOR_TOKENS.map((token) => {
 						const pair = CONTRAST_PAIRS[token];
 						const first = pair ? cssColorToHex(effective[pair[0]] ?? "") : null;
@@ -257,12 +254,12 @@ export function ThemePanel({
 
 				<div className="flex flex-col gap-1.5">
 					<div className="flex items-center justify-between">
-						<span className="text-foreground/80 text-xs">
+						<span className="font-grotesk font-semibold text-sm">
 							{t("workspace.page.editor.radius")}
 						</span>
 						<span
 							dir={radiusExceedsSlider ? undefined : "ltr"}
-							className="font-mono text-muted-foreground text-xs"
+							className="rounded-md bg-muted px-2 py-1 font-mono text-muted-foreground text-xs"
 						>
 							{radiusExceedsSlider
 								? t("workspace.page.editor.radiusFull")
@@ -270,6 +267,7 @@ export function ThemePanel({
 						</span>
 					</div>
 					<Slider
+						className="my-1 [&_[data-slot=slider-thumb]]:size-5 [&_[data-slot=slider-thumb]]:border-[3px] [&_[data-slot=slider-thumb]]:border-night [&_[data-slot=slider-thumb]]:bg-spark dark:[&_[data-slot=slider-thumb]]:border-paper"
 						disabled={!themeEnabled}
 						min={0}
 						max={RADIUS_SLIDER_MAX_REM}
@@ -283,7 +281,7 @@ export function ThemePanel({
 				</div>
 
 				<div className="flex flex-col gap-1.5">
-					<span className="text-foreground/80 text-xs">
+					<span className="font-grotesk font-semibold text-sm">
 						{t("workspace.page.editor.tokens.font-heading")}
 					</span>
 					<FontSelect
@@ -295,7 +293,7 @@ export function ThemePanel({
 					/>
 				</div>
 				<div className="flex flex-col gap-1.5">
-					<span className="text-foreground/80 text-xs">
+					<span className="font-grotesk font-semibold text-sm">
 						{t("workspace.page.editor.tokens.font-body")}
 					</span>
 					<FontSelect

@@ -1,8 +1,7 @@
 /**
  * Section nav of the More view: Analytics, then the Backend group of the
  * seven Cloud panels, then the App group of the other panels of the kind.
- * The rows have the pill look of the dashboard sidebar and are 32 px high.
- * The open row is a night key. Its icon is filled and lies in a spark circle.
+ * The navigation follows the width of the main pane. The active item has a filled icon.
  * Rendered by components/more/more-view.tsx, which owns the open panel and
  * the URL change. Reads MORE_PANEL_META, CLOUD_PANELS, and panelsForKind.
  */
@@ -25,25 +24,18 @@ import { panelsForKind } from "../../lib/helpers";
 export type MoreNavProps = {
 	/** Web apps list Domains, mobile apps list App stores. Desktop apps list neither, and no Sign-in or Payments. */
 	kind: AppProjectKind;
-	/** The open panel. Its row is the night pill and gets aria-current. */
+	/** The active row identifies this panel with aria-current. */
 	active: ProjectPanel;
 	/** True when the Backend group shows. The page reads it from useCloudTabEnabled. */
 	showBackendGroup: boolean;
 	onSelect: (panel: ProjectPanel) => void;
 };
 
-// One row of the nav. It follows NAV_BUTTON_CLASS of the dashboard sidebar
-// (projects/components/shell/app-sidebar.tsx). The rows are 32 px high, not
-// 40 px. The 17 rows and 2 headings of a web app then need about 680 px.
-// A shorter column scrolls.
+// Narrow panes keep all sections in one scrollable row.
 const NAV_ROW_CLASS = cn(
-	"flex h-8 w-full shrink-0 items-center gap-2 rounded-full ps-1 pe-3 font-grotesk font-medium text-[13.5px] text-night/75 outline-none transition-colors duration-150",
-	"hover:bg-night/[0.04] hover:text-night focus-visible:ring-2 focus-visible:ring-ring/50",
-	"aria-[current=page]:bg-night aria-[current=page]:text-paper aria-[current=page]:shadow-key",
-	"dark:text-foreground/75 dark:hover:bg-white/[0.05] dark:hover:text-foreground",
-	"dark:aria-[current=page]:bg-spark dark:aria-[current=page]:text-night",
-	// On phones the nav is one strip of pills, each as wide as its label.
-	"max-md:w-auto",
+	"flex h-8 @min-[740px]/more:w-full shrink-0 items-center gap-2.5 rounded-xl px-2.5 font-medium text-[13px] text-ink-soft outline-none transition-colors",
+	"hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+	"aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:[&_svg]:text-ember-text",
 );
 
 /** The More panels in nav order. Each row opens its panel. */
@@ -64,7 +56,7 @@ export function MoreNav({
 	return (
 		<nav
 			aria-label={t("appBuilder.moreNavAriaLabel")}
-			className="flex gap-1 md:flex-col md:gap-0.5"
+			className="flex @min-[740px]/more:flex-col @min-[740px]/more:gap-0.5 gap-1"
 		>
 			<NavRow
 				icon={MORE_PANEL_META.analytics.icon}
@@ -123,12 +115,12 @@ function NavGroup({
 	return (
 		<fieldset
 			aria-labelledby={headingId}
-			className="flex shrink-0 gap-1 md:flex-col md:gap-0.5"
+			className="flex shrink-0 @min-[740px]/more:flex-col @min-[740px]/more:gap-0.5 gap-1"
 		>
-			{/* On phones the nav is one strip: the heading hides and the rows join the strip. */}
+			{/* Keep the group name for screen readers when the heading hides. */}
 			<p
 				id={headingId}
-				className="hidden px-3 pt-4 pb-1 font-grotesk font-medium text-[12px] text-night/45 md:block dark:text-foreground/45"
+				className="@min-[740px]/more:block hidden px-2.5 pt-4 pb-1 font-medium text-muted-foreground text-xs"
 			>
 				{heading}
 			</p>
@@ -137,9 +129,9 @@ function NavGroup({
 	);
 }
 
-/** One clickable row of the nav. The open panel is the night pill. */
+/** Each item keeps its label in the horizontal layout. */
 function NavRow({
-	icon,
+	icon: RowIcon,
 	label,
 	isActive,
 	onClick,
@@ -157,34 +149,12 @@ function NavRow({
 			onClick={onClick}
 			className={NAV_ROW_CLASS}
 		>
-			<NavIcon icon={icon} isActive={isActive} />
-			<span className="truncate">{label}</span>
-		</button>
-	);
-}
-
-/** The icon in its 24 px circle. It is dim on an idle row. On the open row the circle is spark (night in dark mode) and the icon is filled. */
-function NavIcon({
-	icon: RowIcon,
-	isActive,
-}: {
-	icon: Icon;
-	isActive: boolean;
-}) {
-	return (
-		<span
-			className={cn(
-				"grid size-6 shrink-0 place-items-center rounded-full transition",
-				isActive
-					? "bg-spark text-night dark:bg-night dark:text-spark"
-					: "opacity-70",
-			)}
-		>
 			<RowIcon
 				aria-hidden
-				weight={isActive ? "fill" : "duotone"}
-				className="size-[18px]"
+				weight={isActive ? "fill" : "regular"}
+				className="size-[17px] shrink-0 text-muted-foreground"
 			/>
-		</span>
+			<span className="truncate">{label}</span>
+		</button>
 	);
 }

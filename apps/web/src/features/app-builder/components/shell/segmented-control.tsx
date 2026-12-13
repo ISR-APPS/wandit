@@ -1,9 +1,6 @@
 /**
- * Pill group with one active option. The work bar uses it as the view switcher.
- * The mobile stage, the dev view of the chat, and the theme sheet use it too.
- * Rendered by top-bar.tsx, phone-preview.tsx, chat-pane.tsx, and theme-sheet.tsx.
- * Pure presentation: the caller owns the value. An icon-only option shows
- * its label in a kit Tooltip, so the page must mount a TooltipProvider.
+ * The top bar, preview bars, chat pane, and theme sheet use this single-choice control.
+ * The caller sets the selection. TooltipProvider supplies hints for buttons without visible labels.
  */
 
 import type { Icon } from "@phosphor-icons/react";
@@ -14,10 +11,11 @@ import {
 } from "@wandit/ui/components/tooltip";
 import { cn } from "@wandit/ui/lib/utils";
 
+/** The label also provides the accessible name of an icon button. */
 export type SegmentedOption<T extends string> = {
 	value: T;
 	label: string;
-	/** Phosphor icon. It shows in the bold weight in both states, so a switch changes only the segment under it. */
+	/** The icon keeps its width when the active option changes. */
 	icon?: Icon;
 	/** Show the icon only. The label stays as the accessible name and shows in a tooltip. */
 	iconOnly?: boolean;
@@ -32,11 +30,7 @@ export type SegmentedControlProps<T extends string> = {
 	className?: string;
 };
 
-/**
- * The track is a flat ink pill. The active option is a white pill with a
- * short shadow on it, and a spark pill in dark mode. The whole control is
- * 32 px high, like a bar button.
- */
+/** The selected surface sits inside the track so the group fits in a 32 px toolbar row. */
 export function SegmentedControl<T extends string>({
 	options,
 	value,
@@ -48,7 +42,7 @@ export function SegmentedControl<T extends string>({
 		<fieldset
 			aria-label={ariaLabel}
 			className={cn(
-				"flex shrink-0 items-center gap-0.5 rounded-full bg-night/[0.05] p-0.5 dark:bg-white/[0.06]",
+				"flex min-w-0 shrink-0 items-center gap-0.5 rounded-[14px] bg-night/[0.06] p-0.5 dark:bg-white/[0.09]",
 				className,
 			)}
 		>
@@ -62,17 +56,17 @@ export function SegmentedControl<T extends string>({
 						aria-label={option.iconOnly ? option.label : undefined}
 						onClick={() => onChange(option.value)}
 						className={cn(
-							"flex h-7 items-center gap-1.5 rounded-full font-grotesk font-medium text-[13px] outline-none transition-[color,background-color,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-ring/50",
-							option.iconOnly ? "w-8 justify-center" : "px-3",
+							"flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl font-semibold text-[13px] outline-none transition-[color,background-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none",
+							option.iconOnly ? "w-8" : "px-2.5",
 							isActive
-								? "bg-white text-night shadow-raised dark:bg-spark dark:text-night"
-								: "text-night/60 hover:text-night dark:text-foreground/60 dark:hover:text-foreground",
+								? "bg-night text-paper shadow-key dark:bg-spark dark:text-night [&_svg]:text-spark dark:[&_svg]:text-night"
+								: "text-muted-foreground hover:text-foreground",
 						)}
 					>
 						{option.icon ? (
 							<option.icon
 								aria-hidden
-								weight="bold"
+								weight={isActive ? "duotone" : "regular"}
 								className="size-4 shrink-0"
 							/>
 						) : null}
