@@ -1,6 +1,6 @@
 /**
  * Sends API events to PostHog and reads per-user PostHog flags.
- * V2BuilderEnabledGuard and other API services call it through Nest DI.
+ * API services call it through Nest DI.
  * It calls `createNodeAnalytics` from `@wandit/analytics/node`.
  */
 import { Injectable, Logger, type OnApplicationShutdown } from "@nestjs/common";
@@ -18,7 +18,7 @@ export class AnalyticsService implements OnApplicationShutdown {
 
 	constructor() {
 		// posthog-node catches a failed request and only emits "error". This log
-		// gives the cause when the V2 gate closes because PostHog failed.
+		// records the cause when a PostHog request fails.
 		this.analytics.client?.on("error", (error: unknown) => {
 			this.logger.warn("PostHog request failed", error);
 		});

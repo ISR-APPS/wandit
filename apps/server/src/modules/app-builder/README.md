@@ -5,8 +5,8 @@ driven by a coding-agent harness. V1 page projects never touch this module
 (D11). `app.module.ts` loads it only when `V2_BUILDER_ENABLED=true`. On the
 Railway environment `production`, `closeV2BuilderInProduction` in
 `packages/env/src/server.ts` forces that switch to false. Every
-route is additionally gated by `V2BuilderEnabledGuard` (product setting +
-PostHog flag `v2-builder`).
+route is additionally gated by `V2BuilderEnabledGuard` (product setting
+`v2BuilderEnabled`).
 
 ## Stack
 

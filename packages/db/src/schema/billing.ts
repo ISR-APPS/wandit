@@ -176,8 +176,7 @@ export const productSettings = pgTable(
 		manualPaymentsEnabled: boolean("manual_payments_enabled")
 			.notNull()
 			.default(false),
-		// V2 app builder kill switch. The V2 guard reads it together with the
-		// PostHog flag per user.
+		// V2 app builder kill switch. The V2 guard and the web read it.
 		v2BuilderEnabled: boolean("v2_builder_enabled").notNull().default(false),
 		// Model ids of `LLM_MODEL_PRICES` that ops turn off during a provider incident.
 		// The models list hides them, and a turn and the LLM proxy refuse them.
