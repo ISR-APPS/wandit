@@ -1,10 +1,13 @@
 import { spawnSync } from "node:child_process";
 import {
 	closeSync,
+	mkdirSync,
 	mkdtempSync,
 	openSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -61,9 +64,10 @@ const bash = (command: string, cwd?: string) => ({
 const DOLLAR = "$";
 
 describe("pre-tool-use hook", () => {
-	it("keeps the mobile-app hook and deny rules byte-identical to web-app", () => {
-		// Every case here runs the web-app copy. The mobile-app copies must not drift.
+	it("keeps the mobile-app and desktop-app hooks byte-identical to web-app", () => {
+		// Every case here runs the web-app copy. The other template copies must not drift.
 		const mobileRoot = resolve(templateRoot, "..", "mobile-app");
+		const desktopRoot = resolve(templateRoot, "..", "desktop-app");
 		for (const file of [
 			".claude/hooks/pre-tool-use.mjs",
 			".claude/settings.json",
@@ -75,6 +79,12 @@ describe("pre-tool-use hook", () => {
 				`mobile-app/${file} differs from web-app/${file}`,
 			).toBe(true);
 		}
+		expect(
+			readFileSync(join(desktopRoot, ".claude/hooks/pre-tool-use.mjs")).equals(
+				readFileSync(join(templateRoot, ".claude/hooks/pre-tool-use.mjs")),
+			),
+			"desktop-app/.claude/hooks/pre-tool-use.mjs differs from web-app",
+		).toBe(true);
 	});
 
 	it("allows a write to src/routes/index.tsx", () => {
@@ -153,22 +163,73 @@ describe("pre-tool-use hook", () => {
 		expect(result.status).toBe(0);
 	});
 
-	it("exits 0 on malformed stdin without crashing", () => {
+	it("exits 2 on malformed stdin (fail closed)", () => {
 		const result = spawnSync("node", [hookPath], {
 			input: "not json",
 			encoding: "utf8",
 			env: { ...process.env, CLAUDE_PROJECT_DIR: templateRoot },
 		});
-		expect(result.status).toBe(0);
+		expect(result.status).toBe(2);
+		expect(result.stderr.trim().length).toBeGreaterThan(0);
 	});
 
-	it("exits 0 on empty stdin", () => {
+	it("exits 2 on empty stdin (fail closed)", () => {
 		const result = spawnSync("node", [hookPath], {
 			input: "",
 			encoding: "utf8",
 			env: { ...process.env, CLAUDE_PROJECT_DIR: templateRoot },
 		});
-		expect(result.status).toBe(0);
+		expect(result.status).toBe(2);
+		expect(result.stderr.trim().length).toBeGreaterThan(0);
+	});
+
+	it("blocks symlink escapes via Write and Bash redirects", () => {
+		const sandbox = mkdtempSync(join(tmpdir(), "wandit-symlink-"));
+		try {
+			mkdirSync(join(sandbox, ".claude"), { recursive: true });
+			writeFileSync(
+				join(sandbox, ".claude", "settings.json"),
+				readFileSync(join(templateRoot, ".claude", "settings.json")),
+			);
+			symlinkSync("/etc/passwd", join(sandbox, "passwd-link"));
+			symlinkSync("/etc", join(sandbox, "etc-dir"));
+			symlinkSync("/etc/wandit-nonexistent-target", join(sandbox, "dangling"));
+			symlinkSync(
+				join(sandbox, ".claude", "settings.json"),
+				join(sandbox, "innocent.txt"),
+			);
+
+			for (const call of [
+				{
+					cwd: sandbox,
+					tool_input: { file_path: "passwd-link" },
+					tool_name: "Write",
+				},
+				{
+					cwd: sandbox,
+					tool_input: { file_path: "etc-dir/new-file.txt" },
+					tool_name: "Write",
+				},
+				{
+					cwd: sandbox,
+					tool_input: { file_path: "dangling" },
+					tool_name: "Write",
+				},
+				{
+					cwd: sandbox,
+					tool_input: { file_path: "innocent.txt" },
+					tool_name: "Edit",
+				},
+				bash("echo x > passwd-link", sandbox),
+				bash("echo x > etc-dir/new-file.txt", sandbox),
+				bash("echo x > innocent.txt", sandbox),
+			]) {
+				const result = runHook(call, sandbox);
+				expect(result.status, JSON.stringify(call)).toBe(2);
+			}
+		} finally {
+			rmSync(sandbox, { force: true, recursive: true });
+		}
 	});
 
 	it("exits 2 on a stdin read error (fail closed)", () => {

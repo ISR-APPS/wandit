@@ -250,7 +250,7 @@ describe("BillingService top-up checkout", () => {
 		});
 	});
 
-	it("sells the Starter pass at 1 USD for 21 credits with no bonus when the pool needs it", async () => {
+	it("sells the Starter pass at 2 USD for 20 credits with no bonus when the pool needs it", async () => {
 		const { attempts, provider, service } = setup({
 			starterPassRequired: true,
 		});
@@ -258,12 +258,12 @@ describe("BillingService top-up checkout", () => {
 		await service.topup(user, { starterPass: true });
 
 		expect(attempts.rows).toMatchObject([
-			{ amountUsdCents: 100, credits: 2_100 },
+			{ amountUsdCents: 200, credits: 2_000 },
 		]);
 		expect(provider.createTopupCheckout).toHaveBeenCalledWith(
 			expect.objectContaining({
-				amountUsdCents: 100,
-				baseCredits: 21,
+				amountUsdCents: 200,
+				baseCredits: 20,
 				bonusCredits: 0,
 			}),
 		);
@@ -464,5 +464,17 @@ describe("BillingService payment history", () => {
 			{ credits: 250, revokedCredits: 125.5 },
 			{ credits: null, revokedCredits: null },
 		]);
+	});
+});
+
+describe("BillingService legacy plans compatibility (WANDIT-WEB-K)", () => {
+	it("excludes starter from the legacy plans response so older web schemas never throw", () => {
+		const { service } = setup();
+
+		const response = service.plans();
+		const planIds = response.plans.map((plan) => plan.id);
+
+		expect(planIds).not.toContain("starter");
+		expect(planIds).toEqual(["pro", "business"]);
 	});
 });

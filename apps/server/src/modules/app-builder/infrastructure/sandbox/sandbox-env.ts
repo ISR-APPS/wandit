@@ -86,6 +86,30 @@ export function buildSandboxEnv(
 	return env;
 }
 
+// LLM proxy credentials belong only to the Claude bridge process, never to user dev servers.
+const LLM_PROXY_ENV_NAMES = new Set<string>([
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_CUSTOM_HEADERS",
+]);
+
+/**
+ * Removes LLM proxy auth variables before launching user-code services such as
+ * the dev server or Playwright service. Keeps `ANTHROPIC_API_KEY` empty and
+ * preserves non-proxy env values like `WANDIT_PREVIEW_HOST`.
+ */
+export function stripLlmProxyEnv(
+	env: Record<string, string>,
+): Record<string, string> {
+	const filtered: Record<string, string> = {};
+	for (const [name, value] of Object.entries(env)) {
+		if (!LLM_PROXY_ENV_NAMES.has(name)) {
+			filtered[name] = value;
+		}
+	}
+	return filtered;
+}
+
 /** The public values of an `active` `app_backends` row. */
 export type BackendEnv = {
 	/** `https://<ref>.supabase.co`, from `supabaseProjectUrl`. */

@@ -364,7 +364,7 @@ describe("BuilderTurnsRepository active-status reads", () => {
 		);
 	});
 
-	it("findWaitingForUser picks the oldest paused row of the project", async () => {
+	it("findWaitingForUser picks the oldest paused row of the project with a live chat", async () => {
 		const captured: { orderBy?: unknown; where?: unknown } = {};
 		const limit = vi.fn(async () => []);
 		const orderBy = vi.fn((o: unknown) => {
@@ -388,6 +388,8 @@ describe("BuilderTurnsRepository active-status reads", () => {
 		const whereClause = compile(captured.where);
 		expect(whereClause.sql).toContain('"builder_turns"."project_id" = $1');
 		expect(whereClause.sql).toContain('"builder_turns"."status" in ($2, $3)');
+		// Orphaned paused rows from deleted chats (chat_id IS NULL) must not block the project.
+		expect(whereClause.sql).toContain('"builder_turns"."chat_id" is not null');
 		expect(whereClause.params).toEqual([
 			"project-1",
 			"waiting_for_answer",
@@ -396,6 +398,64 @@ describe("BuilderTurnsRepository active-status reads", () => {
 		expect(compile(captured.orderBy).sql).toContain(
 			'"builder_turns"."turn_number" asc',
 		);
+	});
+
+	it.each([
+		"trigger",
+		"host",
+	] as const)("applies the cursor predicate on paged %s active reads", async (runner) => {
+		const captured: { orderBy?: unknown[]; where?: unknown; limit?: number } =
+			{};
+		const limit = vi.fn(async (count: number) => {
+			captured.limit = count;
+			return [];
+		});
+		const orderBy = vi.fn((...args: unknown[]) => {
+			captured.orderBy = args;
+			return { limit };
+		});
+		const where = vi.fn((w: unknown) => {
+			captured.where = w;
+			return { orderBy };
+		});
+		const from = vi.fn(() => ({ where }));
+		const select = vi.fn(() => ({ from }));
+		const repository = new BuilderTurnsRepository(
+			// SAFETY: `Object.create` yields `any`; the fake captures the
+			// drizzle fragments and nothing executes.
+			Object.assign(Object.create(null), { select }) as Database,
+		);
+		const olderThan = new Date("2026-11-20T11:57:00.000Z");
+		const cursor = {
+			createdAt: new Date("2026-11-20T11:00:00.000Z"),
+			id: "turn-100",
+		};
+
+		if (runner === "trigger") {
+			await repository.findTriggerOwnedActive(olderThan, cursor);
+		} else {
+			await repository.findHostOwnedActive(olderThan, cursor);
+		}
+
+		const whereClause = compile(captured.where);
+		expect(whereClause.sql).toContain('"builder_turns"."runner" = $1');
+		expect(whereClause.sql).toContain(
+			'("builder_turns"."created_at", "builder_turns"."id") > ($6::timestamptz, $7)',
+		);
+		expect(whereClause.params).toEqual([
+			runner,
+			"queued",
+			"running",
+			"cancelling",
+			olderThan.toISOString(),
+			cursor.createdAt.toISOString(),
+			"turn-100",
+		]);
+		expect(captured.limit).toBe(100);
+		expect(captured.orderBy?.map((item) => compile(item).sql)).toEqual([
+			'"builder_turns"."created_at" asc',
+			'"builder_turns"."id" asc',
+		]);
 	});
 
 	it("currentTurnNumber counts only the slot-holding statuses", async () => {

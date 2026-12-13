@@ -12,14 +12,21 @@ import {
 } from "@wandit/contracts";
 
 import { LLM_PROXY_TOKEN_TTL_SECONDS } from "../modules/app-builder/application/services/llm-proxy-token.service";
+import { llmModelPrice } from "../modules/app-builder/domain/llm-model-prices";
 import type { TurnStreamEventInput } from "../modules/app-builder/domain/ports/turn-events";
 import type { TurnLock } from "../modules/app-builder/domain/ports/turn-lock";
 import type {
 	BuilderTurnRow,
 	BuilderTurnsRepository,
 } from "../modules/app-builder/infrastructure/persistence/builder-turns.repository";
+import type { LlmProxyRequestsRepository } from "../modules/app-builder/infrastructure/persistence/llm-proxy-requests.repository";
 import type { LlmSpendCounterStore } from "../modules/app-builder/infrastructure/redis/llm-spend-counters";
 import type { MeteringService } from "../modules/metering/application/services/metering.service";
+import { HARNESS_PRICE_TABLE_VERSION } from "../modules/metering/domain/harness-price-table";
+import {
+	DEFAULT_USD_MICROS_PER_CREDIT,
+	usdMicrosToCentiCredits,
+} from "../modules/metering/domain/model-pricing";
 
 import type {
 	BuilderTurnDeps,
@@ -28,10 +35,18 @@ import type {
 
 /** What `endLostTurn` reads and writes. Both sweeps pass the builder-turn deps. */
 export type LostTurnDeps = {
-	turns: Pick<BuilderTurnsRepository, "transition">;
+	/** `transition` ends the row; `recordUsage` stores settled proxy usage when available. */
+	turns: Pick<BuilderTurnsRepository, "transition"> &
+		Partial<Pick<BuilderTurnsRepository, "recordUsage">>;
 	lock: Pick<TurnLock, "release">;
 	counters: Pick<LlmSpendCounterStore, "revokeRun" | "unbindChat">;
-	metering: Pick<MeteringService, "findByIdempotencyKeyAnyPayer" | "refund">;
+	/** Reads the hold and settles spent turns or refunds zero-spend turns. */
+	metering: Pick<MeteringService, "findByIdempotencyKeyAnyPayer" | "refund"> &
+		Partial<
+			Pick<MeteringService, "reconciliationUsdMicrosPerCredit" | "settle">
+		>;
+	/** Reads `llm_proxy_requests` spend of the turn so spent tokens are settled, not refunded. */
+	proxyRows?: Pick<LlmProxyRequestsRepository, "sumByTurn">;
 	/** `TurnPromoter.promoteNext`: queues the next waiting turn of the project. */
 	promoteNext: (projectId: string, endedTurnId: string) => Promise<void>;
 	/**
@@ -151,23 +166,8 @@ export async function endLostTurn(
 			),
 		);
 	}
-	// Product rule (D42): the run died, so the platform pays its tokens. The refund
-	// returns the reserve and every checkpoint debit to the pool that the hold row names.
-	// LIMIT: a dead run is free also when its tokens changed files in a warm sandbox.
-	// Upgrade: settle from the proxy rows.
-	await step("refund", async () => {
-		const hold = await deps.metering.findByIdempotencyKeyAnyPayer(
-			`builder-turn:${row.id}`,
-		);
-		if (hold?.status === "reserved") {
-			await deps.metering.refund(
-				hold.id,
-				canceled ? "builder_turn_canceled" : "builder_turn_failed",
-			);
-		}
-	});
-	// The token and the chat binding die with the turn, so no process in the
-	// sandbox can spend after it.
+	// The token and the chat binding die before the spend sum, so no process in
+	// the sandbox can spend after the hold closes.
 	if (chatId !== null) {
 		await step("unbind", () => deps.counters.unbindChat(chatId, row.id));
 	}
@@ -177,6 +177,66 @@ export async function endLostTurn(
 			deps.counters.revokeRun(runId, LLM_PROXY_TOKEN_TTL_SECONDS),
 		);
 	}
+	await step("hold", async () => {
+		const hold = await deps.metering.findByIdempotencyKeyAnyPayer(
+			`builder-turn:${row.id}`,
+		);
+		if (hold?.status !== "reserved") {
+			return;
+		}
+		const reason = canceled ? "builder_turn_canceled" : "builder_turn_failed";
+		if (deps.proxyRows !== undefined && deps.metering.settle !== undefined) {
+			const rows = await deps.proxyRows.sumByTurn(row.id);
+			// Product rule: a dead turn that spent LLM tokens settles its real cost.
+			// Refunding would wipe checkpoint debits; only zero-spend turns refund in full.
+			if (rows.usdMicros > 0 || rows.unpricedGatewayRows > 0) {
+				const usdMicrosPerCredit =
+					deps.metering.reconciliationUsdMicrosPerCredit?.(hold) ??
+					DEFAULT_USD_MICROS_PER_CREDIT;
+				const credits =
+					rows.usdMicros === 0
+						? 0
+						: usdMicrosToCentiCredits(rows.usdMicros, usdMicrosPerCredit);
+				const modelId = row.model ?? rows.byModel[0]?.model ?? null;
+				await deps.metering.settle(hold.id, {
+					costUsdMicros: rows.usdMicros,
+					finalCredits: credits,
+					model: modelId,
+					pricing: "direct",
+					pricingSnapshot: {
+						modelId,
+						source: "llm_proxy_rows",
+						table: HARNESS_PRICE_TABLE_VERSION,
+						usdMicrosPerCredit,
+					},
+					provider:
+						modelId === null
+							? null
+							: (llmModelPrice(modelId)?.provider ?? null),
+					rawUsage: rows.byModel,
+					usage: {
+						cacheReadTokens: rows.cacheReadTokens,
+						cacheWriteTokens: rows.cacheWriteTokens,
+						inputTokens: rows.inputTokens,
+						outputTokens: rows.outputTokens,
+					},
+				});
+				if (deps.turns.recordUsage !== undefined && row.harness !== null) {
+					await deps.turns.recordUsage(row.id, {
+						cacheReadTokens: rows.cacheReadTokens,
+						cacheWriteTokens: rows.cacheWriteTokens,
+						credits,
+						harness: row.harness,
+						inputTokens: rows.inputTokens,
+						model: modelId,
+						outputTokens: rows.outputTokens,
+					});
+				}
+				return;
+			}
+		}
+		await deps.metering.refund(hold.id, reason);
+	});
 	await step("lock", async () => {
 		await deps.lock.release(row.projectId, row.id);
 	});

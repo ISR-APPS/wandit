@@ -61,6 +61,33 @@ describe("run_sql", () => {
 		});
 		expect(fixture.requests).toEqual([]);
 	});
+
+	it("truncates oversized cell values and caps serialized JSON rows at 32 KiB", async () => {
+		const wideRows = Array.from({ length: 40 }, (_, index) => ({
+			body: "x".repeat(5_000),
+			id: index,
+		}));
+		const fixture = await createBackendToolFixture({
+			answers: [jsonResponse(201, JSON.stringify(wideRows))],
+		});
+		const tool = createRunSqlTool(fixture.deps, fixture.context);
+
+		const output = await executeTool(tool, {
+			query: "select id, body from public.notes",
+		});
+
+		expect(output.status).toBe("ok");
+		if (output.status !== "ok") {
+			return;
+		}
+		expect(output.truncated).toBe(true);
+		expect(output.rowCount).toBeLessThan(wideRows.length);
+		expect(output.rowCount).toBeGreaterThan(0);
+		expect(
+			Buffer.byteLength(JSON.stringify(output.rows), "utf8"),
+		).toBeLessThanOrEqual(32 * 1024);
+		expect(String(output.rows[0]?.body)).toContain("…[truncated]");
+	});
 });
 
 describe("run_sql_write", () => {

@@ -15,8 +15,10 @@ import {
 	type appBackendStatus,
 	appBackends,
 } from "@wandit/db/schema/app-backends";
+import { builderTurns } from "@wandit/db/schema/builder-turns";
 import { deployments } from "@wandit/db/schema/deployments";
 import { projects } from "@wandit/db/schema/projects";
+import { sandboxSessions } from "@wandit/db/schema/sandbox-sessions";
 
 import {
 	DATABASE,
@@ -106,6 +108,20 @@ export type BackendLifecycleRow = BackendLifecycleFacts & {
 	mauMonth: string | null;
 	/** Auth users of `mauMonth` that hosting events already billed. */
 	mauBilled: number;
+};
+
+/**
+ * One active unpublished backend that has stayed silent past the short idle
+ * cutoff. `sandbox-idle-sweep` reads it every 5 minutes to pause idle draft
+ * databases without depending on a specific sandbox provider.
+ */
+export type UnpublishedIdleBackendRow = {
+	id: string;
+	projectId: string;
+	/** The Supabase project ref; the query reads only rows that have one. */
+	ref: string;
+	organizationId: string | null;
+	userId: string;
 };
 
 /** Answer of `writeCreatingWithinLimit`. */
@@ -801,6 +817,67 @@ export class AppBackendsRepository {
 					),
 				),
 			);
+
+		// The where clause drops null refs; the loop narrows the type for the caller.
+		return rows.flatMap((row) =>
+			row.ref === null ? [] : [{ ...row, ref: row.ref }],
+		);
+	}
+
+	/**
+	 * Active backends of unpublished projects with no backend, turn, or sandbox
+	 * activity since `idleBefore`. Uses only provider-agnostic DB tables so
+	 * switching sandbox providers never changes the pause rule.
+	 */
+	async listUnpublishedIdleCandidates(
+		/** Pause only backends whose last activity and sandbox activity precede this cutoff. */
+		idleBefore: Date,
+		/** Maximum rows to pause in one 5-minute sweep tick. */
+		limit: number,
+	): Promise<UnpublishedIdleBackendRow[]> {
+		const rows = await this.db
+			.select({
+				id: appBackends.id,
+				organizationId: appBackends.organizationId,
+				projectId: appBackends.projectId,
+				ref: appBackends.ref,
+				userId: appBackends.userId,
+			})
+			.from(appBackends)
+			.innerJoin(
+				projects,
+				and(eq(projects.id, appBackends.projectId), isNull(projects.deletedAt)),
+			)
+			.where(
+				and(
+					eq(appBackends.status, "active"),
+					sql`${appBackends.ref} IS NOT NULL`,
+					// Published apps stay awake on the normal hosting lifecycle, never the 1-hour draft rule.
+					sql`not exists (select 1 from ${deployments} where ${and(
+						eq(deployments.projectId, appBackends.projectId),
+						eq(deployments.status, "active"),
+					)})`,
+					// Never pause while a turn is queued, waiting, running, or cancelling.
+					sql`not exists (select 1 from ${builderTurns} where ${and(
+						eq(builderTurns.projectId, appBackends.projectId),
+						inArray(builderTurns.status, [
+							"queued",
+							"running",
+							"waiting",
+							"cancelling",
+						]),
+					)})`,
+					// Provider-agnostic check: keep the DB awake while any live sandbox saw activity within the window.
+					sql`not exists (select 1 from ${sandboxSessions} where ${and(
+						eq(sandboxSessions.projectId, appBackends.projectId),
+						inArray(sandboxSessions.status, ["creating", "running"]),
+						sql`coalesce(${sandboxSessions.lastActiveAt}, ${sandboxSessions.updatedAt}) >= ${idleBefore}`,
+					)})`,
+					// Wait at least the idle window after creation, last restore, or last backend touch.
+					sql`coalesce(${appBackends.lastActiveAt}, ${appBackends.createdAt}) < ${idleBefore}`,
+				),
+			)
+			.limit(limit);
 
 		// The where clause drops null refs; the loop narrows the type for the caller.
 		return rows.flatMap((row) =>

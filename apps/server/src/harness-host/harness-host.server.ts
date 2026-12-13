@@ -21,6 +21,16 @@ import type { BuilderTurnLogger } from "../trigger/builder-turn.runtime";
 
 // 16 KB: the start body holds five short fields.
 const MAX_BODY_BYTES = 16 * 1024;
+// 10 s for headers and 30 s for the full request: bodies are <= 16 KB, so slow
+// clients cannot hold HTTP sockets open indefinitely.
+const SERVER_HEADERS_TIMEOUT_MS = 10_000;
+const SERVER_REQUEST_TIMEOUT_MS = 30_000;
+
+/** Optional server hooks for lifecycle state such as graceful drain. */
+export type HarnessHostServerOptions = {
+	/** True while the process drains on SIGTERM/SIGINT; health and starts answer 503. */
+	isDraining?: () => boolean;
+};
 
 /**
  * The maximum number of turns that this process runs at the same time. Over
@@ -105,6 +115,13 @@ export class HostTurnRunner implements HostTurns {
 		this.live.get(turnId)?.abortController.abort();
 	}
 
+	/** Aborts every turn that runs in this process now, for graceful shutdown. */
+	cancelAll(): void {
+		for (const entry of this.live.values()) {
+			entry.abortController.abort();
+		}
+	}
+
 	/** Ids of the turns that run in this process now. */
 	liveTurnIds(): ReadonlySet<string> {
 		return new Set(this.live.keys());
@@ -119,8 +136,10 @@ export function createHarnessHostServer(
 	secret: string,
 	turns: HostTurns,
 	logger: BuilderTurnLogger,
+	options: HarnessHostServerOptions = {},
 ): Server {
-	return createServer((request, response) => {
+	const isDraining = options.isDraining ?? (() => false);
+	const server = createServer((request, response) => {
 		handle(request, response).catch((error: unknown) => {
 			logger.error("harness-host.request-failed", {
 				message: error instanceof Error ? error.message : String(error),
@@ -131,6 +150,10 @@ export function createHarnessHostServer(
 			}
 		});
 	});
+	// Bound slow-loris and hung sockets on the internal HTTP surface.
+	server.headersTimeout = SERVER_HEADERS_TIMEOUT_MS;
+	server.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
+	return server;
 
 	async function handle(
 		request: IncomingMessage,
@@ -138,7 +161,8 @@ export function createHarnessHostServer(
 	): Promise<void> {
 		const path = new URL(request.url ?? "/", "http://host").pathname;
 		if (request.method === "GET" && path === harnessHostRoutes.health) {
-			send(response, 204);
+			// Signal draining to the load balancer immediately on SIGTERM/SIGINT.
+			send(response, isDraining() ? 503 : 204);
 			return;
 		}
 		// Security: the host starts paid turns and holds the bridge credentials,
@@ -154,6 +178,12 @@ export function createHarnessHostServer(
 			return;
 		}
 		if (path === harnessHostRoutes.cancelTurn(turnId)) {
+			// Drain the request body before answering so keep-alive sockets stay healthy.
+			const drained = await drainBody(request);
+			if (drained === "too_large") {
+				send(response, 413);
+				return;
+			}
 			turns.cancel(turnId);
 			send(response, 202);
 			return;
@@ -165,6 +195,11 @@ export function createHarnessHostServer(
 		const body = await readJsonBody(request);
 		if (body.kind === "too_large") {
 			send(response, 413);
+			return;
+		}
+		if (isDraining()) {
+			// Refuse new turns while draining so the API routes them elsewhere.
+			send(response, 503);
 			return;
 		}
 		const parsed = harnessHostStartTurnSchema.safeParse(body.value);
@@ -211,6 +246,22 @@ async function readJsonBody(
 		// Not JSON: the same answer as a wrong shape, a 400 after the parse.
 		return { kind: "json", value: undefined };
 	}
+}
+
+/** Consumes a request body up to `MAX_BODY_BYTES` without parsing it. */
+async function drainBody(
+	request: IncomingMessage,
+): Promise<"ok" | "too_large"> {
+	let size = 0;
+	for await (const chunk of request) {
+		// SAFETY: a Node request stream without `setEncoding` yields Buffers.
+		const buffer = chunk as Buffer;
+		size += buffer.length;
+		if (size > MAX_BODY_BYTES) {
+			return "too_large";
+		}
+	}
+	return "ok";
 }
 
 function send(response: ServerResponse, status: number): void {

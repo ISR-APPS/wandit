@@ -33,7 +33,7 @@ import type { CreditOwner } from "../../../credits/domain/credit-owner";
 
 /**
  * 10 000 centi-credits (100 credits): the credits of the smallest normal top-up (10 USD).
- * A smaller top-up, such as the 1 USD Starter pass, does not unlock the paid-owner perks.
+ * A smaller top-up, such as the 2 USD Starter pass, does not unlock the paid-owner perks.
  * It is also the floor of the net top-up sum. A full refund of the only top-up then removes the paid state.
  * `personalPaidOwnerFilter` in admin.repository.ts reads it too.
  */
@@ -95,7 +95,7 @@ export function paidOwnerCondition(owner: CreditOwner): SQL {
 	// `bucket = 'topup'` lets `credit_ledger_userId_bucket_idx` (personal) or
 	// `credit_ledger_orgId_bucket_idx` (team) serve the two ledger reads.
 	// The row test uses `kind = 'topup'`, so one row of 100 credits or more must exist.
-	// Fraud rule: a 1 USD top-up must not buy a backend, device minutes, and the badge removal.
+	// Fraud rule: a 2 USD Starter pass does not grant paid-owner perks.
 	return sql`(
 		exists (
 			select 1 from ${subscriptions}

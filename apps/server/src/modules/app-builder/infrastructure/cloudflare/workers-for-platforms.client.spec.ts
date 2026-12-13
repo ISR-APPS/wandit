@@ -581,6 +581,91 @@ describe("WorkersForPlatformsClient.listScripts", () => {
 
 		expect(requests[0]?.url).toBe(SCRIPTS_URL);
 	});
+
+	it("paginates across all pages and retries a 429 on a later page", async () => {
+		const pageAnswer = (
+			ids: string[],
+			page: number,
+			totalPages: number,
+		): Response =>
+			jsonResponse(
+				200,
+				JSON.stringify({
+					errors: [],
+					messages: [],
+					result: ids.map((id) => ({
+						created_on: "2026-09-20T10:00:00Z",
+						id,
+						tags: [`project:${PROJECT_ID}`],
+					})),
+					result_info: {
+						count: ids.length,
+						page,
+						per_page: 2,
+						total_count: 5,
+						total_pages: totalPages,
+					},
+					success: true,
+				}),
+			);
+		const { client, requests, sleeps } = makeClient([
+			pageAnswer(["app-1", "app-2"], 1, 3),
+			failure(429, [{ code: 971, message: "rate limited" }], {
+				"retry-after": "2",
+			}),
+			pageAnswer(["app-3", "app-4"], 2, 3),
+			pageAnswer(["app-5"], 3, 3),
+		]);
+
+		const scripts = await client.listScripts(`project:${PROJECT_ID}`);
+
+		expect(scripts.map((item) => item.scriptName)).toEqual([
+			"app-1",
+			"app-2",
+			"app-3",
+			"app-4",
+			"app-5",
+		]);
+		expect(requests.map((request) => request.url)).toEqual([
+			`${SCRIPTS_URL}?tags=project%3A${PROJECT_ID}%3Ayes`,
+			`${SCRIPTS_URL}?tags=project%3A${PROJECT_ID}%3Ayes&page=2`,
+			`${SCRIPTS_URL}?tags=project%3A${PROJECT_ID}%3Ayes&page=2`,
+			`${SCRIPTS_URL}?tags=project%3A${PROJECT_ID}%3Ayes&page=3`,
+		]);
+		expect(sleeps).toEqual([2_000]);
+	});
+
+	it("caps concurrent fetches per client at 5", async () => {
+		let active = 0;
+		let peak = 0;
+		const logger: SandboxLogger = {
+			error: () => undefined,
+			info: () => undefined,
+			warn: () => undefined,
+		};
+		const client = new WorkersForPlatformsClient({
+			accountId: ACCOUNT_ID,
+			fetch: () => {
+				active += 1;
+				peak = Math.max(peak, active);
+				return new Promise<Response>((resolve) => {
+					setTimeout(() => {
+						active -= 1;
+						resolve(ok([]));
+					}, 10);
+				});
+			},
+			logger,
+			namespace: NAMESPACE,
+			ownsScript: isAppWorkerOf,
+			sleep: () => Promise.resolve(),
+			token: TOKEN,
+		});
+
+		await Promise.all(Array.from({ length: 10 }, () => client.listScripts()));
+
+		expect(peak).toBe(5);
+	});
 });
 
 describe("workersForPlatformsClientFromEnv", () => {

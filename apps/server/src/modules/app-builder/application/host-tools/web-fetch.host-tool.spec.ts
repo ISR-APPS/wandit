@@ -118,10 +118,10 @@ describe("createWebFetchTool", () => {
 		expect(metering.refund).not.toHaveBeenCalled();
 	});
 
-	// Vendor rule: the Firecrawl cost plus 20 percent. Without a cost, the hold.
+	// Vendor rule: the Firecrawl cost plus 30 percent. Without a cost, the hold.
 	it.each([
-		// 2,500 x 1.2 / 1,000 is 3 cc.
-		{ costUsdMicros: 2_500, providerRequestId: "scrape-1", finalCredits: 3 },
+		// 2,500 x 1.3 / 1,000 rounds up to 4 cc.
+		{ costUsdMicros: 2_500, providerRequestId: "scrape-1", finalCredits: 4 },
 		{
 			costUsdMicros: null,
 			providerRequestId: null,
@@ -199,7 +199,7 @@ describe("createWebFetchTool", () => {
 		expect(metering.reserve).toHaveBeenCalledTimes(2);
 	});
 
-	// Product rule: Firecrawl read the error page and billed it, so the user pays the cost plus 20 percent.
+	// Product rule: Firecrawl read the error page and billed it, so the user pays the cost plus 30 percent.
 	it("settles a billed failed page at the provider cost and does not refund it", async () => {
 		const { metering, read } = setup({
 			fetchWebPage: async () => ({
@@ -217,7 +217,7 @@ describe("createWebFetchTool", () => {
 		});
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
-			expect.objectContaining({ costUsdMicros: 2_500, finalCredits: 3 }),
+			expect.objectContaining({ costUsdMicros: 2_500, finalCredits: 4 }),
 		);
 		expect(metering.refund).not.toHaveBeenCalled();
 	});

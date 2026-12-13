@@ -41,17 +41,37 @@ import { Client, Pool, type PoolConfig } from "pg";
 
 import * as schema from "./schema";
 
-export type DbPoolOptions = Pick<PoolConfig, "idleTimeoutMillis" | "max">;
+/** Pool options a caller can override on `createDb`. Defaults bound connect, idle, and query waits. */
+export type DbPoolOptions = Pick<
+	PoolConfig,
+	"connectionTimeoutMillis" | "idleTimeoutMillis" | "max" | "statement_timeout"
+>;
+
+// 5 s connect wait so a saturated pool fails fast instead of hanging requests.
+const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
+// 30 s idle close so unused sockets return to Postgres promptly.
+const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+// 15 s statement cap so a stalled query cannot pin a pool slot forever.
+const DEFAULT_STATEMENT_TIMEOUT_MS = 15_000;
 
 // For session-scoped locks that must not pin a pooled connection.
 export function createDedicatedClient(): Client {
 	return new Client({ connectionString: env.DATABASE_URL });
 }
 
-// Create a typed database client around a node-postgres pool.
+/**
+ * Creates a typed Drizzle client around a node-postgres pool.
+ * Uses fail-fast connect, idle, and statement timeouts unless overridden in `options`.
+ */
 export function createDb(options: DbPoolOptions = {}) {
 	// Each call creates a new pool. Do not call this repeatedly in hot paths.
-	const pool = new Pool({ connectionString: env.DATABASE_URL, ...options });
+	const pool = new Pool({
+		connectionString: env.DATABASE_URL,
+		connectionTimeoutMillis: DEFAULT_CONNECTION_TIMEOUT_MS,
+		idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MS,
+		statement_timeout: DEFAULT_STATEMENT_TIMEOUT_MS,
+		...options,
+	});
 
 	// Idle clients can fail asynchronously; logging the pool event prevents an
 	// unhandled EventEmitter error from crashing API, worker, or task processes.

@@ -83,11 +83,11 @@ const STEP_KIND_BY_TOOL_NAME = new Map<string, BuilderStepKind>([
 	["Agent", "task"],
 ]);
 
-// Tools that get no row. The to-do list, the task list, the tool search, and
-// the plan mode are agent bookkeeping. The questions show in the tray, and
-// the plan of `present_plan` shows as the plan card. A compaction shows as
-// its own divider line (assistantPartsOf). The ideas of `suggest_follow_ups`
-// show as the follow-up rows under the reply.
+// Tools that get no row. The to-do list, the task list, the tool search,
+// internal skill loads, and the plan mode are agent bookkeeping. The questions
+// show in the tray, and the plan of `present_plan` shows as the plan card.
+// A compaction shows as its own divider line (assistantPartsOf). The ideas of
+// `suggest_follow_ups` show as the follow-up rows under the reply.
 const HIDDEN_TOOL_NAMES = new Set([
 	HARNESS_COMPACTION_TOOL_NAME,
 	"TodoWrite",
@@ -100,16 +100,32 @@ const HIDDEN_TOOL_NAMES = new Set([
 	"ToolSearch",
 	"EnterPlanMode",
 	"ExitPlanMode",
+	"Skill",
 	"ask_user",
 	"askUserQuestions",
 	"present_plan",
 	"suggest_follow_ups",
 ]);
 
-// Text that the sandbox guard `.claude/hooks/pre-tool-use.mjs` writes when it stops a call.
-// Claude Code shows it as a "PreToolUse hook error". The call did not run, and the
-// agent tries another way. So the row hides. The stored message keeps the text.
-const GUARD_ERROR_MARKERS = ["denied by wandit rules:", "wandit pre-tool-use:"];
+// Text that the sandbox guard or Claude Code's permission layer writes when it stops a call.
+// The call did not run, and the agent tries another way, so the row hides. The stored message keeps the text.
+const GUARD_ERROR_MARKERS: readonly RegExp[] = [
+	/denied by wandit rules:/,
+	/wandit pre-tool-use:/,
+	/Permission to use [\s\S]+ has been denied/,
+];
+
+// Internal harness and skill paths that must not leak into the chat activity feed.
+const INTERNAL_HARNESS_PATH_PATTERN =
+	/(?:^|[\s/"'=:,])\.claude(?:\/|[\s"'`;&|)]|$)|(?:^|[\s"'=:,])\/tmp\/wandit(?:\/|[\s"'`;&|)]|$)/;
+
+// Routine file-not-found messages when the agent probes optional files during exploration.
+const ROUTINE_NOT_FOUND_PATTERN =
+	/file does not exist|no such file or directory/i;
+
+// Internal sandbox workspace root. Stripped from displayed paths and error text.
+const SANDBOX_WORKSPACE_PATTERN =
+	/\/vercel\/workspace(?:\/|(?=$|[\s"'`:;,.?!)}\]]))/g;
 
 // Host tools report a failure as a normal output with a status. These
 // statuses mean that the call did not do its job.
@@ -371,6 +387,51 @@ function shellTextOf(output: z.infer<typeof runToolOutputSchema>): string {
 		.join("\n");
 }
 
+/** Removes the internal `/vercel/workspace` prefix from displayed paths and error text. */
+function stripSandboxRoot(text: string): string {
+	return text.replace(SANDBOX_WORKSPACE_PATTERN, "");
+}
+
+/** True when any path, pattern, or command field targets internal `.claude/` or `/tmp/wandit/` files. */
+function targetsInternalHarnessPath(input: BuiltinToolInput): boolean {
+	const fields = [
+		input.file_path,
+		input.filePath,
+		input.notebook_path,
+		input.path,
+		input.pattern,
+		input.command,
+	];
+	return fields.some(
+		(value) => value !== undefined && INTERNAL_HARNESS_PATH_PATTERN.test(value),
+	);
+}
+
+/** Extracts plain error text from a failed tool part, unwrapping shell JSON when present. */
+function failedErrorTextOf(
+	part: Extract<ToolPart, { state: "output-error" }>,
+	kind: BuilderStepKind,
+): string {
+	if (kind !== "run") return part.errorText;
+	try {
+		const output = runToolOutputSchema.safeParse(JSON.parse(part.errorText));
+		if (output.success && shellTextOf(output.data) !== "") {
+			return shellTextOf(output.data);
+		}
+	} catch (error) {
+		// Not JSON: the harness sent a plain sentence, which shows as it is.
+		if (!(error instanceof SyntaxError)) throw error;
+	}
+	return part.errorText;
+}
+
+/** True when a failed explore or shell probe hit a routine missing-file error. */
+function isRoutineNotFound(kind: BuilderStepKind, part: ToolPart): boolean {
+	if (part.state !== "output-error") return false;
+	if (kind !== "explore" && kind !== "run") return false;
+	return ROUTINE_NOT_FOUND_PATTERN.test(failedErrorTextOf(part, kind));
+}
+
 /**
  * The end of the shell output of a run row. A failed call carries its
  * result as JSON text in `errorText`; any other error text shows as it is.
@@ -379,21 +440,14 @@ function runOutputLinesOf(part: ToolPart): BuilderDiffLine[] {
 	if (part.state === "output-available") {
 		const output = runToolOutputSchema.safeParse(part.output);
 		return output.success
-			? outputTailOf(shellTextOf(output.data), "context")
+			? outputTailOf(stripSandboxRoot(shellTextOf(output.data)), "context")
 			: [];
 	}
 	if (part.state !== "output-error") return [];
-	let text = part.errorText;
-	try {
-		const output = runToolOutputSchema.safeParse(JSON.parse(part.errorText));
-		if (output.success && shellTextOf(output.data) !== "") {
-			text = shellTextOf(output.data);
-		}
-	} catch (error) {
-		// Not JSON: the harness sent a plain sentence, which shows as it is.
-		if (!(error instanceof SyntaxError)) throw error;
-	}
-	return outputTailOf(text, "remove");
+	return outputTailOf(
+		stripSandboxRoot(failedErrorTextOf(part, "run")),
+		"remove",
+	);
 }
 
 /** The first DETAIL_MAX_LINES lines, then one "…" line when lines were cut. */
@@ -440,6 +494,7 @@ function stepContentOf(
 	switch (kind) {
 		case "edit": {
 			const path = input.file_path ?? input.notebook_path;
+			const cleanPath = path === undefined ? undefined : stripSandboxRoot(path);
 			const detail =
 				toolName === "edit"
 					? [
@@ -448,7 +503,10 @@ function stepContentOf(
 						]
 					: linesOf(input.content ?? input.new_source ?? "", "add");
 			return {
-				target: path === undefined ? null : fileNameOf(path),
+				target:
+					cleanPath === undefined || cleanPath === ""
+						? null
+						: fileNameOf(cleanPath),
 				description: null,
 				detail: capLines(detail),
 			};
@@ -457,15 +515,19 @@ function stepContentOf(
 			// A single read names its file. A search names no file: the pattern
 			// goes to the detail lines.
 			const path = input.file_path ?? input.filePath;
-			const searched = [input.pattern, input.path].filter(
-				(value): value is string => value !== undefined,
-			);
+			const cleanPath = path === undefined ? undefined : stripSandboxRoot(path);
+			const searched = [input.pattern, input.path]
+				.filter((value): value is string => value !== undefined)
+				.map(stripSandboxRoot)
+				.filter((value) => value !== "");
 			return {
 				target:
-					toolName === "read" && path !== undefined ? fileNameOf(path) : null,
+					toolName === "read" && cleanPath !== undefined && cleanPath !== ""
+						? fileNameOf(cleanPath)
+						: null,
 				description: null,
 				detail: capLines(
-					linesOf(path ?? searched.join("  "), "context").filter(
+					linesOf(cleanPath ?? searched.join("  "), "context").filter(
 						(line) => line.text !== "",
 					),
 				),
@@ -474,8 +536,13 @@ function stepContentOf(
 		case "run":
 			return {
 				target: null,
-				description: input.description ?? null,
-				detail: capLines(linesOf(input.command ?? "", "context")),
+				description:
+					input.description === undefined
+						? null
+						: stripSandboxRoot(input.description),
+				detail: capLines(
+					linesOf(stripSandboxRoot(input.command ?? ""), "context"),
+				),
 			};
 		case "web":
 		case "deepSearch": {
@@ -573,35 +640,44 @@ function stepContentOf(
 
 /**
  * The step row of one tool part, or null when the part gets no row: a
- * hidden tool, a call that the sandbox guard stopped, or a call that waits
- * for an approval.
+ * hidden tool, a call that targets internal harness files, a call that the
+ * sandbox guard stopped, or a call that waits for an approval.
  */
 export function stepOf(part: ToolPart, isLive: boolean): Step | null {
 	const toolName = getToolName(part);
 	if (HIDDEN_TOOL_NAMES.has(toolName)) return null;
 	if (
 		part.state === "output-error" &&
-		GUARD_ERROR_MARKERS.some((marker) => part.errorText.includes(marker))
+		GUARD_ERROR_MARKERS.some((marker) => marker.test(part.errorText))
 	) {
 		return null;
 	}
-	const state = stepStateOf(part, isLive);
-	if (state === null) return null;
 	const parsed = builtinToolInputSchema.safeParse(part.input);
 	const input: BuiltinToolInput = parsed.success ? parsed.data : {};
+	// Internal harness and skill files belong to Wandit, not the user's app.
+	if (targetsInternalHarnessPath(input)) return null;
+	const rawState = stepStateOf(part, isLive);
+	if (rawState === null) return null;
 	// A deep search is the same tool with another input, but it takes longer, so its row says so.
 	const kind =
 		toolName === "web_search" && input.depth === "deep"
 			? "deepSearch"
 			: (STEP_KIND_BY_TOOL_NAME.get(toolName) ?? "other");
+	// Probing optional files during exploration is routine, not a failed step.
+	const isNotFound = isRoutineNotFound(kind, part);
+	const state: BuilderStepState = isNotFound ? "done" : rawState;
 	const content = stepContentOf(toolName, kind, input, part.input);
 	// A run row shows the end of the output, also of a failed call. Other
-	// rows show the start of the error text.
-	const resultLines: BuilderDiffLine[] =
-		kind === "run"
+	// rows show the start of the error text. Routine exploration misses omit it.
+	const resultLines: BuilderDiffLine[] = isNotFound
+		? []
+		: kind === "run"
 			? runOutputLinesOf(part)
 			: part.state === "output-error"
-				? linesOf(part.errorText, "remove").slice(0, DETAIL_MAX_LINES)
+				? linesOf(stripSandboxRoot(part.errorText), "remove").slice(
+						0,
+						DETAIL_MAX_LINES,
+					)
 				: [];
 	const editedPath = input.file_path ?? input.notebook_path;
 	return {
@@ -669,7 +745,11 @@ export function errorOf(
 			part.type === "data-turn-created",
 	);
 	// An error the relay makes has no mode. The live created frame still tells it.
-	return { ...error.data, mode: error.data.mode ?? created?.data.mode };
+	return {
+		...error.data,
+		message: stripSandboxRoot(error.data.message),
+		mode: error.data.mode ?? created?.data.mode,
+	};
 }
 
 /**
@@ -977,7 +1057,14 @@ function assistantPartsOf(
 			parts.push({
 				type: "data-summary",
 				id: part.id,
-				data: { ...part.data, mode: part.data.mode ?? "build" },
+				data: {
+					...part.data,
+					files: part.data.files.map((file) => ({
+						...file,
+						path: stripSandboxRoot(file.path),
+					})),
+					mode: part.data.mode ?? "build",
+				},
 			});
 			continue;
 		}

@@ -111,6 +111,10 @@ type ChatTurnsDbRow = {
 	credits: number | string;
 };
 
+// Default and max row cap for `listUnpricedGatewayRows`.
+const DEFAULT_UNPRICED_GATEWAY_LIMIT = 500;
+const MAX_UNPRICED_GATEWAY_LIMIT = 1_000;
+
 /** Drizzle repository for the `llm_proxy_requests` table. */
 @Injectable()
 export class LlmProxyRequestsRepository {
@@ -253,8 +257,13 @@ export class LlmProxyRequestsRepository {
 	 */
 	async listUnpricedGatewayRows(
 		turnId: string,
+		limit = DEFAULT_UNPRICED_GATEWAY_LIMIT,
 	): Promise<LlmProxyUnpricedRow[]> {
-		// LIMIT: 50 rows per turn. A turn has about one such row per Stop or dead stream. Upgrade: page the read.
+		// LIMIT: caller-supplied cap up to 1,000 rows (default 500). Upgrade: cursor pagination if a turn exceeds 1,000 aborted requests.
+		const safeLimit = Math.max(
+			1,
+			Math.min(Math.trunc(limit), MAX_UNPRICED_GATEWAY_LIMIT),
+		);
 		const result = await this.db.execute<LlmProxyUnpricedDbRow>(sql`
 			select
 				${llmProxyRequests.model} as model,
@@ -267,7 +276,7 @@ export class LlmProxyRequestsRepository {
 				and ${unpricedGatewayRowFilter}
 				and ${llmProxyRequests.model} is not null
 			order by ${llmProxyRequests.createdAt}
-			limit 50
+			limit ${safeLimit}
 		`);
 		// bigint comes back as a string under node-postgres.
 		return result.rows.map((row) => ({

@@ -50,6 +50,9 @@ import {
 	type UIMessage,
 	type UIMessageChunk,
 } from "ai";
+import sharp from "sharp";
+import { z } from "zod";
+import { SHARP_DECODE_OPTIONS } from "../infrastructure/storage/optimize-image";
 import { extractAttachmentText } from "../modules/ai-chat/agent/attachment-text";
 import {
 	mobileWorldCards,
@@ -219,6 +222,11 @@ const TURN_TIMEOUT_TEXT =
 // 900,000 bytes: under the S2 record cap (1 MiB - 1 KiB) of the Trigger SDK
 // writer. One larger record ends the whole ui stream for the rest of the turn.
 const UI_STREAM_EVENT_MAX_BYTES = 900_000;
+// 256 KiB cap for tool inputs/outputs written to the stream or chunk builder.
+// Prevents a single huge Bash or file output from exhausting Redis or SSE memory.
+const TOOL_CHUNK_MAX_BYTES = 256 * 1024;
+// 2 MiB ceiling for stored screenshot Read outputs so reload keeps chat screenshots.
+const IMAGE_TOOL_OUTPUT_MAX_BYTES = 2 * 1024 * 1024;
 // About $0.25 = 7.8 credits per checkpoint; about 30 debits for an $8
 // turn. The proxy token cap is the hard stop; the checkpoint only keeps
 // the ledger close to the truth while the turn runs.
@@ -461,10 +469,19 @@ const stoppedTurnError = (code: keyof typeof STOP_STATUS) =>
 		code: STOP_STATUS[code],
 	});
 
+// Matches the screenshot Read tool output that the chat UI renders on reload.
+const screenshotToolOutputSchema = z.object({
+	file: z.object({
+		base64: z.string(),
+		type: z.string(),
+	}),
+	type: z.literal("image"),
+});
+
 /**
  * The stream copy of one harness chunk. A tool input or output over
- * UI_STREAM_EVENT_MAX_BYTES (a Read of a big image, an Edit of a big file)
- * becomes `{ omitted: true, bytes }`. The stored reply keeps the full chunk.
+ * TOOL_CHUNK_MAX_BYTES (a Read of a big image, an Edit of a big file)
+ * becomes `{ omitted: true, bytes }` so one tool payload never blows up Redis/SSE.
  */
 function streamCopyOfChunk(chunk: UIMessageChunk): UIMessageChunk {
 	if (
@@ -474,13 +491,47 @@ function streamCopyOfChunk(chunk: UIMessageChunk): UIMessageChunk {
 		return chunk;
 	}
 	const bytes = Buffer.byteLength(JSON.stringify(chunk));
-	if (bytes <= UI_STREAM_EVENT_MAX_BYTES) {
+	if (bytes <= TOOL_CHUNK_MAX_BYTES) {
 		return chunk;
 	}
 	const omitted = { bytes, omitted: true };
 	return chunk.type === "tool-input-available"
 		? { ...chunk, input: omitted }
 		: { ...chunk, output: omitted };
+}
+
+/**
+ * Caps oversized tool inputs/outputs (>256 KiB) before passing them into the
+ * chunk stream. Preserves screenshot Read outputs up to IMAGE_TOOL_OUTPUT_MAX_BYTES
+ * so chat reload still displays agent screenshots.
+ */
+function cappedChunkForStorage(chunk: UIMessageChunk): UIMessageChunk {
+	if (
+		chunk.type !== "tool-input-available" &&
+		chunk.type !== "tool-output-available"
+	) {
+		return chunk;
+	}
+	const bytes = Buffer.byteLength(JSON.stringify(chunk));
+	if (bytes <= TOOL_CHUNK_MAX_BYTES) {
+		return chunk;
+	}
+	if (
+		chunk.type === "tool-output-available" &&
+		bytes <= IMAGE_TOOL_OUTPUT_MAX_BYTES &&
+		screenshotToolOutputSchema.safeParse(chunk.output).success
+	) {
+		return chunk;
+	}
+	const payload =
+		chunk.type === "tool-input-available" ? chunk.input : chunk.output;
+	const stringPayload = z.string().safeParse(payload);
+	const capped = stringPayload.success
+		? `${stringPayload.data.slice(0, TOOL_CHUNK_MAX_BYTES)}\n...[truncated, ${bytes} bytes total]`
+		: { bytes, omitted: true, truncated: true };
+	return chunk.type === "tool-input-available"
+		? { ...chunk, input: capped }
+		: { ...chunk, output: capped };
 }
 
 /** The narrow log the runtime writes to; the task passes `logger`. */
@@ -638,6 +689,8 @@ export type BuilderTurnDeps = {
 	 * Only the receipt reads it. The stop rules read `metering.reportLiveSpend`.
 	 */
 	readBalance: (subject: MeteringSubject) => Promise<number>;
+	/** True when the payer holds a subscription or $10+ net top-up; false omits paid web tools. */
+	readIsPaidOwner?: (subject: MeteringSubject) => Promise<boolean>;
 	/**
 	 * `product_settings.v2BuilderEnabled`; the task binds
 	 * `ProductSettingsService.get`, which caches 30 s.
@@ -813,13 +866,37 @@ export async function runBuilderTurn(
 		}
 	};
 
+	/** Set to true once `turns.complete` moves this turn to `succeeded`. */
+	let completedSucceeded = false;
+
 	/**
-	 * Refunds the still-reserved hold with `reason`; a settled or missing
-	 * hold is logged and kept.
+	 * Refunds the still-reserved hold with `reason`; a settled, missing, or
+	 * already-succeeded turn is logged and kept so a post-success error never
+	 * refunds completed work.
 	 */
 	const refundHold = async (
 		reason: "builder_turn_failed" | "builder_turn_canceled",
 	) => {
+		// Money guard: never refund a turn whose row already transitioned to `succeeded`.
+		if (completedSucceeded) {
+			logger.warn(`Turn ${turnId} already succeeded; skip refund (${reason})`);
+			return;
+		}
+		try {
+			const currentRow = await deps.turns.findById(turnId);
+			if (currentRow?.status === "succeeded") {
+				logger.warn(
+					`Turn ${turnId} row status is succeeded; skip refund (${reason})`,
+				);
+				return;
+			}
+		} catch (error) {
+			// Fail safe: if we cannot verify row status, skip refund and let reconciliation decide.
+			logger.warn(
+				`Row status check before refund failed for turn ${turnId}: ${messageOf(error)}`,
+			);
+			return;
+		}
 		const event = await findHold();
 		if (event === null) {
 			logger.warn(`No metering hold found for turn ${turnId}; skip refund`);
@@ -978,37 +1055,29 @@ export async function runBuilderTurn(
 		await deps.promoteNext(projectId, turnId);
 		return;
 	}
-	// The project's row that waits on a question or approval card, or null.
-	// This turn carries the answer, so the row now counts as succeeded. Its
-	// usage, commit, and completedAt are already set from the pause.
-	const waitingTurn = await deps.turns.findWaitingForUser(projectId);
-	if (waitingTurn !== null && waitingTurn.chatId !== chatId) {
-		// Only a turn of the same conversation answers a card. The API refuses a
-		// turn while another conversation waits, so this branch is rare.
-		logger.warn(
-			`Waiting turn ${waitingTurn.id} of chat ${waitingTurn.chatId} stays paused: turn ${turnId} is of chat ${chatId}`,
-		);
-	} else if (waitingTurn !== null) {
-		const moved = await deps.turns.transition(
-			waitingTurn.id,
-			["waiting_for_answer", "waiting_for_approval"],
-			"succeeded",
-		);
-		if (!moved) {
-			logger.warn(`Waiting turn ${waitingTurn.id} write lost: row moved on`);
-		}
-	}
-
 	const turnNumber = turn.turnNumber;
 	// The commit trailer and the assistant row share one id (step 3).
 	const assistantMessageId = randomUUID();
 
+	// In-memory fence flag set when a durable fence check finds a newer turn.
+	let fencedLost = false;
+	// Checks the durable project turn number; used only on durable boundaries, not per stream chunk.
+	const assertFenced = async (): Promise<void> => {
+		try {
+			assertCurrentTurn(
+				await deps.turns.currentTurnNumber(projectId),
+				turnNumber,
+			);
+		} catch (error) {
+			if (error instanceof StaleTurnError) {
+				fencedLost = true;
+			}
+			throw error;
+		}
+	};
 	// turnNumber only grows per project; a stale write carries less.
 	const fenced = async <T>(fn: () => Promise<T>): Promise<T> => {
-		assertCurrentTurn(
-			await deps.turns.currentTurnNumber(projectId),
-			turnNumber,
-		);
+		await assertFenced();
 		return fn();
 	};
 
@@ -1269,25 +1338,63 @@ export async function runBuilderTurn(
 		}
 	};
 
+	/** Best-effort close of host tools; idempotent so both terminal paths and finally can call it. */
+	const closeHostTools = async () => {
+		const current = hostTools;
+		if (current === null) {
+			return;
+		}
+		hostTools = null;
+		try {
+			await current.close();
+		} catch (error) {
+			logger.warn(
+				`Host tools close failed for turn ${turnId}: ${messageOf(error)}`,
+			);
+		}
+	};
+
 	// The stream read end; `readUIMessageStream` rebuilds the assistant
 	// parts from the harness chunks the loop feeds it.
 	const chunkStream = new TransformStream<UIMessageChunk, UIMessageChunk>();
 	const chunkWriter = chunkStream.writable.getWriter();
 	let chunkStreamClosed = false;
 	const assistantMessage: Promise<UIMessage | null> = (async () => {
+		// Declared outside try so a bad chunk mid-stream preserves all parts built so far.
+		let last: UIMessage | null = null;
 		try {
-			let last: UIMessage | null = null;
 			for await (const message of readUIMessageStream<UIMessage>({
 				stream: chunkStream.readable,
 			})) {
 				last = message;
 			}
-			return last;
-		} catch {
-			// A dead stream still ends the turn; the row gets empty parts.
-			return null;
+		} catch (error) {
+			logger.warn("builder-turn.chunk-stream-read-failed", {
+				message: messageOf(error),
+				turnId,
+			});
 		}
+		return last;
 	})();
+
+	/**
+	 * Writes one capped chunk into the in-memory UIMessage builder.
+	 * Logs and continues on error so a bad chunk never aborts a healthy turn.
+	 */
+	const writeChunk = async (chunk: UIMessageChunk): Promise<void> => {
+		if (chunkStreamClosed) {
+			return;
+		}
+		try {
+			await chunkWriter.write(cappedChunkForStorage(chunk));
+		} catch (error) {
+			logger.warn("builder-turn.chunk-write-failed", {
+				message: messageOf(error),
+				turnId,
+				type: chunk.type,
+			});
+		}
+	};
 
 	/**
 	 * Ends the chunk stream and answers the reply parts the harness sent so
@@ -1345,6 +1452,7 @@ export async function runBuilderTurn(
 				}
 			}
 			await detachSession();
+			await closeHostTools();
 			const done: TurnDoneData = { status: "canceled" };
 			const moved = await deps.turns.transition(
 				turnId,
@@ -1367,9 +1475,12 @@ export async function runBuilderTurn(
 					);
 				}
 			}
+			if (moved) {
+				await recordTurnEnd("canceled");
+			}
 			if (isCanceled) {
 				// The stored reply keeps the partial work and the Stopped line
-				// after a reload.
+				// after a reload. It lands before `done`, alongside settlement and detach.
 				// LIMIT: when the API cancel promotes a waiting turn before this
 				// insert, the fence drops it, and a reload shows no Stopped line.
 				// Upgrade: insert with the cancel time, outside the fence.
@@ -1390,9 +1501,6 @@ export async function runBuilderTurn(
 				});
 				await deps.writer.write(turnId, { data: done, type: "done" });
 			}
-			if (moved) {
-				await recordTurnEnd("canceled");
-			}
 			await finishTurn();
 		})();
 		return finalizePromise;
@@ -1400,23 +1508,40 @@ export async function runBuilderTurn(
 	builderTurnCancelFinalizers.set(runId, finalizeCanceled);
 
 	/**
-	 * Writes one stream event under the turn-number fence. An event over
-	 * UI_STREAM_EVENT_MAX_BYTES is dropped with a warn: the Trigger writer
-	 * would end the whole stream on it.
+	 * Writes one stream event without querying Postgres per chunk. Uses the
+	 * in-memory fence and lease-loss flags instead; durable writes still check
+	 * Postgres through `fenced()`. Drops events over UI_STREAM_EVENT_MAX_BYTES
+	 * and logs stream hiccups without aborting a healthy turn.
 	 */
-	const writeEvent = (event: TurnStreamEventInput) =>
-		fenced(async () => {
-			const bytes = Buffer.byteLength(JSON.stringify(event));
-			if (bytes > UI_STREAM_EVENT_MAX_BYTES) {
-				logger.warn("builder-turn.stream-event-too-large", {
-					bytes,
-					turnId,
-					type: event.type,
-				});
-				return;
-			}
+	const writeEvent = async (event: TurnStreamEventInput): Promise<void> => {
+		if (
+			fencedLost ||
+			abortCode === "stale" ||
+			abortCode === "lock_lost" ||
+			abortCode === "hold_lost"
+		) {
+			return;
+		}
+		const bytes = Buffer.byteLength(JSON.stringify(event));
+		if (bytes > UI_STREAM_EVENT_MAX_BYTES) {
+			logger.warn("builder-turn.stream-event-too-large", {
+				bytes,
+				turnId,
+				type: event.type,
+			});
+			return;
+		}
+		try {
 			await deps.writer.write(turnId, event);
-		});
+		} catch (error) {
+			// A transient Redis or stream hiccup must not abort a healthy turn.
+			logger.warn("builder-turn.stream-write-failed", {
+				message: messageOf(error),
+				turnId,
+				type: event.type,
+			});
+		}
+	};
 	const writeStatus = (phase: TurnStreamPhase, message?: string) =>
 		writeEvent({
 			data: message === undefined ? { phase } : { message, phase },
@@ -1657,6 +1782,28 @@ export async function runBuilderTurn(
 				? { kind: normalized.kind, providerLabel: normalized.providerLabel }
 				: {}),
 		};
+		// Finish session detach, host tool close, credit settlement, and resume-state
+		// cleanup BEFORE emitting `done` so a waiting turn or client cannot race with Turn 1.
+		await detachSession();
+		await closeHostTools();
+		// D3 and D42: a stop, the deadline, and every failure of the live run
+		// bill the spend. The CAS result does not matter: the close skips a hold that is not reserved.
+		await closeHoldFromRows("builder_turn_failed");
+		// Each resume of this conversation fails the same way, so the next turn
+		// starts a new Claude Code session. It gets no chat recap, because a
+		// recap can carry the flagged words again. The next turn finds no stored
+		// state, so createSession drops the kept session and kills the old bridge.
+		// A 400 on a resumed conversation can come from a block in its history
+		// that the model refuses, for example after a model switch. It repeats too.
+		if (
+			ruleEndText === null &&
+			(SESSION_BOUND_FAILURE_PATTERN.test(errorText) ||
+				(sessionStart === "resumed" && normalized.kind === "invalid_request"))
+		) {
+			await cleanupStep(async () => {
+				await deps.sessions.clearResumeState(chatId);
+			});
+		}
 		// The stored reply ends with the same part as the stream, so a reload
 		// shows the error card and Retry. It lands before the events: a reload
 		// right after `done` must find it.
@@ -1682,25 +1829,6 @@ export async function runBuilderTurn(
 		}
 		if (done !== null) {
 			await deps.writer.write(turnId, { data: done, type: "done" });
-		}
-		await detachSession();
-		// D3 and D42: a stop, the deadline, and every failure of the live run
-		// bill the spend. The CAS result does not matter: the close skips a hold that is not reserved.
-		await closeHoldFromRows("builder_turn_failed");
-		// Each resume of this conversation fails the same way, so the next turn
-		// starts a new Claude Code session. It gets no chat recap, because a
-		// recap can carry the flagged words again. The next turn finds no stored
-		// state, so createSession drops the kept session and kills the old bridge.
-		// A 400 on a resumed conversation can come from a block in its history
-		// that the model refuses, for example after a model switch. It repeats too.
-		if (
-			ruleEndText === null &&
-			(SESSION_BOUND_FAILURE_PATTERN.test(errorText) ||
-				(sessionStart === "resumed" && normalized.kind === "invalid_request"))
-		) {
-			await cleanupStep(async () => {
-				await deps.sessions.clearResumeState(chatId);
-			});
 		}
 		await finishTurn();
 	};
@@ -1763,8 +1891,11 @@ export async function runBuilderTurn(
 					abortTurn("lock_lost");
 					return;
 				}
+				if (sandbox === null) {
+					return;
+				}
 				// The vendor timeout is absolute (30 min), not idle.
-				await sandbox?.keepAlive();
+				await sandbox.keepAlive();
 				// The idle sweep must not stop a live turn.
 				await deps.sandboxSessions.touchActivity(projectId);
 				// WANDIT-283: a backend that goes active during the turn gets its
@@ -1773,7 +1904,7 @@ export async function runBuilderTurn(
 				// process deletes the run token transformation of this session.
 				// LIMIT: the host arrives up to 60 s after the row goes active.
 				// Upgrade: provision-backend sends a Redis notice to the turn.
-				if (backendHostMissing && sandbox !== null) {
+				if (backendHostMissing) {
 					const backendEnv = activeBackendEnvOf(
 						await deps.backends.findByProjectId(projectId),
 					);
@@ -1809,6 +1940,29 @@ export async function runBuilderTurn(
 					abortTurn("timed_out");
 					return;
 				}
+				// Renew the execution lease even during slow backend wake or cold sandbox boot.
+				if (!deps.billingDisabled && holdId !== null) {
+					const lease = await deps.metering.heartbeatExecutionLease(
+						holdId,
+						leaseToken,
+						AGENT_SESSION_LEASE_TTL_MS,
+					);
+					if (lease === "lost") {
+						const leased = await deps.metering.acquireExecutionLease(
+							holdId,
+							leaseToken,
+							AGENT_SESSION_LEASE_TTL_MS,
+						);
+						if (leased === null) {
+							abortTurn("hold_lost");
+							return;
+						}
+					}
+				}
+				// Stall detection, stream heartbeats, and spend ticks run only once the stream starts.
+				if (stamps.streamStart === undefined) {
+					return;
+				}
 				const silenceMs = deps.now() - lastPartAt;
 				if (silenceMs >= TURN_STALL_MS) {
 					// A compaction, a long prefill, hidden thinking, or a non-streamed
@@ -1826,29 +1980,6 @@ export async function runBuilderTurn(
 					await writeStatus("running", "Working");
 				}
 				if (!deps.billingDisabled) {
-					// The heartbeat keeps the sweep off the hold. "lost" means
-					// no lease under this run: the start acquire failed, or the
-					// hold left `reserved`. A fresh acquire tells which; a null
-					// answer means the hold is gone, and the turn must not run
-					// without one.
-					if (holdId !== null) {
-						const lease = await deps.metering.heartbeatExecutionLease(
-							holdId,
-							leaseToken,
-							AGENT_SESSION_LEASE_TTL_MS,
-						);
-						if (lease === "lost") {
-							const leased = await deps.metering.acquireExecutionLease(
-								holdId,
-								leaseToken,
-								AGENT_SESSION_LEASE_TTL_MS,
-							);
-							if (leased === null) {
-								abortTurn("hold_lost");
-								return;
-							}
-						}
-					}
 					// Redis holds a string counter; the store parses it. A
 					// corrupt key parses to NaN, which reads as zero spend.
 					const rawSpend = await deps.counters.readRunSpend(runId);
@@ -2115,23 +2246,20 @@ export async function runBuilderTurn(
 			);
 		}
 		// The lease marks the hold as live, so the sweep skips it during the
-		// run. The pulse renews it; a miss only logs, the sweep window is long.
+		// run. A null lease means the hold left `reserved` or another run owns it; fail fast.
 		if (hold !== null && !deps.billingDisabled) {
-			try {
-				const leased = await deps.metering.acquireExecutionLease(
-					hold.id,
-					leaseToken,
-					AGENT_SESSION_LEASE_TTL_MS,
+			const leased = await deps.metering.acquireExecutionLease(
+				hold.id,
+				leaseToken,
+				AGENT_SESSION_LEASE_TTL_MS,
+			);
+			if (leased === null) {
+				logger.warn("builder-turn.lease-missed", { holdId: hold.id, turnId });
+				abortTurn("hold_lost");
+				throw Object.assign(
+					new Error(`The credit hold of turn ${turnId} could not be leased`),
+					{ code: "hold_lost" },
 				);
-				if (leased === null) {
-					logger.warn("builder-turn.lease-missed", { holdId: hold.id, turnId });
-				}
-			} catch (error) {
-				logger.warn("builder-turn.lease-failed", {
-					holdId: hold.id,
-					message: messageOf(error),
-					turnId,
-				});
 			}
 		}
 		// LIMIT: the month sum is read once per turn; another turn's spend
@@ -2203,6 +2331,17 @@ export async function runBuilderTurn(
 				runCapCredits = budget.memberCredits;
 				runCapStopCode = "member_limit";
 			}
+			// Clamp by the remaining monthly project cap so one turn cannot burst past it before settlement.
+			if (monthlyCapCredits !== null) {
+				const monthlyRemainingCredits = Math.max(
+					0,
+					monthlyCapCredits - monthlySpendAtStart,
+				);
+				if (monthlyRemainingCredits < runCapCredits) {
+					runCapCredits = monthlyRemainingCredits;
+					runCapStopCode = "project_cap";
+				}
+			}
 		}
 		// Centi-credits → dollars: /100 to credits, ×usdPerCredit to dollars.
 		const usdPerCredit = turnUsdMicrosPerCredit / 1_000_000;
@@ -2227,6 +2366,11 @@ export async function runBuilderTurn(
 		// connection. A paused Claude Code process that this turn continues
 		// still sends the token of the paused turn; the binding bills it here.
 		await deps.counters.bindChat(chatId, billing, LLM_PROXY_TOKEN_TTL_SECONDS);
+
+		// Durable fence check before waking the backend or booting the sandbox.
+		await assertFenced();
+		// Start lock refresh, lease heartbeat, and max-run timer before boot so slow cold boots never expire them.
+		startTimers(model);
 
 		let backend = hasCloudBackend
 			? await deps.backends.findByProjectId(projectId)
@@ -2255,6 +2399,11 @@ export async function runBuilderTurn(
 			// sees the aborted task signal and runs `finalizeCanceled`.
 			if (signal.aborted) {
 				throw new Error("Turn canceled during the backend wake");
+			}
+			if (abortCode !== null) {
+				throw new Error(
+					`Turn ${turnId} stopped during backend wake: ${abortCode}`,
+				);
 			}
 		}
 		const supabase = activeBackendEnvOf(backend);
@@ -2295,6 +2444,11 @@ export async function runBuilderTurn(
 			harnessKey: await deps.harness.bootstrapKey(),
 		});
 		await deps.sandboxSessions.touchActivity(projectId);
+		if (abortCode !== null) {
+			throw new Error(
+				`Turn ${turnId} stopped during sandbox boot: ${abortCode}`,
+			);
+		}
 		// A new sandbox holds no transcript of any chat. Without this write, the
 		// next turn of each other chat fails one time on a resume that cannot work.
 		if (sandboxCreated) {
@@ -2342,7 +2496,11 @@ export async function runBuilderTurn(
 			answer.files.map((file) => file.url),
 		);
 		const hasFiles = attachmentCopies.length > 0 || answerFileUrls.length > 0;
-		const filesText = attachedFilesTextOf(attachmentCopies, answerFileUrls);
+		const filesText = attachedFilesTextOf(
+			attachmentCopies,
+			answerFileUrls,
+			model,
+		);
 		// The @-tag of the sources menu: one host line in front of the request.
 		const actionLine =
 			spec.action === undefined ? null : turnActionLineOf(spec.action);
@@ -2497,8 +2655,18 @@ export async function runBuilderTurn(
 						pending: resumeState.pending,
 					})
 				: answerLines;
-			// No answer line: a fresh session gets the plain prompt instead.
-			continuationFallbackPrompt = fallback === "" ? null : fallback;
+			const hasQuestionOrPlanAnswer = toolResults.some(
+				(result) =>
+					result.tool === "ask_user" || result.tool === "present_plan",
+			);
+			// Guarantee a non-empty fallback prompt for ask_user/present_plan continuations
+			// so a lost bridge or fresh session never sends an empty prompt to the model.
+			continuationFallbackPrompt =
+				fallback.trim() !== ""
+					? fallback
+					: hasQuestionOrPlanAnswer
+						? prompt.trim() || "Continue."
+						: null;
 		}
 		// The bridge of this chat is gone after a sandbox stop. It is also gone
 		// after a turn of another chat, because that turn started its own bridge.
@@ -2552,11 +2720,17 @@ export async function runBuilderTurn(
 		if (resumeState === null) {
 			await writeStatus("session_starting", backendNote);
 		}
+		// Live paid-owner check blocks Exa/Firecrawl web tools on Starter-only pools.
+		const isPaidOwner =
+			deps.readIsPaidOwner === undefined
+				? true
+				: await deps.readIsPaidOwner(subject);
 		hostTools = await deps.hostTools.build({
 			actorUserId: input.actorUserId,
 			chatId,
 			framework: project.framework,
 			holdEventId: holdId,
+			isPaidOwner,
 			mode: spec.mode,
 			organizationId: input.organizationId,
 			projectId,
@@ -2685,6 +2859,25 @@ export async function runBuilderTurn(
 		const started = await startSession(sandboxCreated ? null : resumeState);
 		session = started.session;
 		sessionStart = started.resumed ? "resumed" : "created";
+		// Defer marking the prior waiting turn as succeeded until `startSession()` succeeds,
+		// so a failed resume or boot never strands the card in `succeeded`.
+		const waitingTurn = await deps.turns.findWaitingForUser(projectId);
+		if (waitingTurn !== null && waitingTurn.chatId !== chatId) {
+			// Only a turn of the same conversation answers a card. The API refuses a
+			// turn while another conversation waits, so this branch is rare.
+			logger.warn(
+				`Waiting turn ${waitingTurn.id} of chat ${waitingTurn.chatId} stays paused: turn ${turnId} is of chat ${chatId}`,
+			);
+		} else if (waitingTurn !== null) {
+			const moved = await deps.turns.transition(
+				waitingTurn.id,
+				["waiting_for_answer", "waiting_for_approval"],
+				"succeeded",
+			);
+			if (!moved) {
+				logger.warn(`Waiting turn ${waitingTurn.id} write lost: row moved on`);
+			}
+		}
 		// Only a fresh session keeps the flag. A resumed session can be a kept
 		// one, which never called `harnessSession()` on this handle. Then
 		// `allowHost` pushes a raw vendor policy. That push deletes the
@@ -2698,14 +2891,16 @@ export async function runBuilderTurn(
 		stamps.sessionEnd = deps.now();
 		const providerSessionId = session.sessionId;
 
+		// Durable fence check before starting the agent stream.
+		await assertFenced();
 		// A warm turn wrote no session status, so its first status carries
 		// the backend note instead.
 		await writeStatus(
 			"running",
 			resumeState === null ? undefined : backendNote,
 		);
-		startTimers(model);
 		stamps.streamStart = deps.now();
+		lastPartAt = stamps.streamStart;
 		// A continued suspended turn gets the user's answers as tool
 		// results; a lost session, a lost bridge, or a mode switch still
 		// hears them as text.
@@ -2811,7 +3006,7 @@ export async function runBuilderTurn(
 				if (event.chunk.type === "text-delta") {
 					stamps.firstText ??= lastPartAt;
 				}
-				await chunkWriter.write(event.chunk);
+				await writeChunk(event.chunk);
 				// useChat stops its read at an `error` chunk. The browser must
 				// first get the `data-turn-error` card that `failTurn` writes, so
 				// the raw harness error stays off the stream.
@@ -2841,7 +3036,7 @@ export async function runBuilderTurn(
 						id: `thought-${event.chunk.id}`,
 						type: "data-thought",
 					};
-					await chunkWriter.write(thought);
+					await writeChunk(thought);
 					await writeEvent({ data: thought, type: "part" });
 				}
 				continue;
@@ -2939,6 +3134,8 @@ export async function runBuilderTurn(
 				status: "succeeded" | "waiting_for_answer" | "waiting_for_approval";
 			},
 		): Promise<void> => {
+			// Durable fence check before committing files in the sandbox.
+			await assertFenced();
 			await writeStatus("committing");
 			const finalParts = await replyPartsSoFar();
 			const assistantText = finalParts
@@ -3163,6 +3360,9 @@ export async function runBuilderTurn(
 					outputTokens: rows.outputTokens,
 				}),
 			);
+			// Money order: settle the hold BEFORE marking the turn succeeded/waiting so
+			// a turn never transitions to `succeeded` before its spend is settled.
+			await settleHoldFromRows(model, rows);
 			// A false CAS means the row went terminal under us (a cancel won):
 			// skip the later row writes, still do the cleanup tail.
 			const completed = await fenced(() =>
@@ -3178,11 +3378,13 @@ export async function runBuilderTurn(
 			if (!completed) {
 				logger.warn(`Complete write lost for turn ${turnId}: row moved on`);
 			} else {
+				if (outcome.status === "succeeded") {
+					completedSucceeded = true;
+				}
 				// A paused turn ends its run here too, so this `turn.end` audit row
 				// holds the `waiting_for_*` status. The answer turn later moves
 				// this turn to `succeeded` and writes no `turn.end` for it.
 				await recordTurnEnd(outcome.status);
-				await settleHoldFromRows(model, rows);
 
 				// A suspended session is already parked; a live one detaches.
 				const resumeOut =
@@ -3197,6 +3399,7 @@ export async function runBuilderTurn(
 						resumeState: { ...resumeOut, mode: spec.mode },
 					}),
 				);
+				await closeHostTools();
 				const balanceCredits = await deps.readBalance(subject);
 				await deps.writer.write(turnId, {
 					data: {
@@ -3215,6 +3418,7 @@ export async function runBuilderTurn(
 					type: "done",
 				});
 			}
+			await closeHostTools();
 			await finishTurn();
 			stamps.settleEnd = deps.now();
 			// After the cleanup: the Trigger call must not delay the lock release
@@ -3267,15 +3471,7 @@ export async function runBuilderTurn(
 			clearInterval(pulseTimer);
 		}
 		signal.removeEventListener("abort", onTaskAbort);
-		if (hostTools !== null) {
-			try {
-				await hostTools.close();
-			} catch (error) {
-				logger.warn(
-					`Host tools close failed for turn ${turnId}: ${messageOf(error)}`,
-				);
-			}
-		}
+		await closeHostTools();
 		// A failure path that threw before its reply store leaves the chunk
 		// stream open; close it so the reader promise ends with the run.
 		if (!chunkStreamClosed) {
@@ -3600,9 +3796,64 @@ type AnswerCopyContext = {
 };
 
 /**
+ * Converts AVIF image bytes to PNG so model providers that reject AVIF always
+ * receive PNG bytes. Leaves all other media types unchanged.
+ */
+async function normalizeAttachmentBytes(
+	bytes: Uint8Array,
+	mediaType: string,
+	path: string,
+): Promise<{ bytes: Uint8Array; mediaType: string; path: string }> {
+	if (mediaType !== "image/avif") {
+		return { bytes, mediaType, path };
+	}
+	// Many model providers reject AVIF inline images; transcode once before writing into the sandbox.
+	const pngBytes = await sharp(bytes, SHARP_DECODE_OPTIONS).png().toBuffer();
+	const pngPath = /\.avif$/iu.test(path)
+		? path.replace(/\.avif$/iu, ".png")
+		: `${path}.png`;
+	return { bytes: pngBytes, mediaType: "image/png", path: pngPath };
+}
+
+/**
+ * Extracts text for non-image attachments and documents. Treats empty or
+ * whitespace-only PDF output (scanned or image-only PDFs) as an extraction
+ * failure so the sandbox never holds a misleading 0-byte `.txt` file.
+ */
+async function extractSandboxAttachmentText(
+	context: Pick<AnswerCopyContext, "logger" | "turnId">,
+	bytes: Uint8Array,
+	mediaType: string,
+	kind: ReturnType<typeof attachmentKindOf>,
+): Promise<string | null> {
+	if (kind !== "pdf" && kind !== "document") {
+		return null;
+	}
+	const extracted = await extractAttachmentText(bytes, mediaType);
+	if ("error" in extracted) {
+		context.logger.warn("builder-turn.attachment-text-failed", {
+			mediaType,
+			turnId: context.turnId,
+		});
+		return null;
+	}
+	// A scanned or image-only PDF yields empty or whitespace-only text; skip writing a 0-byte `.txt`.
+	if (kind === "pdf" && extracted.text.trim() === "") {
+		context.logger.warn("builder-turn.attachment-text-failed", {
+			mediaType,
+			reason: "empty_pdf_text",
+			turnId: context.turnId,
+		});
+		return null;
+	}
+	return extracted.text;
+}
+
+/**
  * Copies the answer files of one `ask_user` result into the sandbox, one
- * by one, and sets each `path`. A file that cannot be read, is too big, or
- * fails the write keeps `path: null`; the agent still gets its URL.
+ * by one, and sets each `path` (and normalized `mediaType` for AVIF). A file
+ * that cannot be read, is too big, or fails the write keeps `path: null`;
+ * the agent still gets its URL.
  */
 async function copyAnswerFiles(
 	context: AnswerCopyContext,
@@ -3612,27 +3863,36 @@ async function copyAnswerFiles(
 	for (const answer of output.answers) {
 		const files: AskUserHostToolOutput["answers"][number]["files"] = [];
 		for (const file of answer.files) {
-			files.push({ ...file, path: await copyAnswerFile(context, file.url) });
+			const copied = await copyAnswerFile(context, file.url, file.mediaType);
+			files.push({
+				...file,
+				mediaType: copied.mediaType,
+				path: copied.path,
+			});
 		}
 		answers.push({ ...answer, files });
 	}
 	return { answers };
 }
 
-/** One answer file into `public/uploads/`; the project-relative path, or null. */
+/**
+ * Copies one answer file into `public/uploads/`, transcodes AVIF to PNG, and
+ * writes `<file>.txt` next to non-image documents when text extraction succeeds.
+ */
 async function copyAnswerFile(
 	context: AnswerCopyContext,
 	url: string,
-): Promise<string | null> {
+	mediaType: string,
+): Promise<{ mediaType: string; path: string | null }> {
 	const { logger, turnId } = context;
-	const path = uploadCopyPath(url);
-	if (path === null) {
+	const rawPath = uploadCopyPath(url);
+	if (rawPath === null) {
 		logger.warn("builder-turn.answer-file-skipped", {
 			reason: "not an upload url",
 			turnId,
 			url,
 		});
-		return null;
+		return { mediaType, path: null };
 	}
 	try {
 		const bytes = await context.readUpload(url);
@@ -3642,15 +3902,31 @@ async function copyAnswerFile(
 				turnId,
 				url,
 			});
-			return null;
+			return { mediaType, path: null };
 		}
+		const normalized = await normalizeAttachmentBytes(
+			bytes,
+			mediaType,
+			rawPath,
+		);
+		const fullPath = posix.join(context.sandbox.workspaceDir, normalized.path);
+		const kind = attachmentKindOf(normalized.mediaType);
+		const extractedText = await extractSandboxAttachmentText(
+			context,
+			normalized.bytes,
+			normalized.mediaType,
+			kind,
+		);
 		await context.sandbox.writeFiles([
 			{
-				content: bytes,
-				path: posix.join(context.sandbox.workspaceDir, path),
+				content: normalized.bytes,
+				path: fullPath,
 			},
+			...(extractedText === null
+				? []
+				: [{ content: extractedText, path: `${fullPath}.txt` }]),
 		]);
-		return path;
+		return { mediaType: normalized.mediaType, path: normalized.path };
 	} catch (error) {
 		// The answer still reaches the agent with the URL; only the copy fails.
 		logger.warn("builder-turn.answer-file-copy-failed", {
@@ -3658,15 +3934,16 @@ async function copyAnswerFile(
 			turnId,
 			url,
 		});
-		return null;
+		return { mediaType, path: null };
 	}
 }
 
 /**
  * Copies the composer attachments into the sandbox, in parallel, under
- * ATTACHMENT_COPY_ROOT_DIR. Images and documents get a copy; documents and
- * PDFs also get their extracted text next to it as `<file>.txt`. Video,
- * audio, and unknown types stay URL-only. A failed copy keeps the URL line.
+ * ATTACHMENT_COPY_ROOT_DIR. Images and documents get a copy (AVIF transcoded
+ * to PNG); documents and PDFs also get their extracted text next to it as
+ * `<file>.txt`. Video, audio, and unknown types stay URL-only. A failed copy
+ * keeps the URL line.
  */
 async function copyComposerAttachments(
 	context: AnswerCopyContext,
@@ -3696,8 +3973,8 @@ async function copyComposerAttachments(
 				return urlOnly;
 			};
 			// Security check: only the sanitized upload name reaches the sandbox path.
-			const path = uploadCopyPath(file.url, folder);
-			if (path === null) {
+			const rawPath = uploadCopyPath(file.url, folder);
+			if (rawPath === null) {
 				return warn("not an upload url");
 			}
 			try {
@@ -3705,26 +3982,31 @@ async function copyComposerAttachments(
 				if (bytes === null || bytes.byteLength > ANSWER_FILE_MAX_BYTES) {
 					return warn(bytes === null ? "no upload object" : "file too big");
 				}
-				const extracted =
-					kind === "image"
-						? null
-						: await extractAttachmentText(bytes, file.mediaType);
-				if (extracted !== null && "error" in extracted) {
-					// The copy still goes in; the prompt says that the text is missing.
-					context.logger.warn("builder-turn.attachment-text-failed", {
-						mediaType: file.mediaType,
-						turnId: context.turnId,
-					});
-				}
+				const normalized = await normalizeAttachmentBytes(
+					bytes,
+					file.mediaType,
+					rawPath,
+				);
+				const extractedText = await extractSandboxAttachmentText(
+					context,
+					normalized.bytes,
+					normalized.mediaType,
+					kind,
+				);
 				const textFile =
-					extracted !== null && "text" in extracted
-						? { content: extracted.text, path: `${path}.txt` }
+					extractedText !== null
+						? { content: extractedText, path: `${normalized.path}.txt` }
 						: null;
 				await context.sandbox.writeFiles([
-					{ content: bytes, path },
+					{ content: normalized.bytes, path: normalized.path },
 					...(textFile === null ? [] : [textFile]),
 				]);
-				return { ...urlOnly, path, textPath: textFile?.path ?? null };
+				return {
+					...urlOnly,
+					mediaType: normalized.mediaType,
+					path: normalized.path,
+					textPath: textFile?.path ?? null,
+				};
 			} catch (error) {
 				// The turn goes on: the agent still gets the URL of the file.
 				context.logger.warn("builder-turn.attachment-copy-failed", {

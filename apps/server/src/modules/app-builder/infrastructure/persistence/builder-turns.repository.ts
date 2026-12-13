@@ -57,6 +57,17 @@ export type BuilderTurnRow = typeof builderTurns.$inferSelect;
 /** The process that owns a turn run; see `builderTurnRunner` in the schema. */
 export type BuilderTurnRunner = BuilderTurnRow["runner"];
 
+/** Page size for cursor-paged active-turn reconciliation queries. */
+export const RECONCILE_ACTIVE_PAGE_SIZE = 100;
+
+/** Cursor of the last row returned by a paged active-turn query, ordered by `(createdAt, id)`. */
+export type ActiveTurnCursor = {
+	/** `created_at` of the last row on the previous page. */
+	createdAt: Date;
+	/** `id` of the last row on the previous page, tie-breaker for equal timestamps. */
+	id: string;
+};
+
 // The card parts that pause a turn. The builder-turn task writes them into the assistant message.
 const turnCardPartSchema = z.discriminatedUnion("type", [
 	turnQuestionDataPartSchema,
@@ -383,9 +394,9 @@ export class BuilderTurnsRepository {
 
 	/**
 	 * The oldest row of a project paused on a user answer (`data-question`
-	 * or `data-approval` card), or null. The API reads it to block a new
-	 * turn with a 409 while an approval card waits. The task moves it to
-	 * `succeeded` when the answer turn starts.
+	 * or `data-approval` card) whose chat still exists, or null. The API
+	 * reads it to block a new turn with a 409 while an approval card waits.
+	 * The task moves it to `succeeded` when the answer turn starts.
 	 */
 	async findWaitingForUser(projectId: string): Promise<BuilderTurnRow | null> {
 		const [row] = await this.db
@@ -398,6 +409,8 @@ export class BuilderTurnsRepository {
 						"waiting_for_answer",
 						"waiting_for_approval",
 					]),
+					// Deleting a chat nulls `chat_id`; an orphan paused card must not brick the project.
+					sql`${builderTurns.chatId} is not null`,
 				),
 			)
 			.orderBy(asc(builderTurns.turnNumber))
@@ -502,40 +515,65 @@ export class BuilderTurnsRepository {
 	}
 
 	/**
-	 * Host-owned rows that still hold the project slot. The host reads them
-	 * at its start and on its recovery timer to find turns with no live owner.
+	 * Host-owned rows that still hold the project slot, oldest first.
+	 * Without `olderThan`, the host recovery sweep reads every live row.
+	 * With `olderThan`, `reconcile-builder-turns` pages rows older than that
+	 * cutoff with `cursor`, up to `RECONCILE_ACTIVE_PAGE_SIZE` per page.
 	 */
-	async findHostOwnedActive(): Promise<BuilderTurnRow[]> {
-		return this.db
+	async findHostOwnedActive(
+		olderThan?: Date,
+		cursor?: ActiveTurnCursor,
+	): Promise<BuilderTurnRow[]> {
+		const predicates = [
+			eq(builderTurns.runner, "host"),
+			inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
+		];
+		if (olderThan !== undefined) {
+			predicates.push(
+				sql`coalesce(${builderTurns.startedAt}, ${builderTurns.createdAt}) < ${olderThan.toISOString()}::timestamptz`,
+			);
+		}
+		if (cursor !== undefined) {
+			predicates.push(
+				sql`(${builderTurns.createdAt}, ${builderTurns.id}) > (${cursor.createdAt.toISOString()}::timestamptz, ${cursor.id})`,
+			);
+		}
+		const query = this.db
 			.select()
 			.from(builderTurns)
-			.where(
-				and(
-					eq(builderTurns.runner, "host"),
-					inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
-				),
-			);
+			.where(and(...predicates))
+			.orderBy(asc(builderTurns.createdAt), asc(builderTurns.id));
+		return olderThan === undefined && cursor === undefined
+			? query
+			: query.limit(RECONCILE_ACTIVE_PAGE_SIZE);
 	}
 
 	/**
 	 * Trigger-owned rows that hold the project slot since before `olderThan`,
-	 * oldest first. `reconcile-builder-turns` reads them to end turns whose
-	 * run died. The age counts from the claim, or from the create.
+	 * oldest first, up to `RECONCILE_ACTIVE_PAGE_SIZE` per page.
+	 * `reconcile-builder-turns` pages through them with `cursor` to end turns
+	 * whose run died. The age counts from the claim, or from the create.
 	 */
-	async findTriggerOwnedActive(olderThan: Date): Promise<BuilderTurnRow[]> {
-		// LIMIT: 100 rows per sweep, one run read each. Upgrade: page with a cursor.
+	async findTriggerOwnedActive(
+		olderThan: Date,
+		cursor?: ActiveTurnCursor,
+	): Promise<BuilderTurnRow[]> {
+		const predicates = [
+			eq(builderTurns.runner, "trigger"),
+			inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
+			sql`coalesce(${builderTurns.startedAt}, ${builderTurns.createdAt}) < ${olderThan.toISOString()}::timestamptz`,
+		];
+		if (cursor !== undefined) {
+			predicates.push(
+				sql`(${builderTurns.createdAt}, ${builderTurns.id}) > (${cursor.createdAt.toISOString()}::timestamptz, ${cursor.id})`,
+			);
+		}
 		return this.db
 			.select()
 			.from(builderTurns)
-			.where(
-				and(
-					eq(builderTurns.runner, "trigger"),
-					inArray(builderTurns.status, [...PROJECT_ACTIVE_TURN_STATUSES]),
-					sql`coalesce(${builderTurns.startedAt}, ${builderTurns.createdAt}) < ${olderThan.toISOString()}::timestamptz`,
-				),
-			)
-			.orderBy(asc(builderTurns.createdAt))
-			.limit(100);
+			.where(and(...predicates))
+			.orderBy(asc(builderTurns.createdAt), asc(builderTurns.id))
+			.limit(RECONCILE_ACTIVE_PAGE_SIZE);
 	}
 
 	/**

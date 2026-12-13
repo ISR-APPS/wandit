@@ -123,13 +123,13 @@ describe("createWebSearchTool", () => {
 		expect(metering.refund).not.toHaveBeenCalled();
 	});
 
-	// Vendor rule: the Exa cost plus 20 percent. Without a cost, the documented price of the returned pages plus 20 percent.
+	// Vendor rule: the Exa cost plus 30 percent. Without a cost, the documented price of the returned pages plus 30 percent.
 	it.each([
-		// $0.009 is 9,000 USD micros. 9,000 x 1.2 / 1,000 rounds up to 11 cc.
-		{ costDollars: { total: 0.009 }, costUsdMicros: 9_000, finalCredits: 11 },
-		// The agent asks for 5 results and gets 1: $0.007 for the search and 1 x $0.001, so 8,000 USD micros and 10 cc.
-		{ costDollars: undefined, costUsdMicros: null, finalCredits: 10 },
-		{ costDollars: { total: 0 }, costUsdMicros: 0, finalCredits: 10 },
+		// $0.009 is 9,000 USD micros. 9,000 x 1.3 / 1,000 rounds up to 12 cc.
+		{ costDollars: { total: 0.009 }, costUsdMicros: 9_000, finalCredits: 12 },
+		// The agent asks for 5 results and gets 1: $0.007 for the search and 1 x $0.001, so 8,000 USD micros and 11 cc.
+		{ costDollars: undefined, costUsdMicros: null, finalCredits: 11 },
+		{ costDollars: { total: 0 }, costUsdMicros: 0, finalCredits: 11 },
 	])("settles the child at $finalCredits cc for an Exa cost of $costUsdMicros", async ({
 		costDollars,
 		costUsdMicros,
@@ -207,12 +207,12 @@ describe("createWebSearchTool", () => {
 			expect.anything(),
 			expect.objectContaining({ credits: DEEP_WEB_SEARCH_CREDITS }),
 		);
-		// No Exa cost: $0.012 for the deep search and 1 returned page x $0.001, so 13,000 USD micros and 16 cc.
+		// No Exa cost: $0.012 for the deep search and 1 returned page x $0.001, so 13,000 USD micros and 17 cc.
 		expect(metering.settle).toHaveBeenCalledWith(
 			"evt_child_1",
 			expect.objectContaining({
-				finalCredits: 16,
-				pricingSnapshot: expect.objectContaining({ creditsPerUnit: 16 }),
+				finalCredits: 17,
+				pricingSnapshot: expect.objectContaining({ creditsPerUnit: 17 }),
 			}),
 		);
 	});

@@ -54,14 +54,14 @@ describe("assembleCostCheckRow", () => {
 		},
 		{
 			name: "a vendor charge at cost plus the markup",
-			row: { operation: "web_search", costUsdMicros: 10_000, chargedCenti: 12 },
-			marginPct: 16.7,
+			row: { operation: "web_search", costUsdMicros: 10_000, chargedCenti: 13 },
+			marginPct: 23.1,
 			flags: [],
 		},
 		{
 			name: "a vendor charge below cost plus the markup",
-			row: { operation: "web_search", costUsdMicros: 10_000, chargedCenti: 11 },
-			marginPct: 9.1,
+			row: { operation: "web_search", costUsdMicros: 10_000, chargedCenti: 12 },
+			marginPct: 16.7,
 			flags: ["below_markup"],
 		},
 		{

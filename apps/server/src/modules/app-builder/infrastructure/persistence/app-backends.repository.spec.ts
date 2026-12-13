@@ -753,3 +753,72 @@ describe("AppBackendsRepository.countActiveForOwner", () => {
 		expect(predicate.params[0]).toBe("org-1");
 	});
 });
+
+describe("AppBackendsRepository.listUnpublishedIdleCandidates", () => {
+	function setupIdleList(
+		rows: {
+			id: string;
+			organizationId: string | null;
+			projectId: string;
+			ref: string | null;
+			userId: string;
+		}[],
+	) {
+		const limit = vi.fn(async () => rows);
+		const where = vi.fn((_predicate: SQL | undefined) => ({ limit }));
+		const innerJoin = vi.fn(
+			(_table: typeof projects, _on: SQL | undefined) => ({
+				where,
+			}),
+		);
+		const from = vi.fn(() => ({ innerJoin }));
+		const select = vi.fn(() => ({ from }));
+		// SAFETY: `Object.create` yields `any`; the stub exposes only the
+		// select chain the repository method under test calls.
+		const db = Object.assign(Object.create(null), { select }) as Database;
+		return { limit, repository: new AppBackendsRepository(db), where };
+	}
+
+	it("excludes published apps, live turns, and recently active sandboxes", async () => {
+		const cutoff = new Date("2030-06-01T11:00:00Z");
+		const { limit, repository, where } = setupIdleList([
+			{
+				id: "b-1",
+				organizationId: null,
+				projectId: "proj-1",
+				ref: "ref-1234567890123456",
+				userId: "user-1",
+			},
+			{
+				id: "b-2",
+				organizationId: null,
+				projectId: "proj-2",
+				ref: null,
+				userId: "user-1",
+			},
+		]);
+
+		const rows = await repository.listUnpublishedIdleCandidates(cutoff, 50);
+
+		expect(rows).toEqual([
+			{
+				id: "b-1",
+				organizationId: null,
+				projectId: "proj-1",
+				ref: "ref-1234567890123456",
+				userId: "user-1",
+			},
+		]);
+		expect(limit).toHaveBeenCalledWith(50);
+		const predicate = compile(where.mock.calls[0]?.[0]);
+		expect(predicate.sql).toContain('"app_backends"."status" = $1');
+		expect(predicate.sql).toContain('not exists (select 1 from "deployments"');
+		expect(predicate.sql).toContain(
+			'not exists (select 1 from "builder_turns"',
+		);
+		expect(predicate.sql).toContain(
+			'not exists (select 1 from "sandbox_sessions"',
+		);
+		expect(predicate.params).toContain(cutoff);
+	});
+});

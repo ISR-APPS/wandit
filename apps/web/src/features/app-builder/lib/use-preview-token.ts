@@ -1,29 +1,51 @@
 /**
  * Mints and renews the signed preview URL of the running sandbox
  * through `GET /api/v2/projects/:id/preview-token`. PreviewPanel calls
- * it; `refresh` and `markNotRunning` are for the preview message
- * bridge (WANDIT-173). On `SANDBOX_NOT_RUNNING` it polls until a mint
- * succeeds.
+ * it; `refresh`, `retry`, and `markNotRunning` serve the preview bridge
+ * and manual retry triggers. Consecutive waking, 503, and 429 retries use
+ * capped exponential backoff to avoid 429 storms when a sandbox is down.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getApiErrorMessage, isApiClientError } from "@/lib/api-client";
+import {
+	getApiErrorMessage,
+	getGenericApiErrorMessage,
+	isApiClientError,
+} from "@/lib/api-client";
 import { getPreviewToken } from "../api/app-builder.services";
 
 /** Lead before `expiresAt` at which the next mint fires, ms. The token lives 15 minutes; one minute of lead keeps the frame alive across the swap. */
 const TOKEN_REFRESH_LEAD_MS = 60_000;
 
-/** Delay between two mints while the sandbox starts, ms. The route is rate limited at 30 requests per user per minute. */
-const SANDBOX_POLL_MS = 3_000;
+/** Minimum delay before a scheduled renewal fires when client clock runs ahead, ms. */
+const MIN_REFRESH_DELAY_MS = 3_000;
 
 /**
- * Delay before the next mint after a 429, or after a failed re-mint while the
- * token still lives, ms. Two waking tabs poll 40 times per minute, above the
- * 30 of the rate limit. A 10 s wait tries again at most 6 times before the
- * 60 s window resets.
+ * Exponential backoff delays between consecutive waking or transient-error retries, ms.
+ * Five retries cap the loop at 6 attempts over ~60 s so a dead sandbox causes no 429 storm.
+ */
+const RETRY_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
+
+/**
+ * Minimum delay before the next mint after a 429, or after a failed re-mint while the
+ * token still lives, ms. Keeps waking tabs below the 30 requests per minute rate limit.
  */
 const MINT_RETRY_MS = 10_000;
+
+/**
+ * Time a minted preview must stay live before a `markNotRunning` report counts as a
+ * fresh wake rather than a repeated proxy 503 loop, ms.
+ */
+const HEALTHY_PREVIEW_MS = 60_000;
+
+/** True when a failed mint means the sandbox or preview upstream is temporarily unavailable. */
+function isWakingOrUnavailableError(error: unknown): boolean {
+	return (
+		isApiClientError(error) &&
+		(error.code === "SANDBOX_NOT_RUNNING" || error.statusCode === 503)
+	);
+}
 
 /**
  * The render state of the preview iframe. `previewUrl` stays null until
@@ -52,11 +74,13 @@ export type PreviewTokenDeps = {
 	getPreviewToken: typeof getPreviewToken;
 };
 
-/** Return of `usePreviewToken`: the render state plus the two bridge commands. */
+/** Return of `usePreviewToken`: the render state plus the bridge and retry commands. */
 export type UsePreviewToken = PreviewTokenState & {
-	/** Mints a token now. The preview bridge and the retry button call it. A token-expired report on a fresh token shows the blocked state instead of minting. */
+	/** Mints a token now and resets the retry cap. The preview bridge and the retry button call it. A token-expired report on a fresh token shows the blocked state instead of minting. */
 	refresh: () => void;
-	/** Enters the waking state and starts the poll. The preview bridge calls it on a dead-sandbox report. */
+	/** Resets the retry cap and blocked state, then mints immediately. Use for explicit user retries or turn changes. */
+	retry: () => void;
+	/** Enters the waking state and schedules a backed-off poll. Stops with an error after consecutive proxy 503 reports hit the cap. */
 	markNotRunning: () => void;
 };
 
@@ -70,17 +94,17 @@ const INITIAL_STATE: PreviewTokenState = {
 };
 
 /**
- * Mints a token on mount and on every `reloadKey` change. A reload mints
- * a new token; the new iframe src reloads the frame. A success schedules
- * the next mint at `expiresAt - 1 min`. A `SANDBOX_NOT_RUNNING` answer
- * polls every 3 s. A 429, or a failed re-mint while the token lives, keeps
- * the screen and mints again in 10 s. Any other error shows the retry
- * state. After a blocked frame, every mint shows `blocked` until the next
- * `reloadKey` change.
+ * Mints a token on mount and on every `reloadKey` change. A reload resets the
+ * retry cap and mints a new token; the new iframe src reloads the frame. A
+ * success schedules the next mint at `expiresAt - 1 min`. `SANDBOX_NOT_RUNNING`,
+ * HTTP 503, and 429 responses retry with exponential backoff up to 5 times,
+ * then stop in the `error` state. A failed re-mint while the current token
+ * still lives keeps the frame and retries every 10 s until expiry. After a
+ * blocked frame, every mint shows `blocked` until `retry` or `reloadKey` changes.
  */
 export function usePreviewToken(
 	projectId: string,
-	/** Bump from the reload button. Every change mints a new token. */
+	/** Bump from the reload button or turn change. Every change resets retries and mints a new token. */
 	reloadKey: number,
 	deps: PreviewTokenDeps = defaultDeps,
 ): UsePreviewToken {
@@ -90,6 +114,12 @@ export function usePreviewToken(
 	const generationRef = useRef(0);
 	// Expiry of the last minted token, ms since epoch. Null after a waking or failed mint.
 	const expiresAtMsRef = useRef<number | null>(null);
+	// Timestamp of the last successful mint, ms since epoch. Used to detect repeated proxy 503 loops.
+	const lastMintAtMsRef = useRef<number | null>(null);
+	// Consecutive failed mint retries (waking, 503, 429). Reset on success, retry, or reloadKey change.
+	const mintRetryCountRef = useRef(0);
+	// Consecutive proxy `not-running` reports without a healthy preview window.
+	const notRunningCountRef = useRef(0);
 	// True after a token-expired report on a fresh token: the proxy answers 401 to a live token in the frame.
 	// Then the frame claims are gone, or an `r-` host lost its cookie. No frame mounts again until a reload.
 	const isFrameBlockedRef = useRef(false);
@@ -115,6 +145,8 @@ export function usePreviewToken(
 					if (generation !== generationRef.current) {
 						return;
 					}
+					mintRetryCountRef.current = 0;
+					lastMintAtMsRef.current = Date.now();
 					expiresAtMsRef.current = Date.parse(token.expiresAt);
 					setState({
 						status: isFrameBlockedRef.current ? "blocked" : "ready",
@@ -125,10 +157,10 @@ export function usePreviewToken(
 					// LIMIT: the frame reloads on every re-mint. Upgrade: renew the frame claims on the proxy without a reload.
 					timerIdRef.current = setTimeout(
 						mintToken,
-						// A client clock ahead of the server gives a delay under 0; the poll interval is the floor.
+						// A client clock ahead of the server gives a delay under 0; the refresh floor prevents tight loops.
 						Math.max(
 							Date.parse(token.expiresAt) - Date.now() - TOKEN_REFRESH_LEAD_MS,
-							SANDBOX_POLL_MS,
+							MIN_REFRESH_DELAY_MS,
 						),
 					);
 				})
@@ -136,25 +168,38 @@ export function usePreviewToken(
 					if (generation !== generationRef.current) {
 						return;
 					}
-					// No sandbox runs yet: show the waking state and keep polling.
-					if (isApiClientError(error) && error.code === "SANDBOX_NOT_RUNNING") {
+					// Sandbox starting or upstream 503: back off exponentially and stop once retries exhaust.
+					if (isWakingOrUnavailableError(error)) {
 						expiresAtMsRef.current = null;
-						setState({
-							status: "waking",
-							previewUrl: null,
-							tabUrl: null,
-							errorText: null,
-						});
-						timerIdRef.current = setTimeout(mintToken, SANDBOX_POLL_MS);
-						return;
+						const delay = RETRY_BACKOFF_MS[mintRetryCountRef.current];
+						if (delay !== undefined) {
+							mintRetryCountRef.current += 1;
+							setState({
+								status: "waking",
+								previewUrl: null,
+								tabUrl: null,
+								errorText: null,
+							});
+							timerIdRef.current = setTimeout(mintToken, delay);
+							return;
+						}
 					}
-					// A 429 keeps the waking, ready, or blocked screen. A failed
-					// re-mint keeps the frame while its token still lives.
+					// A 429 keeps the current screen and backs off, capped to prevent infinite retry storms.
+					if (isApiClientError(error) && error.code === "RATE_LIMITED") {
+						const backoff = RETRY_BACKOFF_MS[mintRetryCountRef.current];
+						if (backoff !== undefined) {
+							mintRetryCountRef.current += 1;
+							console.warn("Preview token mint failed, retrying", error);
+							timerIdRef.current = setTimeout(
+								mintToken,
+								Math.max(MINT_RETRY_MS, backoff),
+							);
+							return;
+						}
+					}
+					// A failed re-mint keeps the frame while its token still lives; expiry naturally caps the retries.
 					const expiresAtMs = expiresAtMsRef.current;
-					if (
-						(isApiClientError(error) && error.code === "RATE_LIMITED") ||
-						(expiresAtMs !== null && expiresAtMs > Date.now())
-					) {
+					if (expiresAtMs !== null && expiresAtMs > Date.now()) {
 						console.warn("Preview token mint failed, retrying", error);
 						timerIdRef.current = setTimeout(mintToken, MINT_RETRY_MS);
 						return;
@@ -176,21 +221,42 @@ export function usePreviewToken(
 		expiresAtMsRef.current = null;
 		// In-flight mints lose the race with the new poll run.
 		generationRef.current += 1;
+		// A preview that ran past the healthy window went to sleep normally, not in a 503 crash loop.
+		if (
+			lastMintAtMsRef.current !== null &&
+			Date.now() - lastMintAtMsRef.current >= HEALTHY_PREVIEW_MS
+		) {
+			notRunningCountRef.current = 0;
+		}
+		const delay = RETRY_BACKOFF_MS[notRunningCountRef.current];
+		// Stop after consecutive proxy 503 reports exhaust the backoff schedule to prevent a 429 storm.
+		if (delay === undefined) {
+			setState({
+				status: "error",
+				previewUrl: null,
+				tabUrl: null,
+				errorText: getGenericApiErrorMessage(),
+			});
+			return;
+		}
+		notRunningCountRef.current += 1;
 		setState({
 			status: "waking",
 			previewUrl: null,
 			tabUrl: null,
 			errorText: null,
 		});
-		// LIMIT: a proxy 503 on a running row re-mints every 3 s. Upgrade: wait the retry-after of the proxy, or back off after two reports.
-		timerIdRef.current = setTimeout(mint, SANDBOX_POLL_MS);
+		timerIdRef.current = setTimeout(mint, delay);
 	}, [clearTimer, mint]);
 
-	// A reload mints a new token: every reloadKey change re-runs this effect.
+	// A reload or project switch resets the retry cap and mints a fresh token.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey is an intentional re-mint trigger
 	useEffect(() => {
 		// A reload tries the frame again: the new `?wt=` stores the frame claims again, or the report was wrong.
 		isFrameBlockedRef.current = false;
+		mintRetryCountRef.current = 0;
+		notRunningCountRef.current = 0;
+		lastMintAtMsRef.current = null;
 		mint();
 		return () => {
 			// In-flight answers of this run must not update a newer run.
@@ -223,8 +289,20 @@ export function usePreviewToken(
 			setState((current) => ({ ...current, status: "blocked" }));
 			return;
 		}
+		// Manual retry or real expiry starts a fresh retry budget.
+		mintRetryCountRef.current = 0;
+		notRunningCountRef.current = 0;
 		mint();
 	}, [mint]);
 
-	return { ...state, refresh, markNotRunning };
+	const retry = useCallback(() => {
+		// Explicit retry clears both the retry cap and any previous blocked-frame flag.
+		isFrameBlockedRef.current = false;
+		mintRetryCountRef.current = 0;
+		notRunningCountRef.current = 0;
+		lastMintAtMsRef.current = null;
+		mint();
+	}, [mint]);
+
+	return { ...state, refresh, retry, markNotRunning };
 }

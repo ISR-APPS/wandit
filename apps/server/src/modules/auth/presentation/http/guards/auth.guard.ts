@@ -38,12 +38,36 @@ import type { MaybeAuthenticatedRequest } from "../types/authenticated-request";
 
 // How stale `user.last_seen_at` may get before the next request refreshes it.
 const LAST_SEEN_THROTTLE_MINUTES = 5;
+// Unit conversion: 5 minutes in milliseconds for the in-memory throttle cache.
+const LAST_SEEN_THROTTLE_MS = LAST_SEEN_THROTTLE_MINUTES * 60_000;
+// Upper bound on cached user ids per API process.
+const LAST_SEEN_CACHE_MAX_ENTRIES = 10_000;
+
+// High-frequency polling endpoints must not trigger `last_seen_at` updates.
+function isLastSeenPollingRequest(
+	request: Pick<MaybeAuthenticatedRequest, "method" | "routeOptions" | "url">,
+): boolean {
+	if (request.method?.toUpperCase() !== "GET") {
+		return false;
+	}
+	const rawPath = request.routeOptions?.url ?? request.url ?? "";
+	const [path = ""] = rawPath.split(/[?#]/, 1);
+	const normalized =
+		path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+	return (
+		normalized.endsWith("/turns/active") ||
+		normalized.endsWith("/preview-token")
+	);
+}
 
 // `@Injectable()` lets Nest create this class and pass its dependencies into the
 // constructor. A guard returns true to continue or throws to stop the request.
 @Injectable()
 export class AuthGuard implements CanActivate {
 	private readonly logger = new Logger(AuthGuard.name);
+	// Cache: skips redundant Postgres UPDATE calls within the 5-minute throttle window.
+	// LIMIT: 10,000 cached user ids per API process. Upgrade: move throttle to Redis when process count grows.
+	private readonly lastSeenCache = new Map<string, number>();
 
 	constructor(
 		// Injection tokens keep the two Better Auth instances explicit. Reflector
@@ -98,7 +122,9 @@ export class AuthGuard implements CanActivate {
 			throw new UnauthorizedException();
 		}
 
-		this.touchLastSeen(session.user.id);
+		if (!isLastSeenPollingRequest(request)) {
+			this.touchLastSeen(session.user.id);
+		}
 		this.userActivityService.record(session.user.id, request);
 
 		// Attribute every Sentry capture on this request to the signed-in user.
@@ -121,6 +147,24 @@ export class AuthGuard implements CanActivate {
 	 * on every heartbeat.
 	 */
 	private touchLastSeen(userId: string): void {
+		const now = Date.now();
+		const lastTouchedAt = this.lastSeenCache.get(userId);
+		if (
+			lastTouchedAt !== undefined &&
+			now - lastTouchedAt < LAST_SEEN_THROTTLE_MS
+		) {
+			return;
+		}
+		// Delete first so a refreshed entry moves to the newest slot for O(1) eviction.
+		this.lastSeenCache.delete(userId);
+		if (this.lastSeenCache.size >= LAST_SEEN_CACHE_MAX_ENTRIES) {
+			const oldest = this.lastSeenCache.keys().next();
+			if (!oldest.done) {
+				this.lastSeenCache.delete(oldest.value);
+			}
+		}
+		this.lastSeenCache.set(userId, now);
+
 		void this.db
 			.execute(
 				sql`
@@ -134,6 +178,10 @@ export class AuthGuard implements CanActivate {
 				`,
 			)
 			.catch((error: unknown) => {
+				// Clear the cache slot on DB failure so the next request can retry.
+				if (this.lastSeenCache.get(userId) === now) {
+					this.lastSeenCache.delete(userId);
+				}
 				this.logger.warn(`Failed to refresh last_seen_at for ${userId}`, error);
 			});
 	}

@@ -1,3 +1,4 @@
+import type { SupabaseProjectStatus } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import type { BackendLifecycleRow } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
@@ -48,6 +49,8 @@ function setup(
 		failQuery?: boolean;
 		/** Refs whose debit throws. */
 		failDebit?: string[];
+		/** Live status answered by `getProject`; defaults to ACTIVE_HEALTHY. */
+		projectStatus?: SupabaseProjectStatus | "PAUSED";
 	} = {},
 ) {
 	const lines: { level: string; message: string }[] = [];
@@ -79,6 +82,15 @@ function setup(
 			},
 		},
 		client: {
+			getProject: async (scope: BackendRef) => {
+				apiCalls.push(`getProject:${scope.ref}`);
+				return {
+					dbHost: "db.test.supabase.co",
+					// SAFETY: test exercises non-enum "PAUSED" alongside valid enum statuses.
+					status: (options.projectStatus ??
+						"ACTIVE_HEALTHY") as SupabaseProjectStatus,
+				};
+			},
 			listFunctions: async (scope: BackendRef) => {
 				apiCalls.push(`listFunctions:${scope.ref}`);
 				return [];
@@ -132,8 +144,8 @@ describe("runBackendHostingMeter", () => {
 			}),
 		);
 		const first = {
-			// 1,440 minutes at 500 USD micros, + 20 percent at 0.10 USD per credit.
-			credits: 864,
+			// 1,440 minutes at 500 USD micros, + 30 percent at 0.10 USD per credit.
+			credits: 936,
 			idempotencyKey: "backend-hosting:ref-1:2026-11-21T00:00:00.000Z",
 			operation: "backend_hosting",
 			subject: { actorUserId: "user-1", organizationId: null },
@@ -176,7 +188,7 @@ describe("runBackendHostingMeter", () => {
 		const result = await runBackendHostingMeter(world.deps, [row(1)]);
 
 		expect(result.billed).toBe(1);
-		expect(world.recordPostpaidUsage.mock.calls[0]?.[2].credits).toBe(864);
+		expect(world.recordPostpaidUsage.mock.calls[0]?.[2].credits).toBe(936);
 		expect(world.lines).toContainEqual({
 			level: "warn",
 			message: "backend.hosting.usage-read-failed",
@@ -197,9 +209,9 @@ describe("runBackendHostingMeter", () => {
 		expect(result).toMatchObject({ billed: 1, closed: 1, failed: 0 });
 		expect(result.cursors.get("project-1")).toBeNull();
 		const usage = world.recordPostpaidUsage.mock.calls[0]?.[2];
-		// 185 minutes x 500 USD micros = 92,500, + 20 percent = 111 cc.
+		// 185 minutes x 500 USD micros = 92,500, + 30 percent = 121 cc.
 		expect(usage?.evidence.units).toBe(185);
-		expect(usage?.credits).toBe(111);
+		expect(usage?.credits).toBe(121);
 		expect(world.cursorWrites).toEqual([
 			{ from: CURSOR, mau: null, projectId: "project-1", to: null },
 		]);
@@ -219,5 +231,24 @@ describe("runBackendHostingMeter", () => {
 			level: "error",
 			message: "backend.hosting.debit-failed",
 		});
+	});
+
+	it.each([
+		"INACTIVE",
+		"PAUSED",
+		"PAUSING",
+		"GOING_DOWN",
+		"REMOVED",
+	] as const)("skips runQuery and bills 0 compute when the live project status is %s", async (projectStatus) => {
+		const world = setup({ projectStatus });
+
+		const result = await runBackendHostingMeter(world.deps, [row(1)]);
+
+		expect(result).toMatchObject({ billed: 0, failed: 0 });
+		expect(world.apiCalls).toEqual(["getProject:ref-1"]);
+		expect(world.recordPostpaidUsage).not.toHaveBeenCalled();
+		expect(world.cursorWrites).toEqual([
+			{ from: CURSOR, mau: null, projectId: "project-1", to: MIDNIGHT },
+		]);
 	});
 });

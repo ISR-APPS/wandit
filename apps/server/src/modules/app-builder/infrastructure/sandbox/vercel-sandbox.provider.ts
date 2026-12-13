@@ -52,6 +52,7 @@ import {
 	type SandboxSessionsStore,
 } from "../persistence/sandbox-sessions.repository";
 import { buildNetworkPolicy, SANDBOX_DENIED_RANGES } from "./network-policy";
+import { stripLlmProxyEnv } from "./sandbox-env";
 import { installWorkspacePackages } from "./sandbox-start";
 import { TEMPLATE_INIT, type TemplateInit } from "./template-init";
 import { TEMPLATE_PROFILES } from "./template-profiles";
@@ -360,11 +361,37 @@ function isVendorClientError(error: unknown): boolean {
 }
 
 /**
- * The waits between the boot attempts of `start`, 30 s in all. The SDK
- * retries for about 1.2 s only, and gives up at once on a Retry-After above
+ * The base waits between the boot attempts of `start`, 30 s in all before jitter.
+ * The SDK retries for about 1.2 s only, and gives up at once on a Retry-After above
  * 20 s. The vendor asks a rate-limited caller to retry shortly.
  */
 const BOOT_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000] as const;
+
+// Spreads retries across +/- 25% of the base wait to avoid a thundering herd on vendor 429/5xx.
+function jitteredRetryDelayMs(baseMs: number): number {
+	const factor = 0.75 + Math.random() * 0.5;
+	return Math.round(baseMs * factor);
+}
+
+/**
+ * Max live sandbox handles cached per provider process. Caps long-lived
+ * `harness-host` memory by evicting the least-recently-used handle.
+ */
+export const MAX_LIVE_SANDBOX_CACHE = 200;
+
+/**
+ * Builds the detached bash loop for the dev server. Uses a lockfile guard so
+ * duplicate boots exit cleanly, backs off exponentially (2 s to 60 s) on fast
+ * exits, and stops after 10 consecutive fast crashes so broken projects cannot
+ * burn sandbox CPU indefinitely.
+ */
+export function buildDevServerLoopScript(devCommand: string): string {
+	return [
+		"if command -v flock >/dev/null 2>&1; then exec 9>/tmp/wandit-dev-server.lock && flock -n 9 || exit 0; fi",
+		"fails=0; delay=2",
+		`while true; do started=$(date +%s); ${devCommand}; elapsed=$(( $(date +%s) - started )); if [ "$elapsed" -ge 10 ]; then fails=0; delay=2; else fails=$((fails + 1)); if [ "$fails" -ge 10 ]; then exit 1; fi; sleep "$delay"; delay=$((delay * 2)); if [ "$delay" -gt 60 ]; then delay=60; fi; continue; fi; sleep "$delay"; done`,
+	].join("; ");
+}
 
 /**
  * True when the workspace repository has uncommitted changes. False when it
@@ -558,9 +585,7 @@ export class VercelSandboxProvider
 {
 	readonly providerId = "vercel";
 
-	/** Project → live vendor sandbox, to skip a vendor `get` on stop/destroy. */
-	// LIMIT: one cache per process; a stale entry costs one failed vendor
-	// call. Upgrade: drop the map and always call Sandbox.get.
+	/** Project → live vendor sandbox (LRU-capped at MAX_LIVE_SANDBOX_CACHE), to skip a vendor `get` on stop/destroy. */
 	private readonly live = new Map<string, VercelSandboxInstance>();
 
 	constructor(
@@ -612,6 +637,7 @@ export class VercelSandboxProvider
 		// no row.
 		const sandbox = await this.getVendorSandbox(projectId);
 		if (sandbox?.status !== "running") {
+			this.live.delete(projectId);
 			return null;
 		}
 		// The session fails on a stop between this check and a call; it
@@ -636,6 +662,7 @@ export class VercelSandboxProvider
 		// never resumes a stopped sandbox.
 		const sandbox = await this.getVendorSandbox(projectId);
 		if (sandbox?.status !== "running") {
+			this.live.delete(projectId);
 			return;
 		}
 		const now = Date.now();
@@ -655,10 +682,12 @@ export class VercelSandboxProvider
 	async stop(projectId: string): Promise<void> {
 		const row = await this.sessions.findLiveByProjectId(projectId);
 		if (!row || row.status === "stopped") {
+			this.live.delete(projectId);
 			return;
 		}
 		const sandbox = await this.findSandbox(projectId);
 		if (!sandbox) {
+			this.live.delete(projectId);
 			// The vendor lost the sandbox: mark the row error; the next
 			// getOrCreate starts a new row.
 			await this.sessions.markError(row.id, "vendor sandbox missing at stop");
@@ -675,13 +704,15 @@ export class VercelSandboxProvider
 		} catch (error) {
 			await this.sessions.markError(row.id, errorMessage(error));
 			throw error;
+		} finally {
+			this.live.delete(projectId);
 		}
-		this.live.delete(projectId);
 	}
 
 	async destroy(projectId: string): Promise<void> {
 		const row = await this.sessions.findLiveByProjectId(projectId);
 		if (!row) {
+			this.live.delete(projectId);
 			return;
 		}
 		const sandbox = await this.findSandbox(projectId);
@@ -698,8 +729,9 @@ export class VercelSandboxProvider
 		} catch (error) {
 			await this.sessions.markError(row.id, errorMessage(error));
 			throw error;
+		} finally {
+			this.live.delete(projectId);
 		}
-		this.live.delete(projectId);
 	}
 
 	/** Not built before P6 (D13). */
@@ -842,11 +874,12 @@ export class VercelSandboxProvider
 				) {
 					throw error;
 				}
-				const delayMs = BOOT_RETRY_DELAYS_MS[attempt];
-				if (delayMs === undefined) {
+				const baseDelayMs = BOOT_RETRY_DELAYS_MS[attempt];
+				if (baseDelayMs === undefined) {
 					// The turn catch reads `code`. Without it, a vendor outage counts as our bug.
 					throw Object.assign(error, { code: "sandbox_unavailable" });
 				}
+				const delayMs = jitteredRetryDelayMs(baseDelayMs);
 				this.logger.warn("sandbox.lifecycle.boot-retry", {
 					attempt: String(attempt + 1),
 					delayMs: String(delayMs),
@@ -980,7 +1013,7 @@ export class VercelSandboxProvider
 			templateSnapshotId = null;
 			sandbox = await this.bootWithRetry(projectId, { ...bootParams, image });
 		}
-		this.live.set(projectId, sandbox);
+		this.cacheLiveSandbox(projectId, sandbox);
 		const handle = new VercelSandboxHandle(projectId, sandbox, built.policy);
 		// A start that died after the vendor call leaves a row that is not
 		// `running`. The vendor sandbox runs. This start finishes that boot
@@ -1173,11 +1206,13 @@ export class VercelSandboxProvider
 		sandbox: VercelSandboxInstance,
 		options: SandboxCreateOptions,
 	): Promise<void> {
+		// Security check: strip LLM proxy auth tokens so user dev-server code and
+		// background services never see `ANTHROPIC_AUTH_TOKEN` or proxy headers.
 		// The dev server must bind 0.0.0.0 for the vendor route to reach it;
 		// the preview host env is refreshed so a rebuilt sandbox serves its
 		// new vendor host, not a stale one.
 		const commandEnv = {
-			...options.env,
+			...stripLlmProxyEnv(options.env),
 			HOST: "0.0.0.0",
 			WANDIT_PREVIEW_HOST: this.previewHost(sandbox, options.devPort),
 			// Expo CLI reads this before `.env` and puts its host in every
@@ -1189,14 +1224,10 @@ export class VercelSandboxProvider
 					}
 				: {}),
 		};
-		// The dev server can exit while the sandbox runs. Causes are an OOM
-		// kill, a kill by the agent, or a config error. Nothing else starts it
-		// again. A second copy on the taken port exits at once. Vite has
-		// --strictPort. Expo with no terminal cannot ask for another port.
-		// LIMIT: a broken config retries every 5 s until the agent fixes it.
-		// Upgrade: back off after N fast exits.
+		// The dev server restarts on unexpected exit with a lockfile guard,
+		// exponential backoff, and a consecutive fast-crash cap.
 		await sandbox.runCommand({
-			args: ["-c", `while true; do ${options.devCommand}; sleep 5; done`],
+			args: ["-c", buildDevServerLoopScript(options.devCommand)],
 			cmd: "bash",
 			cwd: workspaceDirOf(sandbox),
 			detached: true,
@@ -1251,10 +1282,33 @@ export class VercelSandboxProvider
 		}
 	}
 
+	// Inserts or refreshes `projectId` in the LRU-capped live cache and evicts the oldest entry past the cap.
+	private cacheLiveSandbox(
+		projectId: string,
+		sandbox: VercelSandboxInstance,
+	): void {
+		this.live.delete(projectId);
+		this.live.set(projectId, sandbox);
+		while (this.live.size > MAX_LIVE_SANDBOX_CACHE) {
+			const oldest = this.live.keys().next().value;
+			if (oldest === undefined) {
+				break;
+			}
+			this.live.delete(oldest);
+		}
+	}
+
 	private async findSandbox(
 		projectId: string,
 	): Promise<VercelSandboxInstance | null> {
-		return this.live.get(projectId) ?? this.getVendorSandbox(projectId);
+		const cached = this.live.get(projectId);
+		if (cached !== undefined) {
+			// Touch entry to keep LRU order accurate.
+			this.live.delete(projectId);
+			this.live.set(projectId, cached);
+			return cached;
+		}
+		return this.getVendorSandbox(projectId);
 	}
 
 	// Always a vendor call, never a resume. Null when the vendor lost it.

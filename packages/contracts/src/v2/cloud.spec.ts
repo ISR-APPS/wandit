@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { hasTransactionControl, isDestructiveMigration } from "./backend-tools";
 import {
 	classifySql,
 	cloudBucketNameSchema,
@@ -10,6 +11,7 @@ import {
 	cloudRowsQuerySchema,
 	cloudSqlBodySchema,
 	cloudUploadUrlBodySchema,
+	stripSqlNoise,
 } from "./cloud";
 
 describe("classifySql", () => {
@@ -82,6 +84,61 @@ describe("classifySql", () => {
 	it("marks an empty or comment-only text as write", () => {
 		expect(classifySql("")).toBe("write");
 		expect(classifySql("-- nothing here")).toBe("write");
+		expect(classifySql("/* unclosed /* nested")).toBe("write");
+	});
+
+	it("tracks nested block comments so an inner close cannot hide SQL", () => {
+		// In Postgres, `/* /* */ ' */` is one nested block comment, so DROP runs.
+		const bypass = "SELECT 1; /* /* */ ' */ DROP TABLE users; -- '";
+		expect(classifySql(bypass)).toBe("write");
+		expect(isDestructiveMigration(bypass)).toBe(true);
+
+		expect(classifySql("/* /* */ */ DROP TABLE users;")).toBe("write");
+		expect(isDestructiveMigration("/* /* */ */ DROP TABLE users;")).toBe(true);
+		expect(hasTransactionControl("/* /* */ ' */ COMMIT; -- '")).toBe(true);
+
+		// Code inside the outer comment stays ignored.
+		expect(
+			classifySql("/* outer /* inner */ DROP TABLE users; */ SELECT 1"),
+		).toBe("read");
+		expect(
+			isDestructiveMigration(
+				"/* outer /* inner */ DROP TABLE users; */ CREATE TABLE ok (id int);",
+			),
+		).toBe(false);
+	});
+
+	it("handles dollar-quoted strings containing DROP and mismatched inner tags", () => {
+		expect(classifySql("SELECT $$ DROP TABLE users; $$ AS note")).toBe("read");
+		expect(classifySql("SELECT $tag$ DROP TABLE users; $tag$ AS note")).toBe(
+			"read",
+		);
+		// `$b$` does not close `$a$`; the second `$a$` closes it, exposing DROP.
+		expect(classifySql("SELECT $a$ $b$ $a$; DROP TABLE users; $b$")).toBe(
+			"write",
+		);
+		expect(
+			isDestructiveMigration(
+				"CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $fn$ SELECT 'DROP TABLE users;' $fn$;",
+			),
+		).toBe(false);
+	});
+
+	it("handles PostgreSQL E'...' escape strings with escaped quotes and backslashes", () => {
+		expect(classifySql("SELECT E'it\\'s DROP TABLE users' AS note")).toBe(
+			"read",
+		);
+		// `E'\\'` ends after the escaped backslash, so DROP runs outside the string.
+		const escapedSlash = "SELECT E'\\\\'; DROP TABLE users; -- '";
+		expect(classifySql(escapedSlash)).toBe("write");
+		expect(isDestructiveMigration(escapedSlash)).toBe(true);
+		// `E'it\''` escapes the first quote and closes on the second quote.
+		expect(classifySql("SELECT E'it\\''; DROP TABLE users; -- '")).toBe(
+			"write",
+		);
+		expect(stripSqlNoise("SELECT E'a\\'b' FROM t").trim()).toBe(
+			"SELECT   FROM t",
+		);
 	});
 });
 

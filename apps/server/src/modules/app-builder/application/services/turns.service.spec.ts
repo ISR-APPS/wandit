@@ -17,6 +17,7 @@ import type { CreditsService } from "../../../credits/application/services/credi
 import type { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import type { AiUsageEvent } from "../../../metering/domain/metering";
+import { DEFAULT_USD_MICROS_PER_CREDIT } from "../../../metering/domain/model-pricing";
 import {
 	type ProjectScope,
 	projectScopeFrom,
@@ -36,6 +37,10 @@ import type {
 	BuilderTurnRow,
 	BuilderTurnsRepository,
 } from "../../infrastructure/persistence/builder-turns.repository";
+import type {
+	LlmProxyRequestsRepository,
+	LlmProxyTurnSum,
+} from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import type { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import { FakeLlmSpendCounters } from "../../infrastructure/redis/fake-llm-spend-counters";
 import { FakeTurnLock } from "../../infrastructure/redis/fake-turn-lock";
@@ -192,6 +197,9 @@ function setup(
 		promoteOldestWaiting: vi.fn<BuilderTurnsRepository["promoteOldestWaiting"]>(
 			async () => null,
 		),
+		recordUsage: vi.fn<BuilderTurnsRepository["recordUsage"]>(
+			async () => undefined,
+		),
 		setTriggerRunId: vi.fn(async () => undefined),
 		transition: vi.fn<BuilderTurnsRepository["transition"]>(async () => true),
 	};
@@ -239,12 +247,16 @@ function setup(
 		monthlySpendCredits: vi.fn<MeteringService["monthlySpendCredits"]>(
 			async () => 0,
 		),
+		reconciliationUsdMicrosPerCredit: vi.fn<
+			MeteringService["reconciliationUsdMicrosPerCredit"]
+		>(() => DEFAULT_USD_MICROS_PER_CREDIT),
 		refund: vi.fn(async () => undefined),
 		reserveWithReplay: vi.fn(async () => ({
 			event: { id: "event-1", status: "reserved" },
 			replay: "none" as const,
 			replayed: false as const,
 		})),
+		settle: vi.fn(async () => undefined),
 	};
 	const caps = {
 		findByProjectId: vi.fn<ProjectCostCapsRepository["findByProjectId"]>(
@@ -287,6 +299,19 @@ function setup(
 	const paidOwners = {
 		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
 	};
+	const proxyRows = {
+		sumByTurn: vi.fn<LlmProxyRequestsRepository["sumByTurn"]>(
+			async (): Promise<LlmProxyTurnSum> => ({
+				byModel: [],
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+				unpricedGatewayRows: 0,
+				usdMicros: 0,
+			}),
+		),
+	};
 
 	const service = new TurnsService(
 		turns as unknown as BuilderTurnsRepository,
@@ -306,6 +331,7 @@ function setup(
 		{ findBranch: vi.fn(async () => null) },
 		{ get: async () => ({ v2DisabledModels }) },
 		paidOwners,
+		proxyRows,
 	);
 
 	return {
@@ -318,6 +344,7 @@ function setup(
 		metering,
 		paidOwners,
 		projects,
+		proxyRows,
 		service,
 		sessions,
 		starter,
@@ -888,8 +915,10 @@ describe("TurnsService.create", () => {
 			"trigger down",
 		);
 
-		expect(turns.fail).toHaveBeenCalledWith(
+		expect(turns.transition).toHaveBeenCalledWith(
 			expect.any(String),
+			["queued", "waiting"],
+			"failed",
 			expect.objectContaining({ failureCode: "create_failed" }),
 		);
 		expect(metering.refund).not.toHaveBeenCalled();
@@ -1108,10 +1137,10 @@ describe("TurnsService.create", () => {
 			}),
 		).rejects.toMatchObject({ response: { code: "REQUEST_KEY_REUSED" } });
 		// This call made no row, so the refusal marks no row failed.
-		expect(turns.fail).not.toHaveBeenCalled();
+		expect(turns.transition).not.toHaveBeenCalled();
 	});
 
-	it("marks the row failed, frees the lock, and refunds when start fails", async () => {
+	it("marks the row failed via narrow CAS, frees the lock, and refunds when start fails", async () => {
 		const { lock, metering, service, starter, turns } = setup();
 		starter.start.mockRejectedValue(new Error("trigger down"));
 
@@ -1119,8 +1148,10 @@ describe("TurnsService.create", () => {
 			"trigger down",
 		);
 
-		expect(turns.fail).toHaveBeenCalledWith(
+		expect(turns.transition).toHaveBeenCalledWith(
 			expect.any(String),
+			["queued", "waiting"],
+			"failed",
 			expect.objectContaining({ failureCode: "create_failed" }),
 		);
 		expect(await lock.holder("project-1")).toBeNull();
@@ -1128,6 +1159,27 @@ describe("TurnsService.create", () => {
 			"event-1",
 			"builder_turn_create_failed",
 		);
+	});
+
+	it("refuses to overwrite a running turn, free its lock, or refund its hold when create fails after dispatch", async () => {
+		const { lock, metering, service, turns } = setup();
+		// Worker already claimed the row into `running` before `setTriggerRunId` threw.
+		turns.setTriggerRunId.mockRejectedValue(new Error("db timeout"));
+		turns.transition.mockResolvedValue(false);
+
+		await expect(service.create(SCOPE, "project-1", BODY)).rejects.toThrow(
+			"db timeout",
+		);
+
+		expect(turns.transition).toHaveBeenCalledWith(
+			expect.any(String),
+			["queued", "waiting"],
+			"failed",
+			expect.objectContaining({ failureCode: "create_failed" }),
+		);
+		expect(await lock.holder("project-1")).not.toBeNull();
+		expect(metering.refund).not.toHaveBeenCalled();
+		expect(turns.promoteOldestWaiting).not.toHaveBeenCalled();
 	});
 
 	it("lets a BuilderTurnActiveError from the unique index pass through", async () => {
@@ -1138,7 +1190,7 @@ describe("TurnsService.create", () => {
 			BuilderTurnActiveError,
 		);
 		// No row landed: only the refund runs, nothing is marked failed.
-		expect(turns.fail).not.toHaveBeenCalled();
+		expect(turns.transition).not.toHaveBeenCalled();
 		expect(metering.refund).toHaveBeenCalledWith(
 			"event-1",
 			"builder_turn_create_failed",
@@ -1320,6 +1372,28 @@ describe("TurnsService.create", () => {
 		);
 		errorLog.mockRestore();
 	});
+
+	it("skips backend provisioning for a free owner", async () => {
+		const { backends, paidOwners, service } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await service.create(SCOPE, "project-1", BODY);
+
+		expect(backends.provisionBackend).not.toHaveBeenCalled();
+	});
+
+	it("keeps backend provisioning for a free owner when BACKEND_LIMIT_OFF is true", async () => {
+		const { backends, paidOwners, service } = setup({
+			BACKEND_LIMIT_OFF: true,
+			V2_DEFAULT_MODEL: DEFAULT_MODEL,
+			V2_HARNESS: "claude-code",
+		});
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await service.create(SCOPE, "project-1", BODY);
+
+		expect(backends.provisionBackend).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("TurnsService.cancel", () => {
@@ -1473,6 +1547,64 @@ describe("TurnsService.cancel", () => {
 		expect(result.status).toBe("canceled");
 	});
 
+	it("settles real LLM spend instead of refunding when a force-canceled turn spent tokens", async () => {
+		const { metering, proxyRows, service, turnEvents, turns } = setup();
+		const row = turnRow({
+			model: DEFAULT_MODEL,
+			status: "running",
+			triggerRunId: "run-1",
+		});
+		turns.findById.mockImplementation(async () => row);
+		turns.transition.mockImplementation(async (_id, _from, to) => {
+			row.status = to;
+			return true;
+		});
+		metering.findByIdempotencyKey.mockResolvedValue(usageEvent());
+		proxyRows.sumByTurn.mockResolvedValue({
+			byModel: [
+				{
+					cacheReadTokens: 0,
+					cacheWriteTokens: 0,
+					inputTokens: 1_000,
+					model: DEFAULT_MODEL,
+					outputTokens: 500,
+					usdMicros: 35_000,
+				},
+			],
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			inputTokens: 1_000,
+			outputTokens: 500,
+			unpricedGatewayRows: 0,
+			usdMicros: 35_000,
+		});
+		turnEvents.close("run-1");
+
+		const result = await service.cancel(SCOPE, "project-1", "turn-1", IP);
+
+		expect(result.status).toBe("canceled");
+		// 35,000 micros / 35,000 micros per credit = 100 centi-credits.
+		expect(metering.settle).toHaveBeenCalledWith(
+			"event-1",
+			expect.objectContaining({
+				costUsdMicros: 35_000,
+				finalCredits: 100,
+				model: DEFAULT_MODEL,
+				pricing: "direct",
+			}),
+		);
+		expect(turns.recordUsage).toHaveBeenCalledWith("turn-1", {
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			credits: 100,
+			harness: "claude_code",
+			inputTokens: 1_000,
+			model: DEFAULT_MODEL,
+			outputTokens: 500,
+		});
+		expect(metering.refund).not.toHaveBeenCalled();
+	});
+
 	it("revokes the run's proxy token when the cancelled turn had a run", async () => {
 		const { counters, service, starter, turnEvents, turns } = setup();
 		turns.findById.mockResolvedValue(
@@ -1617,14 +1749,24 @@ describe("TurnsService.findActiveTurn / assertStreamAccess", () => {
 });
 
 describe("TurnsService.handleTurnEnded", () => {
-	it("releases the lock and promotes when the row is terminal", async () => {
-		const { lock, service, turns } = setup();
+	it("does not release the worker's project lock or promote while the worker still holds it", async () => {
+		const { lock, service, starter, turns } = setup();
 		turns.findById.mockResolvedValue(turnRow({ status: "succeeded" }));
 		await lock.acquire("project-1", "turn-1", 60_000);
 
 		await service.handleTurnEnded("project-1", "turn-1");
 
-		expect(await lock.holder("project-1")).toBeNull();
+		expect(await lock.holder("project-1")).toBe("turn-1");
+		expect(turns.promoteOldestWaiting).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
+	});
+
+	it("promotes the next waiting turn when the row is terminal and the lock is already free", async () => {
+		const { service, turns } = setup();
+		turns.findById.mockResolvedValue(turnRow({ status: "succeeded" }));
+
+		await service.handleTurnEnded("project-1", "turn-1");
+
 		expect(turns.promoteOldestWaiting).toHaveBeenCalledWith("project-1");
 	});
 

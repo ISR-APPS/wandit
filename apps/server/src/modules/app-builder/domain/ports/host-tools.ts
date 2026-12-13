@@ -39,6 +39,8 @@ export type HostToolContext = {
 	holdEventId: string | null;
 	/** Who acted and which pool pays; a paid host tool passes it to `reserve`. */
 	subject: MeteringSubject;
+	/** True when the payer holds a subscription or $10+ net top-up; false omits Exa/Firecrawl web tools. */
+	isPaidOwner?: boolean;
 	sandbox: SandboxHandle;
 	/**
 	 * `spec.mode` of the turn. `plan` gets only the tools that ask the user;

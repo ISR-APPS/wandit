@@ -5,15 +5,20 @@
  * `generate_image`, `suggest_follow_ups`, `web_search` when `EXA_API_KEY`
  * exists, `web_fetch` when `FIRECRAWL_API_KEY` exists, and `set_theme` for a
  * template with the theme system.
- * A web or mobile project adds `request_network_host`, the seven backend
+ * Non-paid owners (`isPaidOwner: false`) never receive `web_search`,
+ * `web_fetch`, `capture_site`, or `compare_clone`.
+ * A web or mobile project adds `request_network_host`, the six active backend
  * tools of WANDIT-186, and `enable_ai` of the app AI gateway; a desktop
  * project adds `add_local_migration`. A web project with the Firecrawl key
  * adds `capture_site` and `compare_clone`. A Plan Mode turn gets only
  * `ask_user`, `present_plan`, `web_search`, and `web_fetch` (each with its
  * key). A `security_scan` turn gets only the two backend reads.
- * The tools run in the task process, so platform and partner secrets stay
- * out of the sandbox.
+ * Every registered tool with `execute` runs behind a central Zod input check
+ * at the host boundary so malformed sandbox payloads fail before tool logic.
  */
+import type { ToolSet } from "ai";
+import { z } from "zod";
+
 import { supportsAppTheme } from "../../domain/app-theme-deal";
 import type {
 	HostToolContext,
@@ -31,10 +36,7 @@ import {
 	createAddLocalMigrationTool,
 } from "./add-local-migration.host-tool";
 import { ASK_USER_TOOL_NAME, createAskUserTool } from "./ask-user.host-tool";
-import {
-	createApplyDestructiveMigrationTool,
-	createApplyMigrationTool,
-} from "./backend/apply-migration.host-tool";
+import { createApplyMigrationTool } from "./backend/apply-migration.host-tool";
 import { createDeployFunctionTool } from "./backend/deploy-function.host-tool";
 import {
 	createEnableAiTool,
@@ -111,6 +113,12 @@ export type BuilderHostToolRegistryDeps = GenerateImageHostToolDeps &
 		};
 	};
 
+/** Input for `BuilderHostToolRegistry.build`, adding the optional paid-owner gate to `HostToolContext`. */
+export type BuilderHostToolContext = HostToolContext & {
+	/** False for a non-paid owner; omits Exa and Firecrawl web tools. Defaults to true. */
+	isPaidOwner?: boolean;
+};
+
 /**
  * Assembles one turn's host tools. Connector tools land in the follow-up
  * when the Nest container exists.
@@ -118,12 +126,14 @@ export type BuilderHostToolRegistryDeps = GenerateImageHostToolDeps &
 export class BuilderHostToolRegistry implements HostToolRegistry {
 	constructor(private readonly deps: BuilderHostToolRegistryDeps) {}
 
-	build(context: HostToolContext): Promise<HostToolSet> {
+	build(context: BuilderHostToolContext): Promise<HostToolSet> {
 		const { searchWeb, webPages } = this.deps;
+		// Product rule: non-paid owners cannot call Exa or Firecrawl tools.
+		const isPaidOwner = context.isPaidOwner ?? true;
 		// A search changes nothing in the project, so Plan Mode gets it too.
 		// No approval card: a search only reads, and its description names the cost.
 		const webSearch =
-			searchWeb === undefined
+			!isPaidOwner || searchWeb === undefined
 				? null
 				: {
 						approval: {
@@ -143,7 +153,7 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 		// A page read changes nothing in the project, so Plan Mode gets it too.
 		// No approval card: a read only reads, and its description names the cost.
 		const webFetch =
-			webPages === undefined
+			!isPaidOwner || webPages === undefined
 				? null
 				: {
 						approval: {
@@ -174,12 +184,15 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 					...webSearch?.approval,
 					...webFetch?.approval,
 				},
-				tools: {
-					[ASK_USER_TOOL_NAME]: createAskUserTool(),
-					[PRESENT_PLAN_TOOL_NAME]: createPresentPlanTool(),
-					...webSearch?.tools,
-					...webFetch?.tools,
-				},
+				tools: this.guardToolInputs(
+					{
+						[ASK_USER_TOOL_NAME]: createAskUserTool(),
+						[PRESENT_PLAN_TOOL_NAME]: createPresentPlanTool(),
+						...webSearch?.tools,
+						...webFetch?.tools,
+					},
+					context.projectId,
+				),
 			});
 		}
 		// A desktop app keeps its data in a local SQLite file: it has no cloud
@@ -204,10 +217,13 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 					get_advisors: "not-applicable",
 					run_sql: "not-applicable",
 				},
-				tools: {
-					get_advisors: createGetAdvisorsTool(this.deps, context),
-					run_sql: createRunSqlTool(this.deps, context),
-				},
+				tools: this.guardToolInputs(
+					{
+						get_advisors: createGetAdvisorsTool(this.deps, context),
+						run_sql: createRunSqlTool(this.deps, context),
+					},
+					context.projectId,
+				),
 			});
 		}
 		// Only a template with src/styles/theme.json has a theme to set.
@@ -217,6 +233,7 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 		// No approval card: the user asks for the clone, and the capture
 		// description names the cost.
 		const siteClone =
+			!isPaidOwner ||
 			webPages === undefined ||
 			context.framework !== TEMPLATE_PROFILES.web.framework
 				? null
@@ -263,7 +280,6 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 					: {
 							// The user must approve each new egress host before it applies.
 							request_network_host: "user-approval",
-							apply_destructive_migration: "user-approval",
 							apply_migration: "not-applicable",
 							deploy_function: "not-applicable",
 							// The user must agree that each AI call of the app spends credits.
@@ -276,53 +292,95 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 				// The theme is the user's own words; the preview shows it at once.
 				...(hasAppTheme ? { [SET_THEME_TOOL_NAME]: "not-applicable" } : {}),
 			},
-			tools: {
-				[ASK_USER_TOOL_NAME]: createAskUserTool(),
-				generate_image: createGenerateImageTool(this.deps, context),
-				[SUGGEST_FOLLOW_UPS_TOOL_NAME]: createSuggestFollowUpsTool(),
-				...webSearch?.tools,
-				...webFetch?.tools,
-				...siteClone?.tools,
-				...(isDesktop
-					? {
-							[ADD_LOCAL_MIGRATION_TOOL_NAME]: createAddLocalMigrationTool(
-								{
-									desktopMigrations: this.deps.desktopMigrations,
-									logger: this.deps.logger,
-								},
-								context,
-							),
-						}
-					: {
-							request_network_host: createRequestNetworkHostTool(
-								{
-									audit: this.deps.audit,
-									logger: this.deps.logger,
-									networkHosts: this.deps.networkHosts,
-								},
-								context,
-							),
-							apply_destructive_migration: createApplyDestructiveMigrationTool(
-								this.deps,
-								context,
-							),
-							apply_migration: createApplyMigrationTool(this.deps, context),
-							deploy_function: createDeployFunctionTool(this.deps, context),
-							enable_ai: createEnableAiTool(this.deps, context),
-							get_advisors: createGetAdvisorsTool(this.deps, context),
-							run_sql: createRunSqlTool(this.deps, context),
-							run_sql_write: createRunSqlWriteTool(this.deps, context),
-							set_secret: createSetSecretTool(this.deps, context),
-						}),
-				...(hasAppTheme
-					? {
-							[SET_THEME_TOOL_NAME]: createSetThemeTool(
-								{ logger: this.deps.logger },
-								context,
-							),
-						}
-					: {}),
-			},
+			tools: this.guardToolInputs(
+				{
+					[ASK_USER_TOOL_NAME]: createAskUserTool(),
+					generate_image: createGenerateImageTool(this.deps, context),
+					[SUGGEST_FOLLOW_UPS_TOOL_NAME]: createSuggestFollowUpsTool(),
+					...webSearch?.tools,
+					...webFetch?.tools,
+					...siteClone?.tools,
+					...(isDesktop
+						? {
+								[ADD_LOCAL_MIGRATION_TOOL_NAME]: createAddLocalMigrationTool(
+									{
+										desktopMigrations: this.deps.desktopMigrations,
+										logger: this.deps.logger,
+									},
+									context,
+								),
+							}
+						: {
+								request_network_host: createRequestNetworkHostTool(
+									{
+										audit: this.deps.audit,
+										logger: this.deps.logger,
+										networkHosts: this.deps.networkHosts,
+									},
+									context,
+								),
+								apply_migration: createApplyMigrationTool(this.deps, context),
+								deploy_function: createDeployFunctionTool(this.deps, context),
+								enable_ai: createEnableAiTool(this.deps, context),
+								get_advisors: createGetAdvisorsTool(this.deps, context),
+								run_sql: createRunSqlTool(this.deps, context),
+								run_sql_write: createRunSqlWriteTool(this.deps, context),
+								set_secret: createSetSecretTool(this.deps, context),
+							}),
+					...(hasAppTheme
+						? {
+								[SET_THEME_TOOL_NAME]: createSetThemeTool(
+									{ logger: this.deps.logger },
+									context,
+								),
+							}
+						: {}),
+				},
+				context.projectId,
+			),
 		});
+	}
+
+	/**
+	 * Wraps every registered tool's `execute` with a Zod `safeParse` check on
+	 * its `inputSchema`. Rejects malformed payloads from the sandbox before
+	 * any tool logic runs.
+	 */
+	private guardToolInputs(tools: ToolSet, projectId: string): ToolSet {
+		const guarded: ToolSet = {};
+		for (const [name, definition] of Object.entries(tools)) {
+			const execute = definition.execute;
+			if (execute === undefined) {
+				guarded[name] = definition;
+				continue;
+			}
+			const schema = definition.inputSchema;
+			if (!(schema instanceof z.ZodType)) {
+				throw new Error(`Host tool "${name}" is missing a Zod inputSchema`);
+			}
+			guarded[name] = {
+				...definition,
+				execute: (rawInput: unknown, options) => {
+					// Security check: the sandbox sends untrusted JSON over the bridge.
+					// Validate at the host boundary before tool logic executes.
+					const parsed = schema.safeParse(rawInput);
+					if (!parsed.success) {
+						const reason = `The input for ${name} is not valid. ${z.prettifyError(parsed.error)}`;
+						this.deps.logger.warn("host-tool.invalid-input", {
+							projectId,
+							reason,
+							tool: name,
+						});
+						return Promise.resolve({
+							message: reason,
+							reason,
+							status: "failed" as const,
+						});
+					}
+					return execute(parsed.data, options);
+				},
+			};
+		}
+		return guarded;
 	}
 }

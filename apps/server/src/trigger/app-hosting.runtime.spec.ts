@@ -145,7 +145,7 @@ function setup(
 }
 
 describe("runAppHosting", () => {
-	it("debits a live app one time per day, with its hostname and stored-build lines, at the Cloudflare cost + 20 percent", async () => {
+	it("debits a live app one time per day, with its hostname and stored-build lines, at the Cloudflare cost + 30 percent", async () => {
 		const { deps, recordPostpaidUsage } = setup({
 			live: [liveApp(APP, { customHostnames: 1, storedBuildBytes: 5_000_000 })],
 			usage: {
@@ -166,13 +166,13 @@ describe("runAppHosting", () => {
 		expect(second.billed).toBe(0);
 		expect(recordPostpaidUsage).toHaveBeenCalledTimes(1);
 		// USD micros: requests 300_000 + CPU 100_000 + script 658 + storage 3 + hostname 3_288 = 403_949.
-		// x 1.2 markup x 10 credits per USD = 484.74 credits, rounded up to 485 cc.
+		// x 1.3 markup x 10 credits per USD = 525.13 credits, rounded up to 526 cc.
 		expect(recordPostpaidUsage).toHaveBeenCalledWith(
 			"app_hosting",
 			{ actorUserId: "user-1", organizationId: null },
 			expect.objectContaining({
 				attemptRef: DAY,
-				credits: 485,
+				credits: 526,
 				evidence: expect.objectContaining({
 					chargedUsdMicros: 403_949,
 					providerRequestId: `app-${APP}`,

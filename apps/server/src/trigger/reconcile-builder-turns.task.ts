@@ -7,22 +7,21 @@
 import { logger, schedules } from "@trigger.dev/sdk";
 import { createDb } from "@wandit/db";
 
-import { meteringMaintenanceQueue } from "./billing-task-queues";
+import { reconcileBuilderTurnsQueue } from "./builder-task-queues";
 import { createReconcileBuilderTurnsRuntime } from "./reconcile-builder-turns.runtime";
 
 /**
  * Cron entry; `retry.maxAttempts: 1` because the next tick retries anyway.
- * The queue has concurrency 1, so two sweeps never overlap.
+ * Uses its own queue with concurrency 1, so two sweeps never overlap and other tasks never block it.
  */
 export const reconcileBuilderTurnsTask = schedules.task({
 	id: "reconcile-builder-turns",
 	cron: { pattern: "*/2 * * * *", timezone: "UTC" },
 	// 100 s: ends before the next 2-minute tick.
 	maxDuration: 100,
-	queue: meteringMaintenanceQueue,
+	queue: reconcileBuilderTurnsQueue,
 	retry: { maxAttempts: 1 },
-	// 1 minute: a tick that waits behind another maintenance run expires,
-	// so the ticks never pile up in the shared queue.
+	// 1 minute: a tick that waits behind a slow sweep expires so ticks never pile up.
 	ttl: "1m",
 	run: async (_payload, { ctx }) => {
 		const db = createDb({ idleTimeoutMillis: 10_000, max: 1 });

@@ -284,6 +284,9 @@ function setup() {
 			return "deleted" as const;
 		}),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn(async () => true),
+	};
 	const service = new PublishService(
 		publish,
 		deployments,
@@ -294,6 +297,7 @@ function setup() {
 		audit,
 		authUrlSync,
 		workers,
+		paidOwners,
 	);
 	return {
 		appCommits,
@@ -302,6 +306,7 @@ function setup() {
 		credits,
 		deployments,
 		order,
+		paidOwners,
 		publish,
 		routing,
 		service,
@@ -362,6 +367,7 @@ describe("PublishService.publishHead", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await expect(
@@ -617,6 +623,51 @@ describe("PublishService on a suspended project", () => {
 	});
 });
 
+describe("PublishService for a non-paid owner", () => {
+	// Starter-only owners cannot publish, roll back, or override a live app.
+	it.each([
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
+			route: "publishHead",
+		},
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP),
+			route: "rollback",
+		},
+		{
+			call: ({ publish, service }: ReturnType<typeof setup>) => {
+				const blocked = buildRow({
+					gateFindings: [RLS_FINDING],
+					status: "blocked",
+				});
+				publish.findById.mockResolvedValue(blocked);
+				publish.findLatest.mockResolvedValue(blocked);
+				return service.overrideGate(SCOPE, PROJECT_ID, OVERRIDE_BODY, IP);
+			},
+			route: "overrideGate",
+		},
+	])("answers 403 PAID_OWNER_REQUIRED on $route and starts nothing", async ({
+		call,
+	}) => {
+		const fakes = setup();
+		fakes.paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await expect(call(fakes)).rejects.toMatchObject({
+			response: { code: "PAID_OWNER_REQUIRED" },
+			status: 403,
+		});
+		expect(fakes.paidOwners.isPaidOwner).toHaveBeenCalledWith({
+			type: "user",
+			userId: "user-1",
+		});
+		expect(fakes.audit.record).not.toHaveBeenCalled();
+		expect(fakes.publish.insertQueued).not.toHaveBeenCalled();
+		expect(fakes.starter.start).not.toHaveBeenCalled();
+	});
+});
+
 describe("PublishService.rollback", () => {
 	it("queues the stored output of the target build with its commit", async () => {
 		const { publish, service } = setup();
@@ -753,6 +804,7 @@ describe("PublishService.unpublish", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await service.unpublish(SCOPE, PROJECT_ID, IP);

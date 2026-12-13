@@ -35,7 +35,7 @@ describe("formatUsdAndDzd", () => {
 			locale: "en",
 			priceUsd: STARTER_PASS_USD,
 			rate: 250,
-			expected: "$1 · 250 DZD",
+			expected: "$2 · 500 DZD",
 		},
 	] as const)("formats $priceUsd USD for $locale at rate $rate as $expected", ({
 		locale,

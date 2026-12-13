@@ -10,6 +10,7 @@ import {
 import { FakeSupabaseRateLimiter } from "./fake-supabase-rate-limiter";
 import {
 	type BackendRef,
+	isSupabaseProjectInactive,
 	SupabaseManagementClient,
 	SupabaseManagementError,
 	SupabaseRateLimitedError,
@@ -1336,5 +1337,21 @@ describe("SupabaseManagementClient.getAdvisors", () => {
 			detail: "unexpected response body",
 			name: "SupabaseManagementError",
 		});
+	});
+});
+
+describe("isSupabaseProjectInactive", () => {
+	it.each([
+		["INACTIVE", true],
+		["PAUSED", true],
+		["PAUSING", true],
+		["GOING_DOWN", true],
+		["REMOVED", true],
+		["INIT_FAILED", true],
+		["ACTIVE_HEALTHY", false],
+		["ACTIVE_UNHEALTHY", false],
+		["RESTORING", false],
+	])("classifies %s as inactive=%s", (status, expected) => {
+		expect(isSupabaseProjectInactive(status)).toBe(expected);
 	});
 });

@@ -120,4 +120,48 @@ describe("LlmProxyImageDescriber", () => {
 			generationId,
 		});
 	});
+
+	it("aborts generateText when the caller AbortSignal is aborted", async () => {
+		let receivedSignal: AbortSignal | undefined;
+		globalThis.AI_SDK_DEFAULT_PROVIDER = new MockProviderV4({
+			languageModels: {
+				[IMAGE_DESCRIBER_MODEL]: new MockLanguageModelV4({
+					doGenerate: async (options) => {
+						receivedSignal = options.abortSignal;
+						if (options.abortSignal?.aborted) {
+							throw options.abortSignal.reason ?? new Error("Aborted");
+						}
+						return {
+							content: [{ type: "text", text: "ok" }],
+							finishReason: { unified: "stop", raw: "stop" },
+							usage: {
+								inputTokens: {
+									total: 10,
+									noCache: 10,
+									cacheRead: 0,
+									cacheWrite: 0,
+								},
+								outputTokens: { total: 5, text: 5, reasoning: 0 },
+							},
+							warnings: [],
+						};
+					},
+				}),
+			},
+		});
+		const describer = new LlmProxyImageDescriber({
+			quoteTokenUsage: async () => QUOTE,
+		});
+		const controller = new AbortController();
+		controller.abort(new Error("client disconnected"));
+
+		await expect(
+			describer.describe(
+				{ mediaType: "image/png", bytes: Buffer.from("png-bytes") },
+				{ userId: "user-1", organizationId: null },
+				controller.signal,
+			),
+		).rejects.toThrow("client disconnected");
+		expect(receivedSignal?.aborted).toBe(true);
+	});
 });

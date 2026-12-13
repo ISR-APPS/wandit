@@ -70,7 +70,9 @@ describe("BuilderHostToolRegistry.build", () => {
 
 		expect(Object.keys(toolSet.tools).sort()).toEqual(
 			[
-				...backendToolNames,
+				...backendToolNames.filter(
+					(name) => name !== "apply_destructive_migration",
+				),
 				"ask_user",
 				"capture_site",
 				"compare_clone",
@@ -81,8 +83,8 @@ describe("BuilderHostToolRegistry.build", () => {
 				"web_search",
 			].sort(),
 		);
+		expect(toolSet.tools).not.toHaveProperty("apply_destructive_migration");
 		expect(toolSet.toolApproval).toEqual({
-			apply_destructive_migration: "user-approval",
 			ask_user: "not-applicable",
 			apply_migration: "not-applicable",
 			capture_site: "not-applicable",
@@ -99,6 +101,29 @@ describe("BuilderHostToolRegistry.build", () => {
 			web_fetch: "not-applicable",
 			web_search: "not-applicable",
 		});
+	});
+
+	it("rejects malformed input at the central Zod boundary before tool logic runs", async () => {
+		const { fixture, registry } = await setup();
+		const toolSet = await registry.build({
+			...fixture.context,
+			templateVersion: "web-app@1.1.0",
+		});
+		const execOptions = { context: {}, messages: [], toolCallId: "tc-bad" };
+
+		for (const [name, definition] of Object.entries(toolSet.tools)) {
+			if (definition.execute === undefined) {
+				continue;
+			}
+			// Null fails every tool's z.object(...) schema; if tool logic ran,
+			// the unused metering/search/webPages fakes above would throw.
+			const output = await definition.execute(null, execOptions);
+			expect(output, `tool ${name} should fail validation`).toMatchObject({
+				reason: expect.stringContaining(`The input for ${name} is not valid`),
+				status: "failed",
+			});
+		}
+		expect(fixture.requests).toEqual([]);
 	});
 
 	it("adds set_theme only to a build turn of a web-app@1.1.0 project", async () => {
@@ -187,5 +212,40 @@ describe("BuilderHostToolRegistry.build", () => {
 		// No write, no approval card, and no question: the scan only reads.
 		expect(Object.keys(toolSet.tools).sort()).toEqual(tools);
 		expect(Object.keys(toolSet.toolApproval).sort()).toEqual(tools);
+	});
+
+	it.each([
+		{ isPaidOwner: false, mode: "build" as const },
+		{ isPaidOwner: true, mode: "build" as const },
+		{ isPaidOwner: false, mode: "plan" as const },
+		{ isPaidOwner: true, mode: "plan" as const },
+	])("gates web_search, web_fetch, and capture_site in $mode mode when isPaidOwner is $isPaidOwner", async ({
+		isPaidOwner,
+		mode,
+	}) => {
+		const { fixture, registry } = await setup();
+
+		const toolSet = await registry.build({
+			...fixture.context,
+			isPaidOwner,
+			mode,
+		});
+
+		const paidOnlyTools =
+			mode === "build"
+				? ["web_search", "web_fetch", "capture_site", "compare_clone"]
+				: ["web_search", "web_fetch"];
+		for (const toolName of paidOnlyTools) {
+			if (isPaidOwner) {
+				expect(toolSet.tools).toHaveProperty(toolName);
+				expect(toolSet.toolApproval).toHaveProperty(toolName);
+			} else {
+				expect(toolSet.tools).not.toHaveProperty(toolName);
+				expect(toolSet.toolApproval).not.toHaveProperty(toolName);
+			}
+		}
+		expect(Object.keys(toolSet.tools).sort()).toEqual(
+			Object.keys(toolSet.toolApproval).sort(),
+		);
 	});
 });

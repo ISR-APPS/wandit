@@ -163,10 +163,10 @@ describe("runDeviceMinutes", () => {
 
 		await runDeviceMinutes(deps);
 
-		// 3 min 10 s rounds up to 4 minutes: 4 x 72 cc and 4 x $0.06.
+		// 3 min 10 s rounds up to 4 minutes: 4 x 78 cc and 4 x $0.06.
 		expect(metering.settle).toHaveBeenCalledWith(
 			"hold_s1",
-			expect.objectContaining({ costUsdMicros: 240_000, finalCredits: 288 }),
+			expect.objectContaining({ costUsdMicros: 240_000, finalCredits: 312 }),
 		);
 		expect(metering.captureProviderCallEvidence).toHaveBeenCalledWith(
 			"hold_s1",
@@ -297,12 +297,12 @@ describe("runDeviceMinutes", () => {
 
 		expect(result).toMatchObject({ billed: 1, failed: 1 });
 		expect(billed.has("recent")).toBe(false);
-		// Own clock: 4 minutes from start to end, 4 x 72 cc.
+		// Own clock: 4 minutes from start to end, 4 x 78 cc.
 		expect(metering.settle).toHaveBeenCalledTimes(1);
 		expect(metering.settle).toHaveBeenCalledWith(
 			"hold_old",
 			expect.objectContaining({
-				finalCredits: 288,
+				finalCredits: 312,
 				rawUsage: expect.objectContaining({
 					costSource: "wandit_session_clock",
 				}),
