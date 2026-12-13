@@ -37,6 +37,7 @@ import {
 import { toast } from "sonner";
 
 import { Spark } from "@/components/logo";
+import { KeycapButton } from "@/features/landing";
 import {
 	AttachmentUploadError,
 	attachmentMaxBytesFor,
@@ -145,11 +146,9 @@ const UPLOAD_ERROR_KEYS: Record<
 	failed: "projects.promptBox.attachments.failed",
 };
 
-// The send circle and the answer pill share the ember face (shadow-ember).
-// A press moves it down 1 px. Disabled is a flat navy tint, not a faded
-// ember: a pale orange reads as "almost ready".
+// The landing key loses its bottom edge while the draft cannot send.
 const SEND_CLASS =
-	"rounded-full bg-primary text-primary-foreground shadow-ember transition-[background-color,box-shadow,translate] duration-150 hover:bg-ember-deep active:translate-y-px disabled:bg-night/10 disabled:text-night/35 disabled:opacity-100 disabled:shadow-none dark:hover:bg-primary/90 dark:disabled:bg-white/10 dark:disabled:text-foreground/35";
+	"h-8 text-[13px] focus-visible:outline-night disabled:bg-spark/30 disabled:text-foreground/65 disabled:opacity-100 disabled:shadow-none dark:focus-visible:outline-white";
 
 /**
  * The chat prompt box. Enter sends the trimmed draft joined to the pasted
@@ -398,16 +397,11 @@ export function Composer({
 	);
 
 	return (
-		// At rest, two navy shadows lift the card: a contact line and a short drop.
-		// While a control of the card has focus, the border turns ember and a 3 px
-		// ember ring shows. An ember aura then replaces the two navy shadows.
-		// Dark mode uses the spark for the border, the ring, and the aura.
-		// The chat column clips the aura at its bottom edge.
-		// That edge is 16 px under the card, or lower when the cost line shows.
-		<div className="flex flex-col overflow-hidden rounded-[24px] border border-night/[0.1] bg-white shadow-[0_1px_2px_rgb(11_16_51/0.05),0_10px_28px_-14px_rgb(11_16_51/0.22)] transition-[box-shadow,border-color] duration-200 focus-within:border-ember/40 focus-within:shadow-[0_14px_36px_-14px_rgb(209_96_34/0.5)] focus-within:ring-[3px] focus-within:ring-ember/15 dark:border-white/[0.1] dark:bg-white/[0.05] dark:shadow-none dark:focus-within:border-spark/40 dark:focus-within:shadow-[0_14px_40px_-14px_rgb(250_171_63/0.35)] dark:focus-within:ring-spark/15">
+		// The focus border surrounds the whole draft, including the files and selected elements.
+		<div className="studio-composer flex flex-col overflow-hidden rounded-[20px] border border-input bg-card">
 			{topSlot}
 			{/* The padding sits here, not on the card, so the tray reaches the card edges. The tag floats in this box. */}
-			<div className="relative flex flex-col px-3.5 pt-3.5 pb-3">
+			<div className="relative flex flex-col px-2.5 pt-2.5 pb-3">
 				{targets.length > 0 ? (
 					<div className="mx-1 mb-1.5 flex flex-wrap gap-1.5">
 						{targets.map((target, index) => (
@@ -473,7 +467,8 @@ export function Composer({
 					}}
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
-					className="max-h-40 min-h-[52px] resize-none border-0 bg-transparent px-1 py-1.5 font-sans text-[15px] text-night leading-[1.5] caret-ember shadow-none placeholder:text-night/40 focus-visible:ring-0 disabled:opacity-60 dark:bg-transparent dark:text-foreground dark:caret-spark dark:placeholder:text-foreground/40"
+					aria-label={placeholder}
+					className="max-h-40 min-h-16 resize-none rounded-none border-0 bg-transparent px-1.5 py-1 font-grotesk text-base text-foreground leading-[1.55] caret-ember shadow-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60 md:text-[15px] dark:bg-transparent"
 				/>
 				<input
 					ref={fileInputRef}
@@ -483,8 +478,8 @@ export function Composer({
 					onChange={addFiles}
 					className="hidden"
 				/>
-				{/* The row is a size container: the estimate reads the row width below. */}
-				<div className="@container mt-1 flex items-center gap-1.5">
+				{/* The row width controls the Plan label and credit estimate when the user resizes the pane. */}
+				<div className="@container mt-1 flex items-center gap-1 border-border/70 border-t pt-2.5">
 					{/* The tray answer button needs this room. The answers keep the mode and the model; the skip X shows the chips again. */}
 					{submitOverride ? null : (
 						<>
@@ -499,10 +494,8 @@ export function Composer({
 									onPlanModeChange(isOn);
 								}}
 								disabled={isSending}
-								// A row under 380 px shows only the icon, so the ring, dictation, and
-								// send fit in the default 400 px column. The tooltip and the screen
-								// reader still give the name.
-								labelClassName="@max-[380px]:sr-only"
+								// Keep the icon and its tooltip when a label would displace the model name.
+								labelClassName="@max-[330px]:sr-only"
 							/>
 							{/* Product rule: after its first turn, a conversation keeps its model tier. */}
 							{modelLock === null ? (
@@ -520,16 +513,24 @@ export function Composer({
 					<span className="ms-auto">
 						{turnEstimateCredits !== null ? (
 							<span
+								title={t("appBuilder.chat.estimate", {
+									count: turnEstimateCredits,
+								})}
 								className={cn(
-									"items-center gap-1 whitespace-nowrap font-grotesk text-[12px] text-night/50 tabular-nums dark:text-foreground/50",
-									// A row under 420 px cannot hold the estimate and the ring, so the ring shows alone.
-									// A 420 px row is a chat column of about 498 px. The default 400 px column shows no estimate with the ring.
-									// LIMIT: the row fits from a chat column of about 345 px (380 px with the Fast mark), and about 18 px more with the brain mark. Upgrade: a larger CHAT_PANEL_MIN_WIDTH.
-									showsContextRing ? "@min-[420px]:flex hidden" : "flex",
+									"items-center gap-1 whitespace-nowrap text-muted-foreground text-xs tabular-nums",
+									// A narrow row gives the interactive context gauge priority over the estimate.
+									showsContextRing ? "@min-[440px]:flex hidden" : "flex",
 								)}
 							>
-								<Spark className="size-3 text-spark" />
-								{t("appBuilder.chat.estimate", { count: turnEstimateCredits })}
+								<Spark className="size-3 text-ember dark:text-spark" />
+								<span className="@max-[410px]:sr-only">
+									{t("appBuilder.chat.estimate", {
+										count: turnEstimateCredits,
+									})}
+								</span>
+								<span aria-hidden className="@min-[410px]:hidden">
+									{formatNumber(turnEstimateCredits, locale)}
+								</span>
 							</span>
 						) : null}
 					</span>
@@ -549,7 +550,7 @@ export function Composer({
 								}
 								onClick={dictation.toggle}
 								className={cn(
-									"rounded-full text-night/55 hover:bg-night/[0.06] hover:text-night dark:text-foreground/55 dark:hover:bg-white/[0.08] dark:hover:text-foreground",
+									"@max-[310px]:w-7 text-muted-foreground hover:bg-muted hover:text-foreground",
 									dictation.isRecording &&
 										"text-destructive hover:text-destructive dark:text-destructive dark:hover:text-destructive",
 								)}
@@ -563,41 +564,37 @@ export function Composer({
 								) : dictation.isRecording ? (
 									<StopIcon weight="fill" className="size-4" aria-hidden />
 								) : (
-									<MicrophoneIcon
-										weight="bold"
-										className="size-[18px]"
-										aria-hidden
-									/>
+									<MicrophoneIcon className="size-[18px]" aria-hidden />
 								)}
 							</Button>
 						</IconAction>
 					) : null}
 					{submitOverride ? (
-						<Button
+						<KeycapButton
+							type="button"
+							size="sm"
 							disabled={!canSend}
 							onClick={send}
-							className={cn(
-								SEND_CLASS,
-								"h-8 min-w-0 shrink gap-1.5 px-3.5 font-grotesk font-medium text-[13px] has-[>svg]:px-3.5",
-							)}
+							className={cn(SEND_CLASS, "min-w-0 shrink px-3")}
 						>
 							<CheckIcon weight="bold" className="size-3.5" aria-hidden />
 							<span className="truncate">{submitOverride.label}</span>
-						</Button>
+						</KeycapButton>
 					) : (
 						<IconAction label={t("appBuilder.chat.send")}>
-							<Button
-								size="icon-sm"
+							<KeycapButton
+								type="button"
+								size="sm"
 								disabled={!canSend}
 								onClick={send}
-								className={SEND_CLASS}
+								className={cn(SEND_CLASS, "w-8 px-0")}
 							>
 								<ArrowUpIcon
 									weight="bold"
 									className="size-[18px]"
 									aria-hidden
 								/>
-							</Button>
+							</KeycapButton>
 						</IconAction>
 					)}
 				</div>

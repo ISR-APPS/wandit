@@ -1,0 +1,152 @@
+/*
+ * ProjectStudio loads these styles for the page editor and app builder.
+ * The document scope includes the menus and dialogs that Radix mounts under the body.
+ * The project colors replace the shared UI variables only while an editor is open.
+ */
+
+html[data-studio] {
+	--background: var(--color-paper);
+	--foreground: var(--color-night);
+	--card: #fff;
+	--popover: #fff;
+	--secondary: #f6f3ed;
+	--muted: #f3f1ec;
+	--muted-foreground: #5c607a;
+	--accent: #f2eee7;
+	--border: #e7e3dc;
+	--input: #dad6cf;
+	--sand: #f7f4ed;
+	--stone: #cbc8c1;
+	--ink-soft: #353956;
+	--bubble: #ffead9;
+	--primary: #ba4d12;
+	--primary-foreground: #fff;
+	--destructive: oklch(0.54 0.19 25);
+	--ember-text: var(--color-ember-deep);
+	--radius: 0.5rem;
+	--depth-raised:
+		0 1px 2px rgb(11 16 51 / 0.06), 0 6px 14px -8px rgb(11 16 51 / 0.16);
+	--depth-key:
+		inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(11 16 51 / 0.22);
+	--depth-ember:
+		inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(112 40 6 / 0.18);
+	--shadow-menu:
+		0 2px 5px rgb(11 16 51 / 0.05), 0 16px 42px -10px rgb(11 16 51 / 0.18);
+}
+
+/* The landing page builder demo uses these navy surfaces for chat and preview. */
+html[data-studio].dark,
+html[data-studio] .dark {
+	--background: var(--color-night);
+	--foreground: #f7f7ff;
+	--card: #141b46;
+	--popover: #19204f;
+	--secondary: #202752;
+	--muted: #212951;
+	--muted-foreground: #b2bad8;
+	--accent: #2b3462;
+	--border: #2b3259;
+	--input: #41496f;
+	--sand: #0f1540;
+	--stone: #505983;
+	--ink-soft: #d5daf0;
+	--bubble: #242a51;
+	--primary: var(--color-spark);
+	--primary-foreground: var(--color-night);
+	--destructive: oklch(0.7 0.19 25);
+	--ember-text: var(--color-spark);
+	--depth-raised:
+		inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 3px rgb(0 0 0 / 0.22);
+	--depth-key:
+		inset 0 1px 0 rgb(255 255 255 / 0.25), 0 1px 2px rgb(0 0 0 / 0.35);
+	--shadow-menu:
+		0 4px 8px rgb(0 0 0 / 0.16), 0 16px 42px -10px rgb(0 0 0 / 0.45);
+}
+
+html[data-studio],
+html[data-studio] .dark {
+	--card-foreground: var(--foreground);
+	--popover-foreground: var(--foreground);
+	--secondary-foreground: var(--foreground);
+	--accent-foreground: var(--foreground);
+	--linen: var(--border);
+	--ring: var(--color-ember);
+}
+
+/* The landing page uses the display face for controls. Chat paragraphs keep the body face. */
+@layer base {
+	html[data-studio] :is(h1, h2, h3, h4, button, .studio-bar) {
+		font-family: var(--font-grotesk);
+	}
+}
+
+html[data-studio]:not(:lang(ar)) {
+	letter-spacing: -0.012em;
+}
+
+/* The header needs full navy text on ember. Muted text loses contrast here. */
+html[data-studio]:not(.dark) .studio-bar {
+	--muted-foreground: var(--color-night);
+	--accent: rgb(255 255 255 / 0.22);
+	--ring: var(--color-night);
+}
+
+/* The hero prompt lifts from a solid edge. The compact version leaves more room for messages. */
+html[data-studio] .studio-composer {
+	box-shadow:
+		0 3px 0 var(--color-ember-deep),
+		0 9px 18px -10px rgb(11 16 51 / 0.22);
+}
+
+html[data-studio] .studio-composer:focus-within {
+	border-color: var(--color-ember);
+	box-shadow:
+		0 4px 0 var(--color-ember-deep),
+		0 0 0 3px rgb(250 171 63 / 0.22);
+}
+
+html[data-studio].dark .studio-composer {
+	box-shadow: 0 3px 0 #050820;
+}
+
+html[data-studio].dark .studio-composer:focus-within {
+	border-color: var(--color-spark);
+}
+
+/* Radix triggers can replace the button slot. Both button attributes survive on triggers and links. */
+html[data-studio] :is(button, a)[data-variant][data-size] {
+	/* Match the rounded-xl controls without changing the panel and input corners. */
+	border-radius: calc(var(--radius) + 4px);
+	transition-duration: 150ms;
+}
+
+html[data-studio]
+	:is(
+		[data-slot="popover-content"],
+		[data-slot="dropdown-menu-content"],
+		[data-slot="select-content"]
+	) {
+	border-radius: calc(var(--radius) + 5px);
+	border-color: var(--border);
+}
+
+html[data-studio]
+	:is(
+		[data-slot^="dropdown-menu-"][role^="menuitem"],
+		[data-slot="command-item"],
+		[data-slot="select-item"]
+	) {
+	border-radius: var(--radius);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	html[data-studio] .studio-composer {
+		transition:
+			box-shadow 150ms ease-out,
+			border-color 150ms ease-out;
+	}
+
+	html[data-studio] button[data-variant]:enabled:active {
+		scale: 0.98;
+	}
+}

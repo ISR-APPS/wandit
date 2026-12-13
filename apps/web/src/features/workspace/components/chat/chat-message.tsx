@@ -8,14 +8,8 @@
  *      predate the real backend contracts in `@wandit/contracts`).
  *   2. `ThinkingIndicator` — the little "wandit is typing…" bouncing-dots row.
  *
- * WHERE IT SITS IN THE CHAT FLOW
- * ------------------------------
- * The live chat pane (`chat-pane.tsx`) renders real messages with
- * `RealChatMessage` from `./real-message.tsx` (which deliberately copies this
- * file's styling), and only imports `ThinkingIndicator` from here. It shows
- * the indicator in the gap between "user pressed send" and "the first token
- * of the assistant reply arrives over the SSE stream" (SSE = Server-Sent
- * Events, a one-way HTTP connection the server pushes text chunks through).
+ * ChatPane shows the typing indicator until the stream supplies visible content.
+ * The indicator uses the same byline as RealChatMessage.
  *
  * NOTE / GOTCHA: `ChatMessageView` currently has NO importers anywhere in the
  * app — it is dead legacy code from the mock-data era, kept around because
@@ -38,6 +32,7 @@ import { Spark } from "@/components/logo";
 // text + generation parts), not the real one from @wandit/contracts.
 import type { ChatMessage } from "../../api/dto";
 import { GenerationCard } from "./generation-card";
+import { WanditMessageHeader } from "./real-message";
 
 /**
  * Renders a single chat message (LEGACY — see file header; nothing imports
@@ -132,28 +127,19 @@ export function ChatMessageView({
 	);
 }
 
-// THIS ONE IS STILL LIVE: chat-pane.tsx renders it (with a translated
-// "thinking…" label) right after the user sends a message, and swaps it out
-// as soon as the first streamed token of the assistant reply arrives.
-// Same byline layout as an assistant message so the swap doesn't jump.
-/** Ember thinking indicator shown before the assistant reply streams. */
+/** The pane shows these dots until the stream supplies visible content. */
 export function ThinkingIndicator({ label }: { label: string }) {
 	return (
-		<div className="flex flex-col gap-2.5">
-			<div className="flex items-center gap-2">
-				<span className="grid size-[22px] shrink-0 place-items-center rounded-full bg-gradient-ember">
-					<Spark className="size-3 animate-pulse text-background" />
-				</span>
-				<span className="font-medium text-foreground text-sm">Wandit</span>
-			</div>
-			{/* Three tiny dots bouncing in a wave: all three run the same bounce
-			    animation, but the negative animation-delays start the first two
-			    "earlier" in the cycle, staggering them into a ripple. */}
+		<div>
+			<WanditMessageHeader />
 			<div className="flex items-center gap-1.5 text-muted-foreground text-sm">
-				<span className="flex items-center gap-1">
-					<span className="size-1 animate-bounce rounded-full bg-primary/70 [animation-delay:-0.3s]" />
-					<span className="size-1 animate-bounce rounded-full bg-primary/70 [animation-delay:-0.15s]" />
-					<span className="size-1 animate-bounce rounded-full bg-primary/70" />
+				<span
+					aria-hidden
+					className="flex items-center gap-1 motion-safe:[&>span]:animate-bounce"
+				>
+					<span className="size-1 rounded-full bg-ember [animation-delay:-0.3s]" />
+					<span className="size-1 rounded-full bg-ember [animation-delay:-0.15s]" />
+					<span className="size-1 rounded-full bg-ember" />
 				</span>
 				{label}
 			</div>

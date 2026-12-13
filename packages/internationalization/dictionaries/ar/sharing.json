@@ -15,7 +15,7 @@
 		"title": "مشاركة {name}",
 		"description": "ادعُ أشخاصًا لعرض هذا المشروع أو تعديله.",
 		"inviteLabel": "الدعوة عبر البريد الإلكتروني",
-		"invitePlaceholder": "name@company.com, other@company.com",
+		"invitePlaceholder": "ali@example.com, sam@example.com",
 		"inviteRole": "دور الأشخاص المدعوين",
 		"inviteSubmit": "دعوة",
 		"inviteSent": "تم إرسال الدعوات",

@@ -51,7 +51,6 @@ import { flushSync } from "react-dom";
 
 import { type TranslationKey, useTranslation } from "@/lib/i18n";
 import { webHostOf } from "../../lib/turn-parts";
-import { PROMPT_CHIP_CLASS } from "../builder-model-picker";
 import { IconAction } from "../shell/top-bar";
 
 /** The skill library of the dashboard box. features/projects prompt-box.tsx builds it from its skill files. */
@@ -458,9 +457,9 @@ export function PromptSourcesMenu({
 						variant="outline"
 						size="icon-sm"
 						className={cn(
-							PROMPT_CHIP_CLASS,
-							"text-night dark:text-foreground",
-							size === "md" && "size-9",
+							// The tooltip replaces data-state, so the open style follows aria-expanded.
+							"rounded-full border-transparent bg-night/[0.05] text-night shadow-none hover:bg-night/[0.09] aria-expanded:bg-night aria-expanded:text-paper dark:border-transparent dark:bg-white/[0.06] dark:text-foreground dark:aria-expanded:bg-spark dark:aria-expanded:text-night dark:hover:bg-white/[0.1]",
+							size === "md" ? "size-9" : "size-8 bg-muted hover:bg-accent",
 						)}
 					>
 						<PlusIcon weight="bold" className="size-4" aria-hidden />

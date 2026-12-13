@@ -11,7 +11,6 @@ import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { HouseSimpleIcon } from "@phosphor-icons/react/HouseSimple";
-import { LockSimpleIcon } from "@phosphor-icons/react/LockSimple";
 import { PencilSimpleIcon } from "@phosphor-icons/react/PencilSimple";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -60,34 +59,34 @@ export function RoutePicker({
 			<PopoverTrigger asChild>
 				<button
 					type="button"
+					title={currentPath}
 					aria-label={t("appBuilder.preview.routes.trigger", {
 						path: currentPath,
 					})}
-					className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-full px-2.5 text-start outline-none transition-colors duration-150 hover:bg-night/[0.05] focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-night/[0.06] dark:aria-expanded:bg-white/[0.08] dark:hover:bg-white/[0.06]"
+					className="group flex h-7 min-w-0 flex-1 items-center @min-[400px]:gap-2 gap-1 rounded-xl @min-[400px]:px-2 px-1 text-start text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-foreground/5 aria-expanded:text-foreground"
 				>
-					<LockSimpleIcon
+					<BrowserIcon
 						aria-hidden
-						weight="bold"
-						className="size-3.5 shrink-0 text-night/40 dark:text-foreground/40"
+						className="@min-[400px]:block hidden size-4 shrink-0"
 					/>
 					{/* A path reads left to right in every locale. */}
 					<span
 						dir="ltr"
-						className="min-w-0 truncate font-mono text-[13px] text-night/80 dark:text-foreground/80"
+						className="min-w-0 truncate font-mono text-foreground text-xs tracking-normal"
 					>
 						{currentPath}
 					</span>
 					<CaretDownIcon
 						aria-hidden
 						weight="bold"
-						className="ms-auto size-3.5 shrink-0 text-night/45 dark:text-foreground/45"
+						className="size-3 shrink-0 transition-transform group-aria-expanded:rotate-180 motion-reduce:transition-none"
 					/>
 				</button>
 			</PopoverTrigger>
 			<PopoverContent
 				align="start"
 				sideOffset={10}
-				className="w-(--radix-popover-trigger-width) min-w-80 overflow-hidden p-0"
+				className="flex max-h-(--radix-popover-content-available-height) w-[clamp(20rem,var(--radix-popover-trigger-width),28rem)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0"
 			>
 				<RouteList
 					projectId={projectId}
@@ -149,7 +148,11 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 	}
 
 	return (
-		<Command shouldFilter={false} label={t("appBuilder.preview.routes.pages")}>
+		<Command
+			shouldFilter={false}
+			label={t("appBuilder.preview.routes.pages")}
+			className="min-h-0 rounded-none"
+		>
 			<CommandInput
 				ref={inputRef}
 				value={query}
@@ -157,9 +160,9 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 				placeholder={t("appBuilder.preview.routes.search")}
 				// A typed path reads left to right; the empty field keeps the locale direction for the placeholder.
 				dir={query === "" ? undefined : "auto"}
-				className="font-mono text-[13px] placeholder:font-sans placeholder:text-[13px]"
+				className="min-w-0 font-mono text-[13px] placeholder:font-sans placeholder:text-[13px]"
 			/>
-			<CommandList>
+			<CommandList className="min-h-0">
 				{canGoToTypedPath ? (
 					<CommandItem
 						value={`go-to:${typedPath}`}
@@ -184,7 +187,7 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 					</CommandItem>
 				) : null}
 				{snapshot.isPending ? (
-					<div className="flex h-10 items-center gap-2.5 px-2.5 font-grotesk text-popover-foreground/55 text-sm">
+					<div className="flex h-10 items-center gap-2.5 px-2.5 text-muted-foreground text-sm">
 						<CircleNotchIcon
 							aria-hidden
 							weight="bold"
@@ -203,12 +206,7 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 									// The check icon is hidden from screen readers, so the row names the current page.
 									aria-current={isCurrent ? "page" : undefined}
 									onSelect={() => pickRoute(route)}
-									// The current page gets the spark tint of a picked kit row.
-									className={
-										isCurrent
-											? "bg-spark/[0.14] data-[selected=true]:bg-spark/20"
-											: undefined
-									}
+									className="aria-[current=page]:bg-ember/10 aria-[current=page]:data-[selected=true]:bg-ember/15"
 								>
 									{route.path === "/" ? (
 										<HouseSimpleIcon aria-hidden weight="bold" />
@@ -226,7 +224,7 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 										<PencilSimpleIcon
 											aria-hidden
 											weight="bold"
-											className="ms-auto size-3.5 shrink-0 text-popover-foreground/35"
+											className="ms-auto size-3.5 shrink-0 text-muted-foreground"
 										/>
 									) : null}
 								</CommandItem>
@@ -234,7 +232,7 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 						})}
 					</CommandGroup>
 				) : canGoToTypedPath ? null : (
-					<p className="flex flex-wrap items-center gap-1.5 px-2.5 py-3 font-sans text-popover-foreground/55 text-sm">
+					<p className="flex flex-wrap items-center gap-1.5 px-2.5 py-3 text-muted-foreground text-sm">
 						{t("appBuilder.preview.routes.hint")}
 						<code
 							dir="ltr"
@@ -249,7 +247,7 @@ function RouteList({ projectId, currentPath, onPick }: RouteListProps) {
 	);
 }
 
-/** The path in mono. A `$param` segment takes the spark-deep color, so the part to type stands out. */
+/** The accent marks each dynamic path segment that the user must fill in. */
 function RoutePath({ path }: { path: string }) {
 	const segments = path.split("/").slice(1);
 	return (
@@ -265,9 +263,7 @@ function RoutePath({ path }: { path: string }) {
 							/
 							<span
 								className={
-									segment.includes("$")
-										? "text-spark-deep dark:text-spark"
-										: undefined
+									segment.includes("$") ? "text-ember-text" : undefined
 								}
 							>
 								{segment}

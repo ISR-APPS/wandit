@@ -1,8 +1,7 @@
-// The main card's own header row: workspace tabs on the left, the active
-// tab's contextual controls on the right (Page → version/viewport/preview
-// actions, Assets → Library/Canvas toggle, Marketing → export/update plan).
-// Leads and Settings keep their controls next to their content. Also hosts
-// the chat re-open affordance when the chat card is collapsed.
+/**
+ * WorkspaceMain puts the project tabs and current view controls in this bar.
+ * A collapsed chat reopens through the workspace store.
+ */
 
 import { Button } from "@wandit/ui/components/button";
 import { Separator } from "@wandit/ui/components/separator";
@@ -20,6 +19,7 @@ import { MarketingControls } from "../marketing/marketing-controls";
 import { PageControls } from "../page/page-toolbar";
 import { WorkspaceTabs } from "./workspace-tabs";
 
+/** The actions wrap below the tabs when the preview pane gets narrow. */
 export function MainPaneHeader({
 	tab,
 	onReloadPage,
@@ -31,7 +31,7 @@ export function MainPaneHeader({
 	const { chatOpen, toggleChat } = useWorkspace();
 
 	return (
-		<div className="flex h-12 shrink-0 items-center gap-2 border-b px-3.5">
+		<div className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b bg-card @min-[600px]/main:px-3 px-2 py-2">
 			{!chatOpen ? (
 				<>
 					<Tooltip>
@@ -42,7 +42,7 @@ export function MainPaneHeader({
 								onClick={toggleChat}
 								aria-label={t("workspace.chat.expand")}
 							>
-								<PanelLeftOpen className="size-4" />
+								<PanelLeftOpen className="size-4 rtl:-scale-x-100" />
 							</Button>
 						</TooltipTrigger>
 						<TooltipContent side="bottom">
@@ -58,7 +58,7 @@ export function MainPaneHeader({
 
 			<WorkspaceTabs />
 
-			<div className="ms-auto flex min-w-0 items-center gap-2">
+			<div className="ms-auto flex min-w-0 @max-[560px]/main:basis-full items-center @max-[560px]/main:justify-center gap-2 empty:hidden">
 				{tab === "page" ? <PageControls onReload={onReloadPage} /> : null}
 				{tab === "marketing" ? <MarketingControls /> : null}
 			</div>

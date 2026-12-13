@@ -15,7 +15,7 @@
 		"title": "Share {name}",
 		"description": "Invite people to view or edit this project.",
 		"inviteLabel": "Invite by email",
-		"invitePlaceholder": "name@company.com, other@company.com",
+		"invitePlaceholder": "ali@example.com, sam@example.com",
 		"inviteRole": "Role of the invited people",
 		"inviteSubmit": "Invite",
 		"inviteSent": "Invitations sent",

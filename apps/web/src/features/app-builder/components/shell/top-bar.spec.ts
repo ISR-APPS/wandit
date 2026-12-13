@@ -3,7 +3,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
-import { type ComponentProps, createElement, type ReactNode } from "react";
+import {
+	type ComponentProps,
+	createElement,
+	type ReactNode,
+	useState,
+} from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The router is a third-party module. The stub lets the bar render outside a RouterProvider.
@@ -42,27 +47,28 @@ const PROJECT: AppProject = {
 	starterTemplateId: null,
 };
 
-// The bar shows tooltips and translated labels; the page mounts both providers.
-function renderBar(chatOpen: boolean) {
-	const onExpandChat = vi.fn();
-	// I18nProvider requires children in its props type for createElement calls.
+// Both halves of the bar use the page's translation and tooltip providers.
+function renderControls(controls: ReactNode) {
 	const providerProps: ComponentProps<typeof I18nProvider> = {
 		locale: "en",
 		dictionary: fallbackDictionary,
 		setLocale: () => {},
-		children: createElement(
-			TooltipProvider,
-			null,
-			createElement(ProjectBar, {
-				project: PROJECT,
-				chatOpen,
-				onExpandChat,
-				liveCommitSha: null,
-				onRestored: vi.fn(),
-			}),
-		),
+		children: createElement(TooltipProvider, null, controls),
 	};
 	render(createElement(I18nProvider, providerProps));
+}
+
+function renderBar(chatOpen: boolean) {
+	const onExpandChat = vi.fn();
+	renderControls(
+		createElement(ProjectBar, {
+			project: PROJECT,
+			chatOpen,
+			onExpandChat,
+			liveCommitSha: null,
+			onRestored: vi.fn(),
+		}),
+	);
 	return { onExpandChat };
 }
 
@@ -83,20 +89,37 @@ describe("ProjectBar", () => {
 });
 
 describe("ViewSwitcher", () => {
+	it("reveals the selected work view under the chat on a phone", () => {
+		function PhoneViews() {
+			const [isOpen, onOpenChange] = useState(true);
+			const [view, onChangeView] = useState<"preview" | "more">("preview");
+			return createElement(ViewSwitcher, {
+				view,
+				onChangeView,
+				mobileChat: { isOpen, onOpenChange },
+			});
+		}
+
+		renderControls(createElement(PhoneViews));
+
+		const selected = () => screen.getByRole("button", { pressed: true });
+		const preview = screen.getByRole("button", { name: "Preview" });
+		expect(selected()).not.toBe(preview);
+		fireEvent.click(preview);
+		expect(selected()).toBe(preview);
+		const chat = screen.getByRole("button", { name: "Chat" });
+		fireEvent.click(chat);
+		expect(selected()).toBe(chat);
+		const more = screen.getByRole("button", { name: "More" });
+		fireEvent.click(more);
+		expect(selected()).toBe(more);
+	});
+
 	it("lists Preview and More, and no Cloud or Code view", () => {
 		const onChangeView = vi.fn();
-		const providerProps: ComponentProps<typeof I18nProvider> = {
-			locale: "en",
-			dictionary: fallbackDictionary,
-			setLocale: () => {},
-			// The icon-only views show their label in a tooltip.
-			children: createElement(
-				TooltipProvider,
-				null,
-				createElement(ViewSwitcher, { view: "preview", onChangeView }),
-			),
-		};
-		render(createElement(I18nProvider, providerProps));
+		renderControls(
+			createElement(ViewSwitcher, { view: "preview", onChangeView }),
+		);
 
 		const views = screen.getByRole("group", { name: "Workspace views" });
 		expect(

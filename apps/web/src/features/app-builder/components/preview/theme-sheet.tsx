@@ -2,13 +2,21 @@
  * The Thème sheet of a web project. It edits src/styles/theme.json with no agent turn.
  * web-preview.tsx lazy-loads it, because it holds the large contracts look catalog.
  * A control change resolves the theme in the browser with buildAppThemeFile. "Design with AI" asks the design route.
- * Both give the draft to WebPreview, and PreviewPanel posts it to the preview iframe.
+ * ThemeMockup shows the draft in the sheet. PreviewPanel also sends it to the preview iframe.
  * Save calls the theme PUT, and Generate calls the theme design POST, through theme.mutations.ts.
  */
 
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
+import { ArrowUpRightIcon } from "@phosphor-icons/react/ArrowUpRight";
+import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
+import { CheckIcon } from "@phosphor-icons/react/Check";
+import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
+import { MoonStarsIcon } from "@phosphor-icons/react/MoonStars";
+import { PaletteIcon } from "@phosphor-icons/react/Palette";
 import { ShuffleIcon } from "@phosphor-icons/react/Shuffle";
 import { SparkleIcon } from "@phosphor-icons/react/Sparkle";
+import { SunIcon } from "@phosphor-icons/react/Sun";
+import { XIcon } from "@phosphor-icons/react/X";
 import {
 	APP_BODY_FONT_IDS,
 	APP_DISPLAY_FONT_IDS,
@@ -48,6 +56,7 @@ import {
 } from "@wandit/ui/components/select";
 import {
 	Sheet,
+	SheetClose,
 	SheetContent,
 	SheetDescription,
 	SheetFooter,
@@ -55,6 +64,7 @@ import {
 	SheetTitle,
 } from "@wandit/ui/components/sheet";
 import { Textarea } from "@wandit/ui/components/textarea";
+import { useIsMobile } from "@wandit/ui/hooks/use-mobile";
 import { cn } from "@wandit/ui/lib/utils";
 import {
 	type KeyboardEvent,
@@ -65,15 +75,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { Spark } from "@/components/logo";
+import { KeycapButton } from "@/features/landing";
 import { getApiErrorMessage, isApiClientError } from "@/lib/api-client";
 import { formatNumber, useTranslation } from "@/lib/i18n";
 import { useDesignAppTheme, useSaveAppTheme } from "../../api/theme.mutations";
 import { brandHexOf, isSameThemeSource } from "../../lib/helpers";
-import {
-	PANEL_INPUT_CLASS,
-	PANEL_PRIMARY_BUTTON_CLASS,
-	PANEL_SECONDARY_BUTTON_CLASS,
-} from "../more/panel-shell";
+import ThemeMockup from "../chat/request-tray/theme-mockup";
+import { PANEL_INPUT_CLASS } from "../more/panel-shell";
 import { SegmentedControl } from "../shell/segmented-control";
 import { IconAction } from "../shell/top-bar";
 
@@ -137,6 +146,7 @@ export default function ThemeSheet({
 	isReadOnly,
 }: ThemeSheetProps) {
 	const { t, locale } = useTranslation();
+	const isMobile = useIsMobile();
 	const save = useSaveAppTheme(projectId);
 	const design = useDesignAppTheme(projectId);
 	const current = draft ?? saved.theme;
@@ -166,12 +176,38 @@ export default function ThemeSheet({
 	// The look of the selection. A world or a seeds source has none.
 	const selectedLook =
 		selection.source.kind === "look" ? selection.source.look : undefined;
-	// The Look select trigger: the resolved palette with the primary of the user, and the theme name.
+	// The resolved theme includes custom colors and fonts that the catalog does not show.
 	const currentTheme = (
 		<>
-			<LookPreview palette={palette} />
-			<span dir="auto" className="truncate">
-				{current.name}
+			{/* ThemeMockup needs room for the sidebar, the chart and the action. Hide it only on very narrow screens. */}
+			<span
+				aria-hidden
+				className="@max-[234px]/look:hidden h-28 w-[48%] min-w-[152px] shrink-0 overflow-hidden rounded-lg border"
+			>
+				<ThemeMockup theme={current} />
+			</span>
+			<span className="flex min-w-0 flex-1 flex-col gap-1 text-start">
+				<span
+					dir="auto"
+					title={current.name}
+					className="truncate font-bold text-[15px] text-foreground"
+				>
+					{current.name}
+				</span>
+				<span className="truncate font-sans text-muted-foreground text-xs">
+					{current.resolved.fonts.display.family}
+				</span>
+				<span aria-hidden className="mt-1.5 flex gap-1">
+					{(["primary", "foreground", "card", "canvas"] as const).map(
+						(slot) => (
+							<span
+								key={slot}
+								className="size-3.5 rounded-[5px] ring-1 ring-foreground/10 ring-inset"
+								style={{ backgroundColor: palette[slot] }}
+							/>
+						),
+					)}
+				</span>
 			</span>
 		</>
 	);
@@ -309,51 +345,88 @@ export default function ThemeSheet({
 			}}
 		>
 			<SheetContent
-				side="right"
-				closeLabel={t("appBuilder.theme.close")}
+				// A phone needs part of the live preview above the controls. Closing the sheet discards the draft.
+				side={isMobile ? "bottom" : "right"}
+				showCloseButton={false}
 				// The preview stays usable: a click in the app or in the builder keeps the sheet open.
 				onInteractOutside={(event) => event.preventDefault()}
-				className="gap-0 bg-white p-0 dark:bg-sand"
+				className={cn(
+					"gap-0 overflow-hidden bg-card p-0 text-foreground motion-reduce:animate-none",
+					isMobile
+						? "h-[70dvh] rounded-t-[20px] shadow-[0_-12px_44px_-12px_rgb(11_16_51/0.3)]"
+						: "inset-y-2 end-2 h-auto w-full max-w-[416px] rounded-[20px] border shadow-panel sm:max-w-[416px]",
+				)}
 			>
-				<SheetHeader className="gap-1 border-night/[0.07] border-b px-5 pt-5 pb-4 dark:border-white/[0.07]">
-					<SheetTitle className="font-grotesk text-[17px] text-night dark:text-foreground">
-						{t("appBuilder.theme.title")}
-					</SheetTitle>
-					<SheetDescription className="text-[13px] text-night/60 dark:text-foreground/60">
+				<SheetHeader className="relative isolate shrink-0 gap-3 overflow-hidden bg-night px-4 py-4 text-paper sm:px-5 [@media(max-height:480px)]:py-2">
+					<Spark className="pointer-events-none absolute -end-5 -top-10 -z-10 size-44 -rotate-12 fill-none stroke-spark/15 [stroke-width:1.5px] [&_path]:[vector-effect:non-scaling-stroke]" />
+					<div className="flex items-center gap-3">
+						<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-spark text-night">
+							<PaletteIcon aria-hidden weight="duotone" className="size-6" />
+						</span>
+						<div className="min-w-0 flex-1">
+							<SheetTitle className="font-bold font-grotesk text-paper text-xl leading-tight tracking-tight rtl:tracking-normal">
+								{t("appBuilder.theme.title")}
+							</SheetTitle>
+							<p className="flex items-center gap-2 text-paper/75 text-xs leading-relaxed">
+								<span dir="auto" title={current.name} className="truncate">
+									{current.name}
+								</span>
+								{draft !== null ? (
+									<span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-spark">
+										<span
+											aria-hidden
+											className="size-1.5 rounded-full bg-spark"
+										/>
+										{t("appBuilder.theme.unsaved")}
+									</span>
+								) : null}
+							</p>
+						</div>
+						<SheetClose
+							aria-label={t("appBuilder.theme.close")}
+							className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/10 text-paper outline-none transition-colors hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-spark"
+						>
+							<XIcon aria-hidden weight="bold" className="size-4" />
+						</SheetClose>
+					</div>
+					<SheetDescription className="text-pretty text-[13px] text-paper/80 leading-snug [@media(max-height:480px)]:sr-only">
 						{t("appBuilder.theme.description")}
 					</SheetDescription>
-					<p className="mt-1 flex items-center gap-2 font-grotesk font-medium text-[12px] text-night/70 dark:text-foreground/70">
-						<span dir="auto" className="truncate">
-							{current.name}
-						</span>
-						{draft !== null ? (
-							<span className="inline-flex shrink-0 items-center gap-1.5 text-ember-text">
-								<span aria-hidden className="size-1.5 rounded-full bg-ember" />
-								{t("appBuilder.theme.unsaved")}
-							</span>
-						) : null}
-					</p>
 				</SheetHeader>
-				{isReadOnly ? (
-					<p
-						role="status"
-						className="mx-5 mt-4 rounded-[14px] bg-spark/[0.14] px-3.5 py-2.5 font-grotesk text-[13px] text-night leading-snug dark:text-foreground"
-					>
-						{t("appBuilder.theme.turnRunning")}
-					</p>
-				) : null}
-				<div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+				<div className="scroll-warm min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+					{isReadOnly ? (
+						<p
+							role="status"
+							className="mb-4 rounded-xl bg-spark/15 px-3.5 py-2.5 font-medium text-[13px] leading-snug"
+						>
+							{t("appBuilder.theme.turnRunning")}
+						</p>
+					) : null}
 					{/* A disabled fieldset disables every control inside it, also the segmented groups. */}
 					{/* The controls also lock during a save and a design. A change resets the save, and then its success never runs. */}
 					<fieldset
 						disabled={isLocked}
 						className={cn(
-							"flex min-w-0 flex-col gap-5 transition-opacity",
+							"flex min-w-0 flex-col gap-4 transition-opacity",
 							isReadOnly && "opacity-55",
 						)}
 					>
-						<div className="rounded-[18px] border border-night/[0.08] bg-night/[0.02] p-3.5 dark:border-white/[0.08] dark:bg-white/[0.03]">
-							<Row label={t("appBuilder.theme.design.label")}>
+						{/* Keep the manual controls in view until the user wants to describe a design. */}
+						<details className="group/design rounded-2xl border border-spark/35 bg-spark/10 open:bg-background">
+							<summary className="flex min-h-12 cursor-pointer list-none items-center gap-2.5 rounded-2xl px-3 py-2 font-bold font-grotesk text-[15px] leading-snug outline-none hover:bg-spark/10 focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+								<span className="grid size-7 shrink-0 place-items-center rounded-[10px] bg-night text-spark dark:bg-accent">
+									<SparkleIcon weight="fill" aria-hidden className="size-4" />
+								</span>
+								{design.isPending
+									? t("appBuilder.theme.design.generating")
+									: t("appBuilder.theme.design.label")}
+								<CaretDownIcon
+									aria-hidden
+									weight="bold"
+									className="ms-auto size-3.5 shrink-0 text-muted-foreground group-open/design:rotate-180 motion-safe:transition-transform"
+								/>
+							</summary>
+							<div className="flex flex-col gap-2.5 px-3 pb-3">
 								<Textarea
 									aria-label={t("appBuilder.theme.design.label")}
 									aria-describedby={designHintId}
@@ -367,10 +440,10 @@ export default function ThemeSheet({
 									onKeyDown={onPromptKeyDown}
 									className={cn(
 										PANEL_INPUT_CLASS,
-										"h-auto max-h-40 min-h-20 resize-none rounded-[16px] py-2.5 text-[13px] leading-snug md:text-[13px]",
+										"h-auto max-h-40 min-h-20 resize-none rounded-xl py-2.5 text-base leading-snug md:text-sm dark:bg-card",
 									)}
 								/>
-								<div className="flex flex-wrap gap-1.5">
+								<div className="grid grid-cols-2 gap-1.5">
 									{DESIGN_EXAMPLES.map((example) => {
 										const brief = t(
 											`appBuilder.theme.design.examples.${example}`,
@@ -380,68 +453,94 @@ export default function ThemeSheet({
 												key={example}
 												type="button"
 												onClick={() => setPrompt(brief)}
-												className="rounded-full border border-night/[0.1] bg-white px-2.5 py-1 font-grotesk font-medium text-[12px] text-night/70 outline-none transition-colors duration-150 hover:border-night/25 hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground/70 dark:hover:border-white/30 dark:hover:text-foreground"
+												className="group flex items-center justify-between gap-1 rounded-[10px] border bg-card px-2 py-1.5 text-start font-grotesk font-medium text-ink-soft text-xs leading-snug outline-none transition-colors hover:border-ember/40 hover:bg-cream/40 focus-visible:ring-2 focus-visible:ring-ring/50 dark:hover:bg-accent"
 											>
 												{brief}
+												<ArrowUpRightIcon
+													aria-hidden
+													className="size-3.5 shrink-0 text-ember-text transition-transform motion-safe:group-hover:-translate-y-0.5 rtl:-scale-x-100"
+												/>
 											</button>
 										);
 									})}
 								</div>
+								<p
+									id={designHintId}
+									className="text-muted-foreground text-xs leading-snug"
+								>
+									{t("appBuilder.theme.design.hint")}
+								</p>
 								<Button
+									size="sm"
 									disabled={!canDesign}
 									onClick={designTheme}
-									className={cn(PANEL_PRIMARY_BUTTON_CLASS, "mt-1")}
+									aria-describedby={designHintId}
+									className="w-full bg-night font-semibold text-[13px] text-paper shadow-key hover:bg-night/90 disabled:opacity-60 dark:bg-muted dark:hover:bg-accent"
 								>
-									<SparkleIcon aria-hidden weight="fill" />
+									{design.isPending ? (
+										<CircleNotchIcon
+											aria-hidden
+											className="motion-safe:animate-spin"
+										/>
+									) : (
+										<SparkleIcon
+											aria-hidden
+											weight="fill"
+											className="text-spark"
+										/>
+									)}
 									{design.isPending
 										? t("appBuilder.theme.design.generating")
 										: t("appBuilder.theme.design.generate")}
 								</Button>
-								<p
-									id={designHintId}
-									className="text-[12px] text-night/50 leading-snug dark:text-foreground/50"
-								>
-									{t("appBuilder.theme.design.hint")}
-								</p>
-								{designError !== null ? (
-									<p
-										role="alert"
-										className="font-sans text-[12px] text-destructive leading-snug"
-									>
-										{designError}
-									</p>
-								) : null}
-							</Row>
-						</div>
-						<Row label={t("appBuilder.theme.fields.look")}>
-							<Select
-								value={industry}
-								// The fieldset does not lock a Radix Select. Radix opens it on pointerdown, and its list is a portal.
-								disabled={isLocked}
-								onValueChange={(value) =>
-									setIndustry(
-										INDUSTRY_FILTERS.find((category) => category === value) ??
-											"all",
-									)
-								}
+							</div>
+						</details>
+						{/* The error stays visible even if the user closes the brief during generation. */}
+						{designError !== null ? (
+							<p
+								role="alert"
+								className="font-sans text-destructive text-xs leading-snug"
 							>
-								<SelectTrigger
-									aria-label={t("appBuilder.theme.industry")}
-									className={SELECT_TRIGGER_CLASS}
+								{designError}
+							</p>
+						) : null}
+						<div className="flex flex-col gap-2">
+							<div className="flex items-center justify-between gap-2">
+								<h3 className="font-bold font-grotesk text-[15px]">
+									{t("appBuilder.theme.fields.look")}
+								</h3>
+								<Select
+									value={industry}
+									// The fieldset does not lock a Radix Select. Radix opens it on pointerdown, and its list is a portal.
+									disabled={isLocked}
+									onValueChange={(value) =>
+										setIndustry(
+											INDUSTRY_FILTERS.find((category) => category === value) ??
+												"all",
+										)
+									}
 								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent position="popper">
-									<SelectItem value="all">
-										{t("appBuilder.theme.allIndustries")}
-									</SelectItem>
-									{INDUSTRY_FILTERS.map((category) => (
-										<SelectItem key={category} value={category}>
-											{t(`appBuilder.theme.categories.${category}`)}
+									<SelectTrigger
+										aria-label={t("appBuilder.theme.industry")}
+										className={cn(
+											SELECT_TRIGGER_CLASS,
+											"w-auto max-w-[75%] data-[size=default]:h-8",
+										)}
+									>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent position="popper">
+										<SelectItem value="all">
+											{t("appBuilder.theme.allIndustries")}
 										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+										{INDUSTRY_FILTERS.map((category) => (
+											<SelectItem key={category} value={category}>
+												{t(`appBuilder.theme.categories.${category}`)}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</Select>
+							</div>
 							<Select
 								// A world or a seeds theme has no look: the empty value shows the placeholder.
 								value={selectedLook ?? ""}
@@ -453,7 +552,10 @@ export default function ThemeSheet({
 							>
 								<SelectTrigger
 									aria-label={t("appBuilder.theme.fields.look")}
-									className={cn(SELECT_TRIGGER_CLASS, "h-11 ps-2")}
+									className={cn(
+										SELECT_TRIGGER_CLASS,
+										"@container/look rounded-2xl p-2 data-[size=default]:h-auto *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 *:data-[slot=select-value]:gap-3",
+									)}
 								>
 									{/* The trigger draws the theme on screen itself: its look can be outside the industry filter, */}
 									{/* and a world or a seeds theme has no item. */}
@@ -486,16 +588,23 @@ export default function ThemeSheet({
 									))}
 								</SelectContent>
 							</Select>
+						</div>
+						<Row label={t("appBuilder.theme.fields.mode")}>
+							<SegmentedControl
+								ariaLabel={t("appBuilder.theme.fields.mode")}
+								value={selection.mode}
+								options={APP_THEME_OPTIONS.mode.map((mode) => ({
+									value: mode,
+									label: t(`appBuilder.theme.options.mode.${mode}`),
+									icon: mode === "light" ? SunIcon : MoonStarsIcon,
+								}))}
+								onChange={(mode) => change({ mode })}
+								className="w-full *:h-8 *:flex-1"
+							/>
 						</Row>
-						<SegmentRow
-							label={t("appBuilder.theme.fields.mode")}
-							value={selection.mode}
-							values={APP_THEME_OPTIONS.mode}
-							labelOf={(mode) => t(`appBuilder.theme.options.mode.${mode}`)}
-							onChange={(mode) => change({ mode })}
-						/>
 						<Row label={t("appBuilder.theme.fields.primary")}>
-							<div className="flex flex-wrap gap-1">
+							{/* The look color and the 17 hues fill two equal rows. */}
+							<div className="grid grid-cols-9 justify-items-center gap-1">
 								<ColorDot
 									color={lookPrimaryOf(selection, saved.world, palette.primary)}
 									label={t("appBuilder.theme.fromLook")}
@@ -518,6 +627,7 @@ export default function ThemeSheet({
 								onChange={(primary) => change({ primary })}
 							/>
 						</Row>
+						<hr />
 						<Row label={t("appBuilder.theme.fields.font")}>
 							<Select
 								value={selection.font}
@@ -593,6 +703,7 @@ export default function ThemeSheet({
 							labelOf={(scale) => t(`appBuilder.theme.options.scale.${scale}`)}
 							onChange={(scale) => change({ scale })}
 						/>
+						<hr />
 						<SegmentRow
 							label={t("appBuilder.theme.fields.radius")}
 							value={selection.radius}
@@ -632,6 +743,7 @@ export default function ThemeSheet({
 							}
 							onChange={(shadowStyle) => change({ shadowStyle })}
 						/>
+						<hr />
 						<SegmentRow
 							label={t("appBuilder.theme.fields.content")}
 							value={selection.content}
@@ -711,8 +823,9 @@ export default function ThemeSheet({
 							labelOf={(frame) => t(`appBuilder.theme.options.frame.${frame}`)}
 							onChange={(frame) => change({ frame })}
 						/>
+						<hr />
 						<Row label={t("appBuilder.theme.fields.icons")}>
-							{/* Six segments do not fit the sheet: "Duotone" needs 51px, and one segment gives 46px. */}
+							{/* Six translated labels do not fit a narrow sheet. The select shows each icon at its actual weight. */}
 							<Select
 								value={selection.icons}
 								// The fieldset does not lock a Radix Select. Radix opens it on pointerdown, and its list is a portal.
@@ -733,6 +846,11 @@ export default function ThemeSheet({
 								<SelectContent position="popper">
 									{APP_THEME_OPTIONS.icons.map((icons) => (
 										<SelectItem key={icons} value={icons}>
+											<PaletteIcon
+												aria-hidden
+												weight={icons}
+												className="size-4"
+											/>
 											{t(`appBuilder.theme.options.icons.${icons}`)}
 										</SelectItem>
 									))}
@@ -750,21 +868,21 @@ export default function ThemeSheet({
 						/>
 					</fieldset>
 				</div>
-				<SheetFooter className="gap-2 border-night/[0.07] border-t px-5 py-4 dark:border-white/[0.07]">
+				<SheetFooter className="shrink-0 gap-2 border-t bg-background px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5">
 					{saveError !== null ? (
 						<p
 							role="alert"
-							className="font-sans text-[12px] text-destructive leading-snug"
+							className="max-h-[20dvh] overflow-y-auto font-sans text-destructive text-xs leading-snug [overflow-wrap:anywhere]"
 						>
 							{saveError}
 						</p>
 					) : null}
-					<div className="flex gap-2">
+					<div className="flex flex-wrap items-center gap-2">
 						<Button
 							variant="outline"
 							disabled={isLocked}
 							onClick={() => applySelection(randomSelection(Math.random))}
-							className={cn(PANEL_SECONDARY_BUTTON_CLASS, "flex-1")}
+							className={FOOTER_ACTION_CLASS}
 						>
 							<ShuffleIcon aria-hidden weight="bold" />
 							{t("appBuilder.theme.random")}
@@ -777,30 +895,46 @@ export default function ThemeSheet({
 								design.reset();
 								onDraftChange(null);
 							}}
-							className={cn(PANEL_SECONDARY_BUTTON_CLASS, "flex-1")}
+							className={FOOTER_ACTION_CLASS}
 						>
 							<ArrowCounterClockwiseIcon aria-hidden weight="bold" />
 							{t("appBuilder.theme.reset")}
 						</Button>
+						<KeycapButton
+							type="button"
+							size="sm"
+							disabled={isLocked || draft === null}
+							onClick={saveDraft}
+							className="min-w-24 flex-auto px-2 text-[13px] focus-visible:outline-night disabled:opacity-60 disabled:shadow-none dark:focus-visible:outline-white max-[380px]:[&_svg]:hidden"
+						>
+							{save.isPending ? (
+								<CircleNotchIcon
+									aria-hidden
+									className="size-4 motion-safe:animate-spin"
+								/>
+							) : (
+								<CheckIcon aria-hidden weight="bold" className="size-4" />
+							)}
+							{save.isPending
+								? t("appBuilder.theme.saving")
+								: t("appBuilder.theme.save")}
+						</KeycapButton>
 					</div>
-					<Button
-						disabled={isLocked || draft === null}
-						onClick={saveDraft}
-						className={PANEL_PRIMARY_BUTTON_CLASS}
-					>
-						{save.isPending
-							? t("appBuilder.theme.saving")
-							: t("appBuilder.theme.save")}
-					</Button>
 				</SheetFooter>
 			</SheetContent>
 		</Sheet>
 	);
 }
 
-/** The pill trigger of the selects of the sheet, in the look of the panel fields. */
-const SELECT_TRIGGER_CLASS =
-	"h-9 w-full rounded-full border-night/[0.12] bg-white px-4 font-grotesk font-medium text-[13px] shadow-none dark:border-white/[0.12] dark:bg-white/[0.04]";
+// A long industry or font name must leave room for the dropdown arrow.
+const SELECT_TRIGGER_CLASS = cn(
+	PANEL_INPUT_CLASS,
+	"w-full min-w-0 rounded-xl font-grotesk font-medium text-[13px] hover:border-foreground/30 focus-visible:ring-ring/30 *:data-[slot=select-value]:truncate dark:bg-background",
+);
+
+// Narrow phones keep all three action names. The icons return when the labels have room.
+const FOOTER_ACTION_CLASS =
+	"h-9 flex-1 border-input bg-card px-2 font-grotesk font-semibold text-[13px] shadow-raised has-[>svg]:px-2 dark:bg-card max-[380px]:[&_svg]:hidden";
 
 /**
  * The clear message of a failed save, or null. The 409 codes of the theme PUT get the words of the sheet.
@@ -876,7 +1010,7 @@ function lookPrimaryOf(
 function Row({ label, children }: { label: string; children: ReactNode }) {
 	return (
 		<div className="flex flex-col gap-2">
-			<p className="font-grotesk font-medium text-[13px] text-night dark:text-foreground">
+			<p className="font-grotesk font-semibold text-foreground text-sm">
 				{label}
 			</p>
 			{children}
@@ -884,7 +1018,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 	);
 }
 
-/** A row of one segmented group. The segments share the width, as in the reference sheets. */
+/** A short row can hold up to five equal segments. */
 function SegmentRow<Value extends string>({
 	label,
 	value,
@@ -910,8 +1044,8 @@ function SegmentRow<Value extends string>({
 					value: option,
 					label: labelOf(option),
 				}))}
-				// Five segments must fit the sheet, so each one shrinks its padding and its text.
-				className="w-full *:min-w-0 *:flex-1 *:justify-center *:px-1 *:text-[12px]"
+				// A translated label can wrap on a small phone. The other buttons follow its height.
+				className="w-full *:h-auto *:min-h-8 *:min-w-0 *:flex-1 *:self-stretch *:whitespace-normal *:px-1 *:py-1 *:text-xs *:leading-tight [&_span]:min-w-0 [&_span]:[overflow-wrap:anywhere]"
 			/>
 		</Row>
 	);
@@ -924,13 +1058,13 @@ function SegmentRow<Value extends string>({
 function LookPreview({
 	palette,
 }: {
-	/** The palette of the current mode: a catalog look, or the resolved palette of a world or seeds theme. */
+	/** Catalog colors for the default mode of this look. */
 	palette: AppThemePalette;
 }) {
 	return (
 		<span
 			aria-hidden
-			className="flex h-[26px] w-9 shrink-0 rounded-[7px] border border-night/[0.12] p-[3px] dark:border-white/[0.14]"
+			className="flex h-8 w-11 shrink-0 rounded-lg border border-foreground/15 p-[3px]"
 			style={{ background: palette.canvas }}
 		>
 			<span
@@ -973,17 +1107,25 @@ function ColorDot({
 				aria-pressed={isSelected}
 				onClick={onClick}
 				className={cn(
-					"grid size-7 place-items-center rounded-full border-2 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ember/30",
+					"grid aspect-square w-full max-w-9 place-items-center rounded-[11px] border-2 p-[2px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
 					isSelected
-						? "border-night dark:border-foreground"
-						: "border-transparent hover:border-night/20 dark:hover:border-white/25",
+						? "border-foreground"
+						: "border-transparent hover:border-foreground/30",
 				)}
 			>
 				<span
 					aria-hidden
-					className="size-5 rounded-full border border-black/10"
+					className="grid size-full place-items-center rounded-[7px] ring-1 ring-foreground/10 ring-inset"
 					style={{ background: color }}
-				/>
+				>
+					{isSelected ? (
+						<CheckIcon
+							aria-hidden
+							weight="bold"
+							className="size-3.5 rounded-full bg-white p-0.5 text-night"
+						/>
+					) : null}
+				</span>
 			</button>
 		</IconAction>
 	);
@@ -1027,13 +1169,13 @@ function BrandColorField({
 		<div className="mt-1.5">
 			<label
 				htmlFor={inputId}
-				className="font-grotesk font-medium text-[12px] text-night/65 dark:text-foreground/65"
+				className="font-grotesk font-semibold text-foreground text-sm"
 			>
 				{t("appBuilder.theme.brandColor")}
 			</label>
 			<div className="mt-1.5 flex items-center gap-2">
 				<span
-					className="relative size-9 shrink-0 rounded-full border border-night/[0.12] focus-within:ring-2 focus-within:ring-ember/30 dark:border-white/[0.12]"
+					className="relative size-9 shrink-0 rounded-xl border border-foreground/15 shadow-raised focus-within:ring-2 focus-within:ring-ring/60"
 					style={{ background: pickerHex }}
 				>
 					<input
@@ -1041,7 +1183,7 @@ function BrandColorField({
 						aria-label={t("appBuilder.theme.brandColorPicker")}
 						value={pickerHex}
 						onChange={(event) => applyText(event.target.value)}
-						className="absolute inset-0 size-full cursor-pointer rounded-full opacity-0"
+						className="absolute inset-0 size-full cursor-pointer rounded-xl opacity-0"
 					/>
 				</span>
 				<Input
@@ -1049,22 +1191,23 @@ function BrandColorField({
 					// A hex reads left to right in every locale.
 					dir="ltr"
 					value={text}
-					placeholder="#1f6098"
+					placeholder={pickerHex}
 					spellCheck={false}
 					autoComplete="off"
 					aria-invalid={isInvalid}
 					aria-describedby={hintId}
 					onChange={(event) => applyText(event.target.value)}
-					className={cn(PANEL_INPUT_CLASS, "font-mono text-[13px]")}
+					className={cn(
+						PANEL_INPUT_CLASS,
+						"rounded-xl font-mono text-base tracking-normal md:text-[13px] dark:bg-background",
+					)}
 				/>
 			</div>
 			<p
 				id={hintId}
 				className={cn(
-					"mt-1.5 text-[12px] leading-snug",
-					isInvalid
-						? "text-destructive"
-						: "text-night/50 dark:text-foreground/50",
+					"mt-1.5 text-xs leading-snug",
+					isInvalid ? "text-destructive" : "text-muted-foreground",
 				)}
 			>
 				{t(

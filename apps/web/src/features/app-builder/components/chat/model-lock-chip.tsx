@@ -1,24 +1,18 @@
 /**
- * The model chip of a conversation after its first turn. The tier is then
- * locked, so the chip shows the tier name with a lock, the Fast mark while
- * Fast mode is on, and a brain while the thinking level is not Balanced.
- * A click opens a short note, a new conversation button, a Fast mode row,
- * and the thinking row: both can still change on each message. Rendered by
- * composer.tsx in place of BuilderModelPicker. helpers.ts maps the model id
- * to its tier and its Fast row. mode-switch-row.tsx draws the Fast row, and
- * thinking-level-row.tsx the thinking row and the brain mark.
+ * Composer shows this menu after the first turn locks the model tier.
+ * ModelTrigger and ModelMenuHeader keep the tier visible while Fast and Thinking remain adjustable.
+ * The project page supplies the lock and the action to start another conversation.
  */
 
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
 import { LockSimpleIcon } from "@phosphor-icons/react/LockSimple";
+import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Popover,
 	PopoverClose,
 	PopoverContent,
-	PopoverTrigger,
 } from "@wandit/ui/components/popover";
-import { cn } from "@wandit/ui/lib/utils";
 
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -27,10 +21,13 @@ import {
 	hasThinkingControl,
 } from "../../lib/helpers";
 import type { BuilderModelPick } from "../../lib/use-builder-model-pick";
-import { PROMPT_CHIP_CLASS, TIER_STYLE } from "../builder-model-picker";
+import {
+	MODEL_MENU_CLASS,
+	ModelMenuHeader,
+	ModelTrigger,
+} from "../builder-model-picker";
 import { ModeSwitchRow } from "../mode-switch-row";
-import { ThinkingLevelRow, ThinkingMark } from "../thinking-level-row";
-import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
+import { ThinkingLevelRow } from "../thinking-level-row";
 
 /** The locked model of the open conversation. The page makes it (lockedTurnModelOf) and passes it through the chat pane and the composer. */
 export type ModelLock = {
@@ -52,7 +49,7 @@ export type ModelLockChipProps = {
 };
 
 /**
- * A soft chip like the model menu chip, with a lock in place of the gauge.
+ * The lock replaces the gauge after the first message.
  * It stays enabled while a turn runs: a Fast or thinking change applies
  * from the next send.
  */
@@ -100,91 +97,71 @@ export function ModelLockChip({
 
 	return (
 		<Popover>
-			<PopoverTrigger asChild>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					aria-label={chipLabel}
-					className={cn(
-						PROMPT_CHIP_CLASS,
-						// The kit `sm` size pads a button with an svg child through `has-[>svg]`, so the padding uses the same variant.
-						"h-8 min-w-0 shrink gap-1.5 text-[13px] has-[>svg]:ps-2.5 has-[>svg]:pe-3",
-					)}
-				>
-					<LockSimpleIcon
-						weight="bold"
-						className={cn(
-							"size-4 shrink-0",
-							tier === undefined ? undefined : TIER_STYLE[tier.id].text,
-						)}
-						aria-hidden
-					/>
-					<span className="min-w-0 truncate">{chipText}</span>
-					{isFast ? (
-						<LightningIcon
-							weight="fill"
-							className="size-3.5 shrink-0 text-amber-500"
-							aria-hidden
-						/>
-					) : null}
-					{markedThinking === undefined ? null : (
-						<ThinkingMark level={markedThinking} />
-					)}
-				</Button>
-			</PopoverTrigger>
+			<ModelTrigger
+				icon={LockSimpleIcon}
+				title={chipText}
+				label={chipLabel}
+				isFast={isFast}
+				thinking={markedThinking}
+			/>
 			<PopoverContent
-				align="start"
 				side="top"
 				collisionPadding={12}
-				className="w-64 max-w-[calc(100vw-24px)] p-3"
+				className={MODEL_MENU_CLASS}
+				aria-label={lockLabel}
 			>
-				<p className="font-grotesk font-semibold text-[13px]">{chipText}</p>
-				<p className="mt-1 font-sans text-[12px] text-popover-foreground/75 leading-snug">
-					{t("appBuilder.chat.model.lock.body")}
-				</p>
-				{onCreateChat ? (
-					// The page opens the new conversation and mounts a new composer. The close also runs when the create fails.
-					<PopoverClose asChild>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={onCreateChat}
-							className={cn("mt-2.5 w-full", CARD_SECONDARY_BUTTON_CLASS)}
-						>
-							{t("appBuilder.chat.model.lock.newChat")}
-						</Button>
-					</PopoverClose>
-				) : null}
-				<ModeSwitchRow
-					icon={LightningIcon}
-					title={t("appBuilder.chat.model.fast")}
-					// Fast and normal keep separate prompt caches, so the first message after a switch writes the whole conversation again.
-					hint={`${t("appBuilder.chat.model.fastWarning")} ${t("appBuilder.chat.model.lock.fastSwitchHint")}`}
-					unavailableHint={
-						lock.isFastBlocked
-							? t("appBuilder.chat.model.lock.fastAfterCard")
-							: canSwitchFast
+				<ModelMenuHeader
+					title={t("appBuilder.chat.model.chip", { tier: chipText })}
+					hint={t("appBuilder.chat.model.lock.body")}
+				/>
+				<div className="px-3.5 pb-3.5">
+					<ModeSwitchRow
+						icon={LightningIcon}
+						title={t("appBuilder.chat.model.fast")}
+						// Fast and normal keep separate prompt caches, so the first message after a switch writes the whole conversation again.
+						hint={`${t("appBuilder.chat.model.fastWarning")} ${t("appBuilder.chat.model.lock.fastSwitchHint")}`}
+						unavailableHint={
+							lock.isFastBlocked
+								? t("appBuilder.chat.model.lock.fastAfterCard")
+								: canSwitchFast
+									? undefined
+									: t("appBuilder.chat.model.fastUnavailable", {
+											tier: chipText,
+										})
+						}
+						checked={isFast}
+						onCheckedChange={lock.onFastChange}
+					/>
+					<ThinkingLevelRow
+						level={hasThinking ? pick.thinking : "balanced"}
+						onLevelChange={pick.setThinking}
+						unavailableHint={
+							hasThinking
 								? undefined
-								: t("appBuilder.chat.model.fastUnavailable", {
+								: t("appBuilder.chat.model.thinking.unavailable", {
 										tier: chipText,
 									})
-					}
-					checked={isFast}
-					onCheckedChange={lock.onFastChange}
-				/>
-				<ThinkingLevelRow
-					level={hasThinking ? pick.thinking : "balanced"}
-					onLevelChange={pick.setThinking}
-					unavailableHint={
-						hasThinking
-							? undefined
-							: t("appBuilder.chat.model.thinking.unavailable", {
-									tier: chipText,
-								})
-					}
-				/>
+						}
+					/>
+					{onCreateChat ? (
+						// Changing tiers needs a new conversation. The current one keeps its history.
+						<PopoverClose asChild>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={onCreateChat}
+								className="mt-3 h-auto min-h-9 w-full whitespace-normal border-input bg-card py-2 font-grotesk font-semibold text-[13px] text-foreground leading-snug shadow-raised hover:bg-muted dark:bg-muted"
+							>
+								<NotePencilIcon
+									className="size-4 text-ember-text"
+									aria-hidden
+								/>
+								{t("appBuilder.chat.model.lock.newChat")}
+							</Button>
+						</PopoverClose>
+					) : null}
+				</div>
 			</PopoverContent>
 		</Popover>
 	);

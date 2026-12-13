@@ -50,12 +50,12 @@ export function ShareButton({ projectId, projectName }: ShareButtonProps) {
 				variant="outline"
 				aria-label={t("sharing.share.button")}
 				onClick={() => setIsOpen(true)}
-				// A flat white pill with a hairline, one step under the ember Publish key next to it.
-				className="h-8 gap-2 rounded-full border-night/[0.12] bg-white px-2.5 font-grotesk font-medium text-[13px] text-night hover:bg-night/[0.04] hover:text-night active:translate-y-px sm:px-4 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-foreground dark:hover:bg-white/[0.08] dark:hover:text-foreground"
+				// The label and member stack need more space than the narrowest preview bar can provide.
+				className="h-8 gap-1.5 border-input bg-card font-medium text-[13px] text-foreground shadow-raised @min-[440px]/work:has-[>svg]:px-3 has-[>svg]:px-2 dark:bg-card"
 			>
 				{people.length > 0 ? (
 					// The stack needs room, so a phone shows only the icon.
-					<AvatarGroup className="hidden md:flex">
+					<AvatarGroup className="@min-[620px]/work:flex hidden">
 						{people.slice(0, AVATAR_STACK_MAX).map((person) => (
 							<PersonAvatar
 								key={person.userId}
@@ -72,10 +72,14 @@ export function ShareButton({ projectId, projectName }: ShareButtonProps) {
 				) : null}
 				<UserPlusIcon
 					aria-hidden
-					weight="bold"
-					className={people.length > 0 ? "size-4 md:hidden" : "size-4"}
+					weight="regular"
+					className={
+						people.length > 0 ? "@min-[620px]/work:hidden size-4" : "size-4"
+					}
 				/>
-				<span className="hidden sm:inline">{t("sharing.share.button")}</span>
+				<span className="@min-[440px]/work:inline hidden">
+					{t("sharing.share.button")}
+				</span>
 			</Button>
 			<ProjectShareDialog
 				projectId={projectId}

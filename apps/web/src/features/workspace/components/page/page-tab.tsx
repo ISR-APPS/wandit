@@ -158,20 +158,18 @@ export function targetCommentDraftVersionAfterDispatch(
 	return result === "sent" ? current + 1 : current;
 }
 
+/** A reload from MainPaneHeader resets only the preview frame. */
 export function PageTab({ reloadKey }: { reloadKey: number }) {
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<SaveBar />
 			<HistoricalVersionBanner />
-			<div className="flex min-h-0 flex-1">
-				{/* The stage floor is plain parchment (3a reference) — one step
-				    lighter than the sand card that hosts it. The stage keeps the
-				    full row width: edit (Modifier) controls live in the LEFT pane
-				    (edit-panel.tsx, swapped in for the chat by workspace-page.tsx),
-				    not in a rail beside the preview. */}
-				<div className="relative min-h-0 flex-1 overflow-hidden bg-background">
-					<PreviewStage reloadKey={reloadKey} />
-				</div>
+			<div className="relative min-h-0 flex-1 overflow-hidden bg-sand">
+				<div
+					className="pointer-events-none absolute inset-0 bg-dots"
+					aria-hidden
+				/>
+				<PreviewStage reloadKey={reloadKey} />
 			</div>
 			<DiscardConfirmDialog />
 			<ConflictDialog />
@@ -538,15 +536,15 @@ function PreviewStage({ reloadKey }: { reloadKey: number }) {
 
 	if (pageOverviewPending || (previewVersion && htmlQuery.isPending)) {
 		return (
-			<div className="relative flex h-full items-center justify-center p-6">
-				<Skeleton className="h-full max-h-[720px] w-[390px] max-w-full rounded-[2rem]" />
+			<div className="relative flex h-full items-center justify-center p-4">
+				<Skeleton className="h-full max-h-[844px] w-[390px] max-w-full rounded-[40px]" />
 			</div>
 		);
 	}
 
 	if (!previewVersion) {
 		return (
-			<div className="relative flex h-full items-center justify-center p-6">
+			<div className="items-center-safe relative flex h-full justify-center overflow-y-auto p-6">
 				{isGenerating ? (
 					<GeneratingPanel pendingVersionNumber={pendingVersionNumber} />
 				) : attempt?.status === "failed" ? (
@@ -584,7 +582,10 @@ function PreviewStage({ reloadKey }: { reloadKey: number }) {
 	return (
 		<div
 			ref={stageRef}
-			className="relative flex h-full items-center justify-center p-4 md:p-6"
+			className={cn(
+				"relative flex h-full items-center justify-center",
+				mobile && "p-3 md:p-6",
+			)}
 		>
 			{attempt?.status === "failed" ? (
 				// A later build failed but this version still stands — quiet note
@@ -605,11 +606,10 @@ function PreviewStage({ reloadKey }: { reloadKey: number }) {
 				transition={{ type: "spring", bounce: 0.14, duration: 0.55 }}
 				className={cn(
 					"relative flex min-h-0 overflow-hidden",
+					// The compact frame leaves room for the phone rim. The desktop uses the full preview width.
 					mobile
-						? // Dark phone bezel (3a reference): the generated page is the
-							// only place the system goes dark.
-							"h-full max-h-[632px] w-[304px] max-w-full rounded-[38px] border border-black/12 bg-[#0a0a0c] p-2 shadow-[0_40px_80px_-30px_rgb(0_0_0_/_0.4)]"
-						: "h-full w-full max-w-[1440px] rounded-2xl border bg-white shadow-shell",
+						? "h-full max-h-[844px] w-[390px] max-w-full rounded-[40px] bg-night p-2 shadow-[0_12px_32px_-12px_rgb(30_31_26/0.35)] ring-1 ring-foreground/20"
+						: "size-full bg-white",
 				)}
 			>
 				<div
@@ -617,7 +617,7 @@ function PreviewStage({ reloadKey }: { reloadKey: number }) {
 						"relative flex min-h-0 flex-1 overflow-hidden",
 						// The screen stays void-dark so the load-in feels like a phone
 						// waking up; the iframe paints its own page background.
-						mobile ? "rounded-[31px] bg-void" : "rounded-none bg-white",
+						mobile ? "rounded-[32px] bg-void" : "rounded-none bg-white",
 					)}
 				>
 					<PreviewFrame
@@ -626,13 +626,6 @@ function PreviewStage({ reloadKey }: { reloadKey: number }) {
 						title={`${project?.name ?? t("workspace.page.previewFallback")} — v${previewVersion.number}`}
 						frameRef={iframeRef}
 					/>
-					{/* Bezel handle bar — physically centered; no reading direction. */}
-					{mobile ? (
-						<span
-							aria-hidden
-							className="pointer-events-none absolute top-2 left-1/2 z-10 h-[5px] w-[70px] -translate-x-1/2 rounded-full bg-white/18"
-						/>
-					) : null}
 				</div>
 				{/* While editing, the overlay would swallow the editor's clicks —
 				    keep it browse-only (the toolbar still shows build status). */}
@@ -709,7 +702,7 @@ function PreviewFrame({
 			title={title}
 			onLoad={() => setLoaded(true)}
 			className={cn(
-				"size-full border-0 bg-white transition-opacity duration-300",
+				"size-full border-0 bg-white transition-opacity duration-300 motion-reduce:transition-none",
 				loaded ? "opacity-100" : "opacity-0",
 			)}
 		/>
@@ -736,27 +729,21 @@ function GeneratingPanel({
 	}, [generatingSteps.length]);
 
 	return (
-		<div className="relative flex w-72 flex-col items-center gap-4 rounded-2xl border bg-card/90 p-6 text-center shadow-xl backdrop-blur-sm">
-			<div className="relative">
-				<div
-					aria-hidden
-					className="absolute -inset-2 animate-pulse rounded-full bg-gradient-ember opacity-20 blur-md"
-				/>
-				<span className="relative grid size-11 place-items-center rounded-full border border-primary/30 bg-background">
-					<Spark className="size-4 animate-pulse text-primary" />
-				</span>
-			</div>
+		<div className="relative flex w-72 max-w-full flex-col items-center gap-4 rounded-2xl border bg-card p-6 text-center shadow-raised">
+			<span className="grid size-10 place-items-center rounded-xl bg-night shadow-key dark:ring-1 dark:ring-white/10">
+				<Spark className="size-5 text-spark motion-safe:animate-pulse" />
+			</span>
 			<div>
 				<p className="font-display font-semibold text-sm">
 					{t("workspace.page.generatingTitle", { n: pendingVersionNumber })}
 				</p>
-				<p className="mt-1 h-4 font-mono text-[11px] text-muted-foreground">
+				<p className="mt-1 text-muted-foreground text-xs">
 					{generatingSteps[stepIndex]}
 				</p>
 			</div>
 			<div className="h-1 w-full overflow-hidden rounded-full bg-muted">
 				<motion.div
-					className="h-full w-1/3 rounded-full bg-gradient-ember"
+					className="h-full w-1/3 rounded-full bg-ember"
 					animate={{ x: ["-100%", "300%"] }}
 					transition={{
 						duration: 1.4,
@@ -816,10 +803,20 @@ function EmptyPreview() {
 	const { chatOpen, toggleChat } = useWorkspace();
 	return (
 		<div className="relative flex flex-col items-center gap-2.5 text-center">
-			<span className="grid size-11 place-items-center rounded-full border border-primary/25 bg-card">
-				<Spark className="size-4 text-primary/70" />
-			</span>
-			<p className="font-display font-semibold text-base">
+			<div
+				aria-hidden
+				className="mb-3 w-36 rounded-2xl bg-night p-2.5 shadow-raised dark:ring-1 dark:ring-white/15"
+			>
+				<div className="mb-2 flex items-center gap-1">
+					<span className="size-1.5 rounded-full bg-white/40" />
+					<span className="size-1.5 rounded-full bg-white/40" />
+					<span className="size-1.5 rounded-full bg-white/40" />
+				</div>
+				<div className="grid h-16 place-items-center rounded-lg bg-ember">
+					<Spark className="size-7 text-cream" />
+				</div>
+			</div>
+			<p className="font-bold font-grotesk text-xl tracking-tight rtl:tracking-normal">
 				{t("workspace.page.emptyTitle")}
 			</p>
 			<p className="max-w-xs text-muted-foreground text-sm leading-relaxed">

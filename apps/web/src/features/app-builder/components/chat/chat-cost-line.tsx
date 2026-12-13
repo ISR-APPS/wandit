@@ -24,7 +24,7 @@ import { formatUsdMicros } from "../../lib/helpers";
 
 // The muted 12 px look of the receipt line in chat-message.tsx.
 const LINE_CLASS =
-	"flex items-center gap-1.5 font-grotesk text-[12px] text-night/45 tabular-nums dark:text-foreground/45";
+	"flex items-center gap-1.5 text-center text-xs text-muted-foreground tabular-nums";
 
 /** One line under the composer. Outside a dev build, or with no model row, it is plain text and opens nothing. */
 export function ChatCostLine({
@@ -37,7 +37,7 @@ export function ChatCostLine({
 	const credits = centiCreditsToCredits(cost.credits);
 	const content = (
 		<>
-			<CoinsIcon weight="fill" className="size-3 shrink-0" aria-hidden />
+			<CoinsIcon weight="duotone" className="size-3 shrink-0" aria-hidden />
 			{t("appBuilder.chat.cost.line", {
 				usd: formatUsdMicros(cost.usdMicros, locale),
 				credits: t("appBuilder.chat.cost.credits", {

@@ -1,8 +1,7 @@
-// Collapsible chat pane: persisted history, live AI SDK stream parts and the
-// compact ember PromptBox. Sizing/positioning (resizable panel on desktop,
-// full-screen overlay on mobile) is owned by the parent layout — this
-// component only fills its container (desktop passes card chrome via
-// className) and self-inerts when collapsed.
+/**
+ * WorkspacePage keeps this pane mounted when the editor or preview covers the chat.
+ * The pane reads history and live replies from the shared chat and sends requests through PromptBox.
+ */
 
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -10,23 +9,17 @@ import type {
 	UploadAttachmentResponse,
 } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuTrigger,
-} from "@wandit/ui/components/dropdown-menu";
 import { Skeleton } from "@wandit/ui/components/skeleton";
 import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
 } from "@wandit/ui/components/tooltip";
-import { cn } from "@wandit/ui/lib/utils";
 import {
 	AlertTriangle,
+	ArrowUpRight,
 	Crosshair,
-	MoreHorizontal,
+	MessageSquare,
 	PanelLeftClose,
 } from "lucide-react";
 import { AnimatePresence } from "motion/react";
@@ -58,10 +51,11 @@ import { useRequestTray } from "./request-tray/use-request-tray";
 import { StatusMessageHeader } from "./status-message-header";
 import { TargetChip } from "./target-chip";
 
-export function ChatPane({ className }: { className?: string }) {
+/** The request tray and text input share one draft and one send action. */
+export function ChatPane() {
 	const { t, dir } = useTranslation();
 	const dictionary = useDictionary();
-	const { chatOpen, toggleChat, project, projectId } = useWorkspace();
+	const { chatOpen, toggleChat, projectId } = useWorkspace();
 	const {
 		messages,
 		status,
@@ -264,10 +258,7 @@ export function ChatPane({ className }: { className?: string }) {
 			// inert removes the collapsed pane's controls from tab order and AT —
 			// the resizable panel shrinks it to zero width rather than unmounting it.
 			inert={!chatOpen}
-			className={cn(
-				"relative z-30 flex h-full min-h-0 w-full flex-col overflow-hidden bg-card",
-				className,
-			)}
+			className="relative z-30 flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
 		>
 			<div className="flex h-full w-full flex-col">
 				{/* Screenreader announcement for the otherwise-visual stream states. */}
@@ -276,42 +267,17 @@ export function ChatPane({ className }: { className?: string }) {
 						? t("workspace.chat.thinking")
 						: ""}
 				</span>
-				<div className="flex h-12 shrink-0 items-center justify-between border-b px-4">
-					<span className="flex min-w-0 items-baseline gap-2 font-medium text-[15px]">
+				<div className="ms-4 me-2 flex h-12 shrink-0 items-center justify-between border-b">
+					<h2 className="flex min-w-0 items-center gap-2 font-semibold text-sm">
+						<MessageSquare className="size-4 text-ember-text" aria-hidden />
 						{t("workspace.chat.title")}
-						{project?.name ? (
-							<span
-								dir="auto"
-								className="min-w-0 truncate font-normal text-[13px] text-muted-foreground"
-							>
-								· {project.name}
-							</span>
-						) : null}
-					</span>
+					</h2>
 					<div className="flex items-center gap-0.5">
 						{/* Companion signal to the docked tray (design: pill lives in the
                 chat header while an ask waits on the composer). */}
 						{tray.active && tray.state ? (
 							<TrayStatusPill label={tray.state.label} className="me-1.5" />
 						) : null}
-						<DropdownMenu>
-							<DropdownMenuTrigger asChild>
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									className="text-muted-foreground"
-									aria-label={t("workspace.chat.menuLabel")}
-								>
-									<MoreHorizontal className="size-4" />
-								</Button>
-							</DropdownMenuTrigger>
-							<DropdownMenuContent align="end">
-								<DropdownMenuItem onSelect={toggleChat}>
-									<PanelLeftClose className="size-4" />
-									{t("workspace.chat.collapse")}
-								</DropdownMenuItem>
-							</DropdownMenuContent>
-						</DropdownMenu>
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<Button
@@ -321,7 +287,7 @@ export function ChatPane({ className }: { className?: string }) {
 									onClick={toggleChat}
 									aria-label={t("workspace.chat.collapse")}
 								>
-									<PanelLeftClose className="size-[15px]" />
+									<PanelLeftClose className="size-4 rtl:-scale-x-100" />
 								</Button>
 							</TooltipTrigger>
 							<TooltipContent side={dir === "rtl" ? "left" : "right"}>
@@ -333,45 +299,55 @@ export function ChatPane({ className }: { className?: string }) {
 
 				<div
 					ref={scrollRef}
-					className="scroll-warm min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-2"
+					className="scroll-warm relative min-h-0 flex-1 overflow-y-auto overscroll-contain py-5 ps-5 pe-4 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_12px),transparent)]"
 				>
 					{MOCK_CHAT_THREAD_ENABLED ? (
 						<MockChatThread onSend={sendText} />
 					) : pending ? (
-						<div className="flex flex-col gap-4">
-							<Skeleton className="ms-auto h-14 w-3/4 rounded-2xl" />
-							<Skeleton className="h-20 w-5/6 rounded-xl" />
-							<Skeleton className="ms-auto h-10 w-2/3 rounded-2xl" />
+						<div
+							aria-hidden
+							className="flex flex-col gap-3 motion-reduce:[&>*]:animate-none"
+						>
+							<Skeleton className="mb-3 h-14 w-3/4 self-end rounded-[14px]" />
+							<Skeleton className="h-5 w-24" />
+							<Skeleton className="h-3 w-full" />
+							<Skeleton className="h-3 w-2/3" />
 						</div>
 					) : isEmpty ? (
-						<div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-							<Spark className="size-5 text-primary/60" />
-							<p className="font-display font-semibold text-sm">
+						<div className="mx-auto flex min-h-full max-w-sm flex-col justify-center gap-2">
+							<span className="mb-1 grid size-9 place-items-center rounded-xl bg-night shadow-key dark:ring-1 dark:ring-white/10">
+								<Spark className="size-5 text-spark" />
+							</span>
+							<p className="font-bold font-grotesk text-xl tracking-tight rtl:tracking-normal">
 								{t("workspace.chat.emptyTitle")}
 							</p>
-							<p className="max-w-56 text-muted-foreground text-xs leading-relaxed">
+							<p className="max-w-72 text-muted-foreground text-sm leading-relaxed">
 								{t("workspace.chat.emptyBody")}
 							</p>
-							<p className="mt-4 font-mono text-[10px] text-muted-foreground/70 uppercase tracking-widest">
+							<p className="mt-4 font-medium text-muted-foreground text-xs">
 								{t("workspace.chat.suggestionsKicker")}
 							</p>
-							<div className="flex flex-col items-center gap-1.5">
+							<div className="flex flex-col gap-1.5">
 								{dictionary.workspace.chat.suggestions.map((suggestion) => (
 									<Button
 										key={suggestion}
 										type="button"
 										variant="outline"
 										size="sm"
-										className="h-7 rounded-full bg-card px-3 font-normal text-muted-foreground text-xs shadow-none hover:text-foreground"
+										className="group h-auto min-h-10 justify-between whitespace-normal bg-card py-2 text-start font-medium text-[13px] leading-relaxed hover:border-ember/40 hover:bg-cream/40 dark:bg-card dark:hover:bg-accent"
 										onClick={() => void sendText(suggestion)}
 									>
 										{suggestion}
+										<ArrowUpRight
+											className="size-4 text-muted-foreground transition-colors group-hover:text-ember-text rtl:-scale-x-100"
+											aria-hidden
+										/>
 									</Button>
 								))}
 							</div>
 						</div>
 					) : (
-						<div className="flex flex-col gap-5">
+						<div className="flex flex-col gap-6">
 							{messages.map((message, index) => (
 								<Fragment key={message.id}>
 									{message.id === noticeOwnerMessageId ? noticeRows : null}
@@ -449,7 +425,7 @@ export function ChatPane({ className }: { className?: string }) {
 					)}
 				</div>
 
-				<div className="shrink-0 px-4 pt-3.5 pb-4">
+				<div className="scroll-warm max-h-[85%] min-h-0 overflow-y-auto overscroll-contain px-3 pt-2 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
 					{/* Click-to-target chip (contract §12) — sibling of the tray slot
 					    on purpose: the tray owns topSlot. Edit-mode selection stays
 					    within the manual inspector. */}
@@ -477,6 +453,7 @@ export function ChatPane({ className }: { className?: string }) {
 						<PromptBox
 							key={composerPrefill.revision}
 							variant="compact"
+							// Only this use of the shared prompt box needs the editor spacing and colors.
 							showEngines
 							clearOnSubmit
 							attachmentsEnabled
