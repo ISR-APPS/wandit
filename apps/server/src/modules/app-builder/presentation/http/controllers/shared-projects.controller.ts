@@ -10,8 +10,7 @@ import type { ListSharedProjectsResponse } from "@wandit/contracts";
 import { CurrentUser } from "../../../../auth";
 import { ProjectsService } from "../../../../projects";
 
-// No V2BuilderEnabledGuard on purpose: invited collaborators often lack the
-// rollout flag, and the route reads only the caller's own grants.
+// No V2BuilderEnabledGuard on purpose: the route reads only the caller's own grants.
 @Controller("v2/shared-projects")
 export class SharedProjectsController {
 	constructor(

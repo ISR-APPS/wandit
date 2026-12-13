@@ -58,8 +58,7 @@ import {
 
 /**
  * Routes under `/api/v2/projects/:projectId`. Each route names its lowest project role.
- * The product setting `v2BuilderEnabled` closes them like every other V2 route. The resolved
- * project access replaces the per-user rollout flag, so invitees keep working.
+ * The product setting `v2BuilderEnabled` closes them like every other V2 route.
  */
 @Controller("v2/projects/:projectId")
 @UseGuards(V2BuilderEnabledGuard)
