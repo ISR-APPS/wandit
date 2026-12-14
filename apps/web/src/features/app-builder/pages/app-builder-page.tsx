@@ -49,7 +49,7 @@ import { useIsMobile } from "@wandit/ui/hooks/use-mobile";
 import { cn } from "@wandit/ui/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ProjectStudio } from "@/components/project-studio";
+import { ProjectRewards, ProjectStudio } from "@/components/project-studio";
 import { hasProjectRole } from "@/features/project-sharing";
 import { useWorkspace } from "@/features/workspaces";
 import { getApiErrorMessage } from "@/lib/api-client";
@@ -649,8 +649,9 @@ export default function AppBuilderPage({
 			<ProjectStudio>
 				{isMobile ? (
 					<>
-						<div className="studio-bar @container/work flex h-18 shrink-0 items-center gap-1 px-3 sm:gap-2 sm:px-6">
+						<div className="studio-bar @container flex h-28 shrink-0 flex-wrap content-center items-center gap-x-1 gap-y-2 px-3 sm:gap-x-2 sm:px-6">
 							{projectBar}
+							<ProjectRewards />
 							{workBar}
 						</div>
 						<div className="relative flex min-h-0 flex-1">
@@ -762,7 +763,7 @@ export default function AppBuilderPage({
 									chatOpen ? "ps-2" : "ps-3",
 								)}
 							>
-								<div className="studio-bar @container/work flex h-18 shrink-0 items-center gap-2 pe-3">
+								<div className="studio-bar flex h-18 shrink-0 items-center gap-2 pe-3">
 									{chatOpen ? null : projectBar}
 									{workBar}
 								</div>

@@ -101,7 +101,7 @@
 		"seeRewards": "Voir mes récompenses"
 	},
 	"entry": {
-		"button": "Gagne des crédits gratuits",
+		"button": "Gagne des crédits",
 		"menuItem": "Inviter des amis",
 		"creditsLink": "Invite des amis, reçois des crédits gratuits",
 		"authModalLine": "Ton ami t'offre {friend}."

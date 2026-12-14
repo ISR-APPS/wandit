@@ -124,7 +124,7 @@ export function PublishPopover() {
 	}, [editingSlug, slug]);
 
 	if (deploymentPending || !deployment) {
-		return <Skeleton className="h-8 w-24 rounded-xl max-sm:w-8" />;
+		return <Skeleton className="h-8 w-24 rounded-xl max-lg:w-8" />;
 	}
 
 	const publishing = deployment.uiState === "publishing" || publishPending;
@@ -213,7 +213,7 @@ export function PublishPopover() {
 						type="button"
 						size="sm"
 						title={triggerLabel}
-						className="h-8 px-3 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none max-sm:size-8 max-sm:px-0"
+						className="h-8 px-3 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none max-lg:size-8 max-lg:px-0"
 					>
 						{publishing ? (
 							<Loader2
@@ -229,7 +229,7 @@ export function PublishPopover() {
 								aria-hidden
 							/>
 						)}
-						<span className="max-sm:sr-only">{triggerLabel}</span>
+						<span className="max-lg:sr-only">{triggerLabel}</span>
 					</KeycapButton>
 				</PopoverTrigger>
 
@@ -237,7 +237,7 @@ export function PublishPopover() {
 					? createPortal(
 							<div
 								aria-hidden
-								className="pointer-events-auto fixed inset-x-0 top-18 bottom-0 z-40 bg-foreground/15"
+								className="pointer-events-auto fixed inset-x-0 top-28 bottom-0 z-40 bg-foreground/15 md:top-18"
 							/>,
 							document.body,
 						)
