@@ -14,11 +14,11 @@ import { Sentry } from "@wandit/observability/node";
 import { createBuilderHarness } from "../modules/app-builder/application/harness/builder-harness.factory";
 import { LoggingRepoRestorer } from "../modules/app-builder/infrastructure/git/logging-repo-restorer";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import { TemplateVersionService } from "../modules/app-builder/infrastructure/template/template-version.service";
 
 import { runTemplateSnapshotBuild } from "./template-snapshot.runtime";
@@ -43,11 +43,11 @@ export const templateSnapshotTask = schedules.task({
 				envSource: env,
 				harness: createBuilderHarness(env.V2_HARNESS),
 				logger: Sentry.logger,
-				provider: createSandboxProvider({
-					repoRestorer: new LoggingRepoRestorer(),
-					sessions: new SandboxSessionsRepository(db),
-					templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-				}),
+				provider: new VercelSandboxProvider(
+					new SandboxSessionsRepository(db),
+					new LoggingRepoRestorer(),
+					new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+				),
 				versions: new TemplateVersionService(),
 			});
 			logger.info("Template snapshot build completed", {

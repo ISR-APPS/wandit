@@ -25,13 +25,13 @@ import { ProjectGithubLinksRepository } from "../modules/app-builder/infrastruct
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
 import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import { startSandboxWithoutTurn } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
 import { starterTemplateArchivePath } from "../modules/app-builder/infrastructure/sandbox/starter-template-archive";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import { APPLY_STARTER_TEMPLATE_TASK_ID } from "../modules/app-builder/infrastructure/trigger/trigger-apply-starter-template-task-starter";
 import { TriggerGithubSyncScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-github-sync-scheduler";
 import { TriggerThumbnailCaptureScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-thumbnail-capture-scheduler";
@@ -128,11 +128,11 @@ function composeDeps(
 	const gitStore = new CodeStorageGitStore(env);
 	const turnProjects = new TurnProjectRepository(db);
 	const backends = new AppBackendsRepository(db);
-	const sandboxes = createSandboxProvider({
-		repoRestorer: new CodeStorageRepoRestorer(gitStore, appCommits),
-		sessions: sandboxSessions,
-		templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-	});
+	const sandboxes = new VercelSandboxProvider(
+		sandboxSessions,
+		new CodeStorageRepoRestorer(gitStore, appCommits),
+		new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+	);
 	const harness = createBuilderHarness(env.V2_HARNESS);
 	// The process logger: the Trigger Sentry client drops `Sentry.logger` lines.
 	const thumbnails = new TriggerThumbnailCaptureScheduler(logger);

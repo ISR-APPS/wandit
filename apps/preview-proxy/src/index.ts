@@ -15,7 +15,6 @@
  */
 import {
 	base32Encode,
-	decryptPreviewUpToken,
 	PHONE_LINK_PATH,
 	PHONE_LINK_TTL_SECONDS,
 	type PhonePreviewLinkResponse,
@@ -609,32 +608,6 @@ function notRunning(env: Env, host: HostIds): HandlerResult {
 	);
 }
 
-/** Cookie Boat's private port proxy expects on upstream requests. */
-const BOAT_PORT_AUTH_COOKIE = "_port_auth";
-
-/** Allowed sandbox preview host suffixes; blocks SSRF even if a token key leaks. */
-const ALLOWED_UPSTREAM_HOST_SUFFIXES = [".on.boat.dev", ".vercel.run"] as const;
-
-/** True when `origin` is an HTTPS URL on one of the known sandbox preview domains. */
-function isAllowedUpstreamOrigin(origin: URL): boolean {
-	if (origin.protocol !== "https:") {
-		return false;
-	}
-	const host = origin.hostname.toLowerCase();
-	return ALLOWED_UPSTREAM_HOST_SUFFIXES.some(
-		(suffix) => host.length > suffix.length && host.endsWith(suffix),
-	);
-}
-
-/** True when an upstream redirect Location points at a Boat control or auth host. */
-function isBoatRedirectLocation(location: string | null): boolean {
-	if (location === null || !URL.canParse(location)) {
-		return false;
-	}
-	const host = new URL(location).hostname.toLowerCase();
-	return host === "boat.dev" || host.endsWith(".boat.dev");
-}
-
 /**
  * Forwards one verified request to the sandbox origin in `claims.up`.
  * `manifestRewrite` is set on a phone host only: the manifest body then
@@ -650,28 +623,6 @@ async function forward(
 ): Promise<HandlerResult> {
 	const upstreamUrl = new URL(url.toString());
 	const origin = new URL(claims.up);
-	// Security check: only forward to known HTTPS sandbox preview hosts.
-	if (!isAllowedUpstreamOrigin(origin)) {
-		return result(
-			host,
-			"forbidden",
-			plain("Upstream host not allowed", 403, env),
-		);
-	}
-	let upstreamAuthToken: string | null = null;
-	if (claims.upToken !== undefined) {
-		upstreamAuthToken = await decryptPreviewUpToken(
-			claims.upToken,
-			env.PREVIEW_TOKEN_SIGNING_KEY,
-		);
-		if (upstreamAuthToken === null) {
-			return result(
-				host,
-				"unauthorized",
-				plain("Invalid preview token", 401, env),
-			);
-		}
-	}
 	upstreamUrl.protocol = origin.protocol;
 	upstreamUrl.host = origin.host;
 
@@ -684,34 +635,20 @@ async function forward(
 	upstreamRequest.headers.set("x-forwarded-host", url.host);
 	upstreamRequest.headers.set("x-forwarded-proto", url.protocol.slice(0, -1));
 	// Expo CLI refuses a request whose Origin host is not its Host header.
-	// Boat's private port auth also checks Origin against the port URL.
-	const incomingOrigin = upstreamRequest.headers.get("origin");
-	if (incomingOrigin === url.origin) {
+	// A browser sends Origin on a same-origin font load or POST, and Host is
+	// now the sandbox host. So a same-origin Origin becomes the sandbox
+	// origin. A foreign Origin passes unchanged, and the dev server refuses it.
+	if (upstreamRequest.headers.get("origin") === url.origin) {
 		upstreamRequest.headers.set("origin", origin.origin);
-	} else if (incomingOrigin === "null" && upstreamAuthToken !== null) {
-		// Sandboxed frames send `Origin: null` on redirects; Boat allows absent Origin.
-		upstreamRequest.headers.delete("origin");
 	}
 	const cookieHeader = upstreamRequest.headers.get("cookie");
-	let keptCookie: string | null = null;
 	if (cookieHeader !== null) {
-		const withoutPreview = stripCookieValue(cookieHeader, PREVIEW_COOKIE_NAME);
-		// Security: never let a browser cookie spoof the vendor port auth cookie.
-		keptCookie =
-			withoutPreview === null
-				? null
-				: stripCookieValue(withoutPreview, BOAT_PORT_AUTH_COOKIE);
-	}
-	if (upstreamAuthToken !== null) {
-		const portCookie = `${BOAT_PORT_AUTH_COOKIE}=${upstreamAuthToken}`;
-		upstreamRequest.headers.set(
-			"cookie",
-			keptCookie === null ? portCookie : `${keptCookie}; ${portCookie}`,
-		);
-	} else if (keptCookie === null) {
-		upstreamRequest.headers.delete("cookie");
-	} else {
-		upstreamRequest.headers.set("cookie", keptCookie);
+		const kept = stripCookieValue(cookieHeader, PREVIEW_COOKIE_NAME);
+		if (kept === null) {
+			upstreamRequest.headers.delete("cookie");
+		} else {
+			upstreamRequest.headers.set("cookie", kept);
+		}
 	}
 
 	let upstream: Response;
@@ -736,26 +673,14 @@ async function forward(
 	) {
 		return notRunning(env, host);
 	}
-	// Never forward a vendor auth/stopped 3xx redirect pointing at *.boat.dev to the browser.
-	if (
-		upstream.status >= 300 &&
-		upstream.status < 400 &&
-		isBoatRedirectLocation(upstream.headers.get("location"))
-	) {
-		return notRunning(env, host);
-	}
 
 	// A fetch Response has immutable headers; copy before we set ours.
 	const headers = new Headers(upstream.headers);
 	// The app answers on the proxy origin, so its Set-Cookie could replace
-	// the token cookie or expose vendor cookies. Only the app's cookies pass.
+	// the token cookie and lock the viewer out. Only the app's cookies pass.
 	const appCookies = headers
 		.getSetCookie()
-		.filter(
-			(cookie) =>
-				!cookie.startsWith(`${PREVIEW_COOKIE_NAME}=`) &&
-				!cookie.startsWith(`${BOAT_PORT_AUTH_COOKIE}=`),
-		);
+		.filter((cookie) => !cookie.startsWith(`${PREVIEW_COOKIE_NAME}=`));
 	headers.delete("set-cookie");
 	for (const cookie of appCookies) {
 		headers.append("set-cookie", cookie);
