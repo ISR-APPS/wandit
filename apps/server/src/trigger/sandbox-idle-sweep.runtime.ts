@@ -21,11 +21,11 @@ import { AppBackendsRepository } from "../modules/app-builder/infrastructure/per
 import { AuditEventsRepository } from "../modules/app-builder/infrastructure/persistence/audit-events.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
@@ -270,11 +270,11 @@ export function createSandboxIdleSweepRuntime(
 	environmentType = "DEVELOPMENT",
 ) {
 	const sessions = new SandboxSessionsRepository(db);
-	const provider = createSandboxProvider({
-		repoRestorer: new LoggingRepoRestorer(),
+	const provider = new VercelSandboxProvider(
 		sessions,
-		templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-	});
+		new LoggingRepoRestorer(),
+		new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+	);
 	const turnLock = new RedisTurnLock();
 	const backends = new AppBackendsRepository(db);
 	const supabase = BACKEND_PAUSE_ENVIRONMENTS.has(environmentType)

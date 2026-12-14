@@ -23,7 +23,6 @@ import { AppCommitsRepository } from "../modules/app-builder/infrastructure/pers
 import { BuilderTurnsRepository } from "../modules/app-builder/infrastructure/persistence/builder-turns.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
@@ -33,6 +32,7 @@ import {
 	TEMPLATE_PROFILES,
 	type TemplateProfile,
 } from "../modules/app-builder/infrastructure/sandbox/template-profiles";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
 
 type TriggerDatabase = ReturnType<typeof createDb>;
@@ -226,11 +226,11 @@ export function createCaptureProjectThumbnailRuntime(db: TriggerDatabase) {
 		// The Trigger logger: the Trigger Sentry client drops `Sentry.logger` lines.
 		logger,
 		projects: new ProjectsRepository(db),
-		sandboxes: createSandboxProvider({
-			repoRestorer: new LoggingRepoRestorer(),
-			sessions: new SandboxSessionsRepository(db),
-			templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-		}),
+		sandboxes: new VercelSandboxProvider(
+			new SandboxSessionsRepository(db),
+			new LoggingRepoRestorer(),
+			new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+		),
 		turnProjects: new TurnProjectRepository(db),
 		turns: new BuilderTurnsRepository(db),
 		// No cache header: each capture writes a new key (see `putSiteFile` in r2.ts).

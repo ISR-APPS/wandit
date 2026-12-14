@@ -59,7 +59,6 @@ function sessionRow(overrides?: Partial<SandboxSessionRow>): SandboxSessionRow {
 		lastSnapshotAt: null,
 		networkPolicyHash: null,
 		organizationId: null,
-		previewAuthToken: null,
 		previewHost: PREVIEW_HOST,
 		projectId: PROJECT_ID,
 		provider: "vercel",

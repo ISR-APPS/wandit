@@ -66,12 +66,12 @@ import {
 	WEB_PAGE_CACHE_TTL_SEC,
 	webPageCacheKeyOf,
 } from "../modules/app-builder/infrastructure/redis/redis-web-page-cache";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import { llmProxyBaseUrl } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import { SupabaseManagementClient } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
 import type { SupabaseRateLimiter } from "../modules/app-builder/infrastructure/supabase/supabase-rate-limiter";
 import { TriggerGithubSyncScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-github-sync-scheduler";
@@ -349,14 +349,11 @@ export async function createBuilderTurnDeps(
 	): Omit<BuilderTurnDeps, "writer"> {
 		const sandboxSessions = new SandboxSessionsRepository(db);
 		const gitStore = new CodeStorageGitStore(env);
-		const sandboxes = createSandboxProvider({
-			repoRestorer: new CodeStorageRepoRestorer(
-				gitStore,
-				new AppCommitsRepository(db),
-			),
-			sessions: sandboxSessions,
-			templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-		});
+		const sandboxes = new VercelSandboxProvider(
+			sandboxSessions,
+			new CodeStorageRepoRestorer(gitStore, new AppCommitsRepository(db)),
+			new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+		);
 		const chats = new ChatsRepository(db);
 		const metering = createTriggerMetering(db);
 		const credits = new CreditsService(new CreditsRepository(db));

@@ -27,11 +27,6 @@ export type V2EnvSource = Readonly<
 		 */
 		V2_SANDBOX_EGRESS_MODE?: SandboxEgressMode;
 		/**
-		 * Active sandbox vendor. The zod default makes the real `env` carry it;
-		 * specs may omit it and get "vercel".
-		 */
-		SANDBOX_PROVIDER?: "vercel" | "boat";
-		/**
 		 * Public base URL of the R2 bucket, not a V2 name: the sandbox
 		 * egress policy allows its host so generated apps can load assets.
 		 */

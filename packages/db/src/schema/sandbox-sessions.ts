@@ -54,8 +54,6 @@ export const sandboxSessions = pgTable(
 		status: sandboxSessionStatus("status").notNull().default("creating"),
 		// Host that serves the live app preview of the sandbox.
 		previewHost: text("preview_host"),
-		// Secret token for a private vendor preview port (Boat `_port_auth`), or null.
-		previewAuthToken: text("preview_auth_token"),
 		// When the provider stops or destroys the sandbox.
 		expiresAt: timestamp("expires_at", { withTimezone: true }),
 		// When the task last persisted the sandbox disk.

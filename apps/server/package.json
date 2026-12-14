@@ -32,7 +32,6 @@
 		"@ai-sdk/sandbox-vercel": "1.0.133",
 		"@aws-sdk/client-s3": "^3.1085.0",
 		"@aws-sdk/s3-request-presigner": "3.1085.0",
-		"@boatdev/sdk": "1.17.0",
 		"@fastify/multipart": "^10.0.0",
 		"@modelcontextprotocol/sdk": "1.29.0",
 		"@modelcontextprotocol/server": "2.4.0",
