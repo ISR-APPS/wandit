@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { trophyLevelFor } from "@wandit/contracts";
 import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import {
@@ -31,6 +39,8 @@ vi.mock("@tanstack/react-router", () => ({
 	useNavigate: () => vi.fn(),
 }));
 
+import { ProjectRewards } from "@/components/project-studio";
+import { trophiesKeys } from "@/features/trophies";
 import type { AppProject } from "../../api/dto";
 import { ProjectBar, ViewSwitcher } from "./top-bar";
 
@@ -73,6 +83,40 @@ function renderBar(chatOpen: boolean) {
 }
 
 afterEach(cleanup);
+
+it("keeps the trophy panel open while the first failed XP request retries", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { enabled: false, retry: false } },
+	});
+	const queryKey = trophiesKeys.list();
+	await client.prefetchQuery({
+		queryKey,
+		queryFn: () => Promise.reject(new Error("Trophies unavailable")),
+	});
+	renderControls(
+		createElement(
+			QueryClientProvider,
+			{ client },
+			createElement(ProjectRewards),
+		),
+	);
+	fireEvent.click(screen.getByRole("button", { name: /Your trophies/ }));
+	expect(screen.getByRole("alert")).toBeTruthy();
+
+	// Keep the retry pending until the summary replaces the error with its loading state.
+	void client.prefetchQuery({
+		queryKey,
+		queryFn: () => new Promise<never>(() => {}),
+	});
+	await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	client.setQueryData(queryKey, {
+		points: 415,
+		level: trophyLevelFor(415),
+		trophies: [],
+	});
+	expect(await screen.findByRole("heading", { name: /Blaze/ })).toBeTruthy();
+	expect(screen.getByRole("button", { name: /415 XP/ })).toBeTruthy();
+});
 
 describe("ProjectBar", () => {
 	it("shows the project name and hides the expand button while the chat is open", () => {
