@@ -1,7 +1,7 @@
 /**
  * The two halves of the top bar of the app builder. ProjectBar holds the
  * project controls: back link, project menu, version history, and the chat
- * expand button. WorkBar holds the view switcher, the referral button,
+ * expand button. WorkBar holds the view switcher, personal XP, the referral button,
  * the Share button, the Publish popover, and the user menu. A project viewer
  * sees History without Restore, and no Publish.
  * It shows no credit balance. Billing opens from the user menu.
@@ -12,7 +12,6 @@
 
 import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
 import { EyeIcon } from "@phosphor-icons/react/Eye";
-import { GiftIcon } from "@phosphor-icons/react/Gift";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
 import { SquaresFourIcon } from "@phosphor-icons/react/SquaresFour";
 import { Button } from "@wandit/ui/components/button";
@@ -22,18 +21,15 @@ import {
 	TooltipTrigger,
 } from "@wandit/ui/components/tooltip";
 import { cn } from "@wandit/ui/lib/utils";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import {
 	ProjectHeaderSpark,
 	ProjectHomeLink,
+	ProjectRewards,
 } from "@/components/project-studio";
 import { UserMenu } from "@/features/auth";
 import { hasProjectRole, ShareButton } from "@/features/project-sharing";
-import {
-	ReferralDialog,
-	useUserReferralsEnabled,
-} from "@/features/user-referrals";
 import { useTranslation } from "@/lib/i18n";
 import type { AppProject } from "../../api/dto";
 import type { BuilderView } from "../../lib/constants";
@@ -71,7 +67,7 @@ export function ProjectBar({
 		<div
 			className={cn(
 				"@container/project flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1",
-				!chatOpen && "md:flex-initial md:basis-80 md:ps-3",
+				!chatOpen && "md:flex-initial md:basis-[min(32%,20rem)] md:ps-3",
 			)}
 		>
 			<ProjectHomeLink label={t("appBuilder.topBar.backToDashboard")} />
@@ -129,7 +125,7 @@ export function WorkBar({
 	onAskFix,
 }: WorkBarProps) {
 	return (
-		<div className="flex shrink-0 items-center gap-1 sm:gap-2 md:grow">
+		<div className="@container/work flex min-w-0 flex-1 items-center gap-1 max-md:basis-full sm:gap-2">
 			<ViewSwitcher
 				view={view}
 				onChangeView={onChangeView}
@@ -137,7 +133,8 @@ export function WorkBar({
 			/>
 			<ProjectHeaderSpark />
 			<div className="ms-auto flex shrink-0 items-center @min-[500px]/work:gap-2 gap-1">
-				<ReferralEntry />
+				{/* Phones show both rewards next to the project name. */}
+				{mobileChat ? null : <ProjectRewards />}
 				{/* An older API sends no access and has no sharing routes. */}
 				{project.access === undefined ? null : (
 					<ShareButton projectId={project.id} projectName={project.name} />
@@ -153,32 +150,6 @@ export function WorkBar({
 				<UserMenu />
 			</div>
 		</div>
-	);
-}
-
-/** The gift button opens the referral dialog. Small screens keep this action in the account menu. */
-function ReferralEntry() {
-	const { t } = useTranslation();
-	const isUserReferralsEnabled = useUserReferralsEnabled();
-	const [isDialogOpen, setIsDialogOpen] = useState(false);
-
-	// Product rule: the entry shows only while the admin switch of the referral program is on.
-	if (!isUserReferralsEnabled) return null;
-
-	return (
-		<>
-			<IconAction label={t("userReferrals.entry.button")}>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					onClick={() => setIsDialogOpen(true)}
-					className={cn(TOOLBAR_ICON_BUTTON_CLASS, "@max-[480px]/work:hidden")}
-				>
-					<GiftIcon aria-hidden weight="duotone" />
-				</Button>
-			</IconAction>
-			<ReferralDialog open={isDialogOpen} onOpenChange={setIsDialogOpen} />
-		</>
 	);
 }
 
@@ -205,7 +176,7 @@ export function ViewSwitcher({
 				mobileChat?.onOpenChange(next === "chat");
 				if (next !== "chat") onChangeView(next);
 			}}
-			className="bg-cream/45 @max-[520px]/work:[&_button]:w-8 @max-[520px]/work:[&_button]:px-0 @max-[520px]/work:[&_span]:sr-only"
+			className="bg-cream/45 @max-[740px]/work:[&_button]:w-8 @max-[740px]/work:[&_button]:px-0 @max-[740px]/work:[&_span]:sr-only"
 			options={[
 				...(mobileChat
 					? [

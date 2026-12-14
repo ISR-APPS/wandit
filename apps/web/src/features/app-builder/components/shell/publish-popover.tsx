@@ -115,20 +115,20 @@ export function PublishPopover({
 							type="button"
 							size="sm"
 							aria-label={t("appBuilder.publish.cta")}
-							className="group/publish h-8 @min-[440px]/work:px-3 px-2 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none"
+							className="group/publish h-8 @min-[620px]/work:px-3 px-2 text-[13px] aria-expanded:translate-y-(--keycap-depth) aria-expanded:shadow-none"
 						>
 							<RocketLaunchIcon
 								aria-hidden
 								weight="duotone"
 								className="size-4"
 							/>
-							<span className="@min-[440px]/work:inline hidden">
+							<span className="@min-[620px]/work:inline hidden max-md:inline">
 								{t("appBuilder.publish.cta")}
 							</span>
 							<CaretDownIcon
 								aria-hidden
 								weight="bold"
-								className="@min-[440px]/work:block hidden size-3.5 opacity-75 transition-transform duration-200 group-aria-expanded/publish:rotate-180 motion-reduce:transition-none"
+								className="@min-[620px]/work:block hidden size-3.5 opacity-75 transition-transform duration-200 group-aria-expanded/publish:rotate-180 motion-reduce:transition-none max-md:@min-[360px]/work:block"
 							/>
 						</KeycapButton>
 					</PopoverTrigger>

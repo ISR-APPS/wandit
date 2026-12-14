@@ -51,11 +51,11 @@ export function ShareButton({ projectId, projectName }: ShareButtonProps) {
 				aria-label={t("sharing.share.button")}
 				onClick={() => setIsOpen(true)}
 				// The label and member stack need more space than the narrowest preview bar can provide.
-				className="h-8 gap-1.5 border-input bg-card font-medium text-[13px] text-foreground shadow-raised @min-[440px]/work:has-[>svg]:px-3 has-[>svg]:px-2 dark:bg-card"
+				className="h-8 gap-1.5 border-input bg-card font-medium text-[13px] text-foreground shadow-raised @min-[620px]/work:has-[>svg]:px-3 has-[>svg]:px-2 dark:bg-card"
 			>
 				{people.length > 0 ? (
 					// The stack needs room, so a phone shows only the icon.
-					<AvatarGroup className="@min-[620px]/work:flex hidden">
+					<AvatarGroup className="@min-[820px]/work:flex hidden">
 						{people.slice(0, AVATAR_STACK_MAX).map((person) => (
 							<PersonAvatar
 								key={person.userId}
@@ -74,10 +74,10 @@ export function ShareButton({ projectId, projectName }: ShareButtonProps) {
 					aria-hidden
 					weight="regular"
 					className={
-						people.length > 0 ? "@min-[620px]/work:hidden size-4" : "size-4"
+						people.length > 0 ? "@min-[820px]/work:hidden size-4" : "size-4"
 					}
 				/>
-				<span className="@min-[440px]/work:inline hidden">
+				<span className="@min-[620px]/work:inline hidden max-md:@min-[360px]/work:inline">
 					{t("sharing.share.button")}
 				</span>
 			</Button>

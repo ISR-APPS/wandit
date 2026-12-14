@@ -117,7 +117,7 @@
 		"seeRewards": "عرض مكافآتك"
 	},
 	"entry": {
-		"button": "اكسب رصيدًا مجانيًا",
+		"button": "اكسب رصيدًا",
 		"menuItem": "دعوة الأصدقاء",
 		"creditsLink": "ادعُ أصدقاءك واحصل على رصيد مجاني",
 		"authModalLine": "صديقك أهداك {friend}."

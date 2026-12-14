@@ -101,7 +101,7 @@
 		"seeRewards": "See your rewards"
 	},
 	"entry": {
-		"button": "Earn free credits",
+		"button": "Earn credits",
 		"menuItem": "Invite friends",
 		"creditsLink": "Invite friends, get free credits",
 		"authModalLine": "Your friend gave you {friend}."

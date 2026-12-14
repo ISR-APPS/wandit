@@ -1,14 +1,23 @@
 /**
  * AppBuilderPage and WorkspacePage share the project background and dashboard link.
- * The header uses the landing page Spark. The editor colors come from studio.css.
+ * The header uses the landing page Spark, personal trophies and the referral dialog.
+ * The editor colors come from studio.css.
  */
+import { GiftIcon } from "@phosphor-icons/react/Gift";
 import { Link } from "@tanstack/react-router";
+import { Button } from "@wandit/ui/components/button";
 import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
 } from "@wandit/ui/components/tooltip";
-import { type ReactNode, useLayoutEffect } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
+import { TrophyButton } from "@/features/trophies";
+import {
+	ReferralDialog,
+	useUserReferralsEnabled,
+} from "@/features/user-referrals";
+import { useTranslation } from "@/lib/i18n";
 import { Spark } from "./logo";
 import "../studio.css";
 
@@ -27,9 +36,44 @@ export function ProjectStudio({ children }: { children: ReactNode }) {
 		<div className="relative isolate flex h-dvh flex-col overflow-hidden bg-background text-foreground">
 			<div
 				aria-hidden
-				className="pointer-events-none absolute inset-x-1 top-2 -z-10 h-14 rounded-[18px] bg-ember sm:inset-x-3 dark:bg-[#151d4b] dark:ring-1 dark:ring-white/10"
+				className="pointer-events-none absolute inset-x-1 top-2 -z-10 h-24 rounded-[18px] bg-ember sm:inset-x-3 md:h-14 dark:bg-[#151d4b] dark:ring-1 dark:ring-white/10"
 			/>
 			{children}
+		</div>
+	);
+}
+
+/** Personal XP stays visible in both editors even when the referral program is off. */
+export function ProjectRewards() {
+	const { t } = useTranslation();
+	const referralsEnabled = useUserReferralsEnabled();
+	const [open, setOpen] = useState(false);
+
+	return (
+		<div className="ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+			<TrophyButton />
+			{/* The program switch controls the invitation button. XP stays available to all users. */}
+			{referralsEnabled ? (
+				<>
+					<Button
+						type="button"
+						size="sm"
+						variant="ghost"
+						aria-haspopup="dialog"
+						aria-expanded={open}
+						onClick={() => setOpen(true)}
+						className="group/earn gap-1.5 bg-cream/30 font-semibold @max-[460px]:text-xs text-[13px] text-night hover:bg-cream/50 @max-[460px]:has-[>svg]:px-1.5 has-[>svg]:px-2.5 dark:bg-white/10 dark:text-paper dark:hover:bg-white/15"
+					>
+						<GiftIcon
+							aria-hidden
+							weight="duotone"
+							className="@max-[350px]:hidden @max-[440px]/work:hidden size-[17px] motion-safe:transition-transform motion-safe:group-hover/earn:-rotate-12"
+						/>
+						{t("userReferrals.entry.button")}
+					</Button>
+					<ReferralDialog open={open} onOpenChange={setOpen} />
+				</>
+			) : null}
 		</div>
 	);
 }
