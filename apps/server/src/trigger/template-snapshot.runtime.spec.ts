@@ -155,32 +155,4 @@ describe("runTemplateSnapshotBuild", () => {
 		expect(harness.preparedSandboxIds).toEqual([]);
 		expect(logger.error).not.toHaveBeenCalled();
 	});
-
-	it("checks BOAT_API_KEY instead of Vercel credentials when SANDBOX_PROVIDER is boat", async () => {
-		const missing = setup({ "web-app": "built" }, { SANDBOX_PROVIDER: "boat" });
-
-		expect(await runTemplateSnapshotBuild(missing.deps)).toEqual({
-			built: 0,
-			existing: 0,
-			failed: 0,
-			missingEnv: ["BOAT_API_KEY"],
-		});
-		expect(missing.calls).toEqual([]);
-
-		const ready = setup(
-			{
-				"desktop-app": "exists",
-				"mobile-app": "exists",
-				"web-app": "built",
-			},
-			{ BOAT_API_KEY: "boat_test_1", SANDBOX_PROVIDER: "boat" },
-		);
-
-		expect(await runTemplateSnapshotBuild(ready.deps)).toEqual({
-			built: 1,
-			existing: 2,
-			failed: 0,
-			missingEnv: [],
-		});
-	});
 });

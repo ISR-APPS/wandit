@@ -419,11 +419,6 @@ export const env = createEnv({
 		// Egress mode of the V2 sandbox. "open" is the fallback when the allow
 		// list breaks a turn; it keeps the deny ranges.
 		V2_SANDBOX_EGRESS_MODE: z.enum(["strict", "open"]).default("strict"),
-		// Sandbox vendor for new V2 projects. Existing live rows of the other
-		// vendor stay routable for stop/destroy during cutover.
-		SANDBOX_PROVIDER: z.enum(["vercel", "boat"]).default("vercel"),
-		// Boat.dev API key (`boat_...`) for the Boat sandbox provider.
-		BOAT_API_KEY: z.string().min(1).optional(),
 		VERCEL_SANDBOX_TOKEN: z.string().min(1).optional(),
 		VERCEL_TEAM_ID: z.string().min(1).optional(),
 		VERCEL_PROJECT_ID: z.string().min(1).optional(),

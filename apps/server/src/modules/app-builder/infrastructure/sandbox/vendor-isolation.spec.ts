@@ -15,8 +15,6 @@ const FORBIDDEN = [
 	"@ai-sdk/sandbox-vercel",
 	"sandbox.vercel.app",
 	".vercel.run",
-	"@boatdev/sdk",
-	".on.boat.dev",
 ];
 
 /**

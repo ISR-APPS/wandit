@@ -120,13 +120,12 @@ import { RedisBlockTextCache } from "./infrastructure/redis/redis-block-text-cac
 import { RedisDeviceSessionLock } from "./infrastructure/redis/redis-device-session-lock";
 import { RedisTurnEventReader } from "./infrastructure/redis/redis-turn-events";
 import { RedisTurnLock } from "./infrastructure/redis/redis-turn-lock";
-import { createSandboxProvider } from "./infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 	TEMPLATE_INIT,
-	type TemplateInit,
 } from "./infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "./infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	SUPABASE_MANAGEMENT_CLIENT,
 	SupabaseManagementClient,
@@ -380,22 +379,7 @@ export function createCloudSupabaseClient(
 		{ provide: RATE_LIMIT_STORE, useClass: RedisRateLimitStore },
 		// WANDIT-171: the code.storage restorer replaces the logging placeholder.
 		{ provide: REPO_RESTORER, useClass: CodeStorageRepoRestorer },
-		{
-			inject: [SandboxSessionsRepository, REPO_RESTORER, TEMPLATE_INIT, V2_ENV],
-			provide: SANDBOX_PROVIDER,
-			useFactory: (
-				sessions: SandboxSessionsRepository,
-				repoRestorer: CodeStorageRepoRestorer,
-				templateInit: TemplateInit,
-				envSource: typeof env,
-			) =>
-				createSandboxProvider({
-					envSource,
-					repoRestorer,
-					sessions,
-					templateInit,
-				}),
-		},
+		{ provide: SANDBOX_PROVIDER, useClass: VercelSandboxProvider },
 		{
 			provide: SUPABASE_MANAGEMENT_CLIENT,
 			useFactory: createCloudSupabaseClient,

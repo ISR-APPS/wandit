@@ -42,11 +42,11 @@ import { BuilderTurnsRepository } from "../modules/app-builder/infrastructure/pe
 import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-builds.repository";
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
-import { createSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/sandbox-provider.factory";
 import {
 	ArchiveTemplateInit,
 	TEMPLATE_ARCHIVE_DIR,
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
+import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import {
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
@@ -411,11 +411,11 @@ export function createDeleteAppProjectRuntime(
 					publish: new AppPublishRepository(db),
 					routing: routing.isKvConfigured() ? routing : null,
 					sitesDomain: env.SITES_DOMAIN,
-					sandboxes: createSandboxProvider({
-						repoRestorer: new LoggingRepoRestorer(),
+					sandboxes: new VercelSandboxProvider(
 						sessions,
-						templateInit: new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
-					}),
+						new LoggingRepoRestorer(),
+						new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
+					),
 					supabase,
 					turns: new BuilderTurnsRepository(db),
 					workers: workersForPlatformsClientFromEnv(env, Sentry.logger),
