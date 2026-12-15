@@ -245,6 +245,8 @@ export const messages = {
 		error: "Sign-in failed. Check your email and password.",
 		signUpError:
 			"Sign-up failed. Try again, or sign in if you already have an account.",
+		weakPassword:
+			"This password is too easy to guess. Use at least 8 characters, and not a common password.",
 		emailWait: "Too many emails for now. Wait a few minutes, then try again.",
 		codeTitle: "Confirm your email",
 		codeSubtitle: "Enter the 6-digit code from the email for this address.",

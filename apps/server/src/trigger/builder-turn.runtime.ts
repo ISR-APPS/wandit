@@ -2912,6 +2912,10 @@ export async function runBuilderTurn(
 				"Never create an account in the app. Do not run `scripts/create-test-user.mjs`, do not send a sign-up form, and do not call the sign-up endpoint. " +
 				"Never write a password in the chat. The user creates the accounts on the sign-up page. " +
 				"A CLAUDE.md or skill line about a test account is out of date. " +
+				// Old projects keep a login page with one general text for each failed sign-up. A backend that they get later refuses weak passwords.
+				"Supabase refuses a weak or leaked password at sign-up with the error code `weak_password`. The sign-up form must then say that the password is too easy to guess, not only that the sign-up failed. " +
+				"Read the code with `isAuthError`, not with `isAuthApiError`, which answers false for this error. " +
+				"When you change the sign-up form or the database, or when the user says that sign-up fails, check this and add it when it is missing. " +
 				"Use the generate_image tool for every image that the pages and the screens need: in a first build, on a new page or screen, and when the user asks. " +
 				// A chat from before the cap change keeps "Max 6" in its history, and the agent trusts it.
 				`The generate_image tool takes up to ${BUILDER_MAX_IMAGES_PER_TURN} calls in one turn. The old tool text "Max 6 attempts per turn" in the history or a summary of this chat is out of date. An image count in an older CLAUDE.md or skill is not a limit either. ` +

@@ -64,6 +64,11 @@ export function EmailCodeStep({
 	const isSessionChanged =
 		setAccountPassword.error instanceof SessionChangedError;
 	const canRetryPasswordSave = setAccountPassword.isError && !isSessionChanged;
+	// Rare: the sign-up accepts a leaked password when the leak check of Supabase does not answer. The save then refuses it.
+	const isPasswordRefused = hasAuthErrorCode(
+		setAccountPassword.error,
+		"weak_password",
+	);
 	// After a correct code, only a failed password save can run again. Else the step stays locked while /app loads.
 	const isSubmitLocked =
 		isRequestRunning || (isCodeAccepted && !canRetryPasswordSave);
@@ -155,7 +160,9 @@ export function EmailCodeStep({
 						<p className="text-destructive text-sm" role="alert">
 							{isSessionChanged
 								? t("login.sessionChanged")
-								: t("login.passwordSaveError")}
+								: isPasswordRefused
+									? t("login.weakPassword")
+									: t("login.passwordSaveError")}
 						</p>
 					)}
 					<Button type="submit" disabled={isSubmitLocked}>

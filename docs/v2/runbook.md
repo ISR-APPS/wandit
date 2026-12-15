@@ -359,6 +359,11 @@ version text. Such an archive has no code step on its login page.
   up. Look at the Resend dashboard first. No task writes a new key to a
   backend that is active. So a deleted Resend key breaks sign-up in every
   backend that holds it. See "Change the Resend key".
+- Sign-up answers 422 `weak_password`, and no email comes: Supabase refused
+  the password, so it made no account and sent no code. The password has
+  fewer than 8 characters or is in a public leak list
+  (`password_hibp_enabled`). This is not a Resend problem. The person
+  chooses another password.
 - Sign-up answers 429 `over_email_send_rate_limit`: the app sent 100 emails
   in one hour, or the same address asked again too soon (Supabase waits 60
   seconds by default).

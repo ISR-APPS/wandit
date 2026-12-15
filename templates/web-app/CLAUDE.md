@@ -325,6 +325,12 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
   Without it, another person can keep or clear the password of an account that waits for its code.
 - Keep the session check of that mutation. Without it, the save can write the password to the account of another browser tab.
   When the check fails, the step shows `login.sessionChanged`. After each failed save, "Use another email" is active.
+- Supabase refuses a weak password: fewer than 8 characters, or a password from a public leak list.
+  The person must see `login.weakPassword`. Else the person tries the same password again and no code email comes.
+- Each login page shows a failed form with `t(loginErrorKey(request.error, isSignUp))` of `auth.mutations.ts`.
+  Never replace it with one general text. Translate `login.weakPassword`.
+  Build a form that changes a password in `src/features/auth/`.
+  It shows the same text when `hasAuthErrorCode(error, "weak_password")` is true.
 - Never build a confirmation link or a page that waits for a link. A link cannot open the app in the preview.
 - No text of the login page says if an account exists for an email address. Keep this.
 - Do not build OAuth sign-in (Google, Apple, or another provider), magic link sign-in,

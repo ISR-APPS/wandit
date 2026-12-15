@@ -69,7 +69,8 @@ export const messages = {
 			passwordsDiffer: "Enter the same password again.",
 			wrongCredentials: "Wrong email or password.",
 			emailTaken: "An account with this email exists. Sign in instead.",
-			weakPassword: "Choose a stronger password.",
+			weakPassword:
+				"This password is too easy to guess. Use at least 8 characters, and not a common password.",
 			code: "Enter the 6 digits of the code.",
 			wrongCode: "This code is wrong or too old. Send a new code.",
 			emailNotConfirmed:
