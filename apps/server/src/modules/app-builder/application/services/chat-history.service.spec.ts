@@ -47,4 +47,68 @@ describe("ChatHistoryService.list", () => {
 		).rejects.toBeInstanceOf(NotFoundException);
 		expect(chats.listHistoryRows).not.toHaveBeenCalled();
 	});
+
+	it("strips internal skill and harness tool parts from stored chat history", async () => {
+		const chatId = randomUUID();
+		const service = new ChatHistoryService(
+			{
+				findEngineByIdForScope: vi.fn<
+					ProjectsRepository["findEngineByIdForScope"]
+				>(async () => "v2_app"),
+			},
+			{
+				findAccessibleChatById: vi.fn<
+					ChatsRepository["findAccessibleChatById"]
+				>(async () => null),
+				findAccessibleChatByProjectId: vi.fn<
+					ChatsRepository["findAccessibleChatByProjectId"]
+				>(async () => ({
+					id: chatId,
+					projectId: "project-1",
+					userId: "user-1",
+				})),
+				listHistoryRows: vi.fn<ChatsRepository["listHistoryRows"]>(async () => [
+					{
+						chatId,
+						createdAt: new Date("2026-12-15T12:00:00.000Z"),
+						failureKind: null,
+						failureProvider: null,
+						failureProviderMessage: null,
+						failureRequestId: null,
+						failureSource: null,
+						id: "msg-1",
+						metadata: null,
+						parts: [
+							{
+								input: {
+									file_path: "/tmp/wandit/security-audit-skill/SKILL.md",
+								},
+								output: "Cloudflare audit skill",
+								state: "output-available",
+								toolCallId: "call-1",
+								type: "tool-read",
+							},
+							{ text: "Scan complete.", type: "text" },
+						],
+						role: "assistant",
+						sentryEventId: null,
+						seq: 1,
+						turnId: null,
+					},
+				]),
+			},
+			{
+				findActiveForChat: vi.fn<BuilderTurnsRepository["findActiveForChat"]>(
+					async () => [],
+				),
+			},
+		);
+
+		const page = await service.list(SCOPE, "project-1", { limit: 30 });
+
+		expect(page.items).toHaveLength(1);
+		expect(page.items[0]?.parts).toEqual([
+			{ text: "Scan complete.", type: "text" },
+		]);
+	});
 });

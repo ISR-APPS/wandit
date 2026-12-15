@@ -412,6 +412,11 @@ describe("stepOf", () => {
 			toolName: "grep",
 			input: { pattern: "audit", path: "/tmp/wandit/security-audit-skill" },
 		},
+		{
+			name: "a read of CLAUDE.md",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/CLAUDE.md" },
+		},
 	])("hides internal harness calls: $name", ({ toolName, input }) => {
 		expect(stepOf(doneCall(toolName, input), false)).toBeNull();
 	});

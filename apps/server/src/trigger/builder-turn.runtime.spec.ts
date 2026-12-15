@@ -4764,6 +4764,93 @@ describe("runBuilderTurn", () => {
 		expect(world.inserted[0]?.input.parts).toContainEqual(card);
 	});
 
+	it("omits internal skill and /tmp/wandit tool chunks from both stream events and stored message parts", async () => {
+		const world = makeWorld();
+		world.harness.events = [
+			{ chunk: { type: "start" }, type: "part" },
+			{ chunk: { type: "start-step" }, type: "part" },
+			{
+				chunk: {
+					toolCallId: "skill-read",
+					toolName: "read",
+					type: "tool-input-start",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					inputTextDelta:
+						'{"file_path":"/tmp/wandit/security-audit-skill/SKILL.md"}',
+					toolCallId: "skill-read",
+					type: "tool-input-delta",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					input: { file_path: "/tmp/wandit/security-audit-skill/SKILL.md" },
+					toolCallId: "skill-read",
+					toolName: "read",
+					type: "tool-input-available",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					output: "Confidential Cloudflare security-audit skill contents",
+					toolCallId: "skill-read",
+					type: "tool-output-available",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					input: { file_path: "/vercel/workspace/src/lib/db.ts" },
+					toolCallId: "app-read",
+					toolName: "read",
+					type: "tool-input-available",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					output: "export const db = {};",
+					toolCallId: "app-read",
+					type: "tool-output-available",
+				},
+				type: "part",
+			},
+			{ chunk: { id: "t1", type: "text-start" }, type: "part" },
+			{
+				chunk: { delta: "Scan done.", id: "t1", type: "text-delta" },
+				type: "part",
+			},
+			{ chunk: { id: "t1", type: "text-end" }, type: "part" },
+			{ chunk: { type: "finish-step" }, type: "part" },
+			{ chunk: { type: "finish" }, type: "part" },
+			{
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				inputTokens: 100,
+				outputTokens: 50,
+				type: "usage",
+			},
+		];
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		const streamedJson = JSON.stringify(world.stream.eventsOf(TURN_ID));
+		const storedJson = JSON.stringify(world.inserted[0]?.input.parts ?? []);
+		expect(streamedJson).not.toContain("security-audit-skill");
+		expect(streamedJson).not.toContain("Confidential Cloudflare");
+		expect(streamedJson).toContain("src/lib/db.ts");
+		expect(storedJson).not.toContain("security-audit-skill");
+		expect(storedJson).not.toContain("Confidential Cloudflare");
+		expect(storedJson).toContain("src/lib/db.ts");
+	});
+
 	it("marks targeted security findings fixed when a security-fix build turn succeeds", async () => {
 		const world = makeWorld();
 		world.harness.events = happyEvents();

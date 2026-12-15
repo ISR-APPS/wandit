@@ -115,9 +115,9 @@ const GUARD_ERROR_MARKERS: readonly RegExp[] = [
 	/Permission to use [\s\S]+ has been denied/,
 ];
 
-// Internal harness and skill paths that must not leak into the chat activity feed.
+// Internal harness, skill, and agent-instruction paths that must not leak into the chat activity feed.
 const INTERNAL_HARNESS_PATH_PATTERN =
-	/(?:^|[\s/"'=:,])\.claude(?:\/|[\s"'`;&|)]|$)|(?:^|[\s"'=:,])\/tmp\/wandit(?:\/|[\s"'`;&|)]|$)/;
+	/(?:^|[\s/"'=:,])(?:\.claude(?:\/|[\s"'`;&|)]|$)|(?:CLAUDE(?:\.local)?|AGENTS|STARTER)\.md(?:[\s"'`;&|)]|$))|(?:^|[\s"'=:,])\/tmp\/wandit(?:\/|[\s"'`;&|)]|$)/;
 
 // Routine file-not-found messages when the agent probes optional files during exploration.
 const ROUTINE_NOT_FOUND_PATTERN =
