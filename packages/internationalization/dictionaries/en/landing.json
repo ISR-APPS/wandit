@@ -22,6 +22,15 @@
 		"body": "You will be able to build apps. Subscribers get it first, with extra credits.",
 		"cta": "See plans"
 	},
+	"v2Dialog": {
+		"title": "Wandit V2 opens gradually",
+		"body": "We open V2 to more users every day. You will get access soon.",
+		"featureMobile": "Build real mobile apps for iPhone and Android, and web apps.",
+		"featurePhone": "Try your app on your phone with Expo Go while it builds.",
+		"featureBackend": "Give your app a backend: a database and user sign-in.",
+		"subscribers": "Subscribers get V2 first, with extra credits.",
+		"dismiss": "Got it"
+	},
 	"hero": {
 		"leadStart": "Build me a",
 		"platforms": {

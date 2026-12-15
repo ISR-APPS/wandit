@@ -22,6 +22,15 @@
 		"body": "Tu pourras créer des apps. Les abonnés y auront accès en priorité, avec des crédits en plus.",
 		"cta": "Voir les offres"
 	},
+	"v2Dialog": {
+		"title": "Wandit V2 ouvre progressivement",
+		"body": "Nous ouvrons V2 à plus d'utilisateurs chaque jour. Tu y auras accès bientôt.",
+		"featureMobile": "Crée de vraies apps mobiles pour iPhone et Android, et des apps web.",
+		"featurePhone": "Teste ton app sur ton téléphone avec Expo Go pendant sa création.",
+		"featureBackend": "Donne un backend à ton app : une base de données et la connexion des utilisateurs.",
+		"subscribers": "Les abonnés ont accès à V2 en priorité, avec des crédits en plus.",
+		"dismiss": "J'ai compris"
+	},
 	"hero": {
 		"leadStart": "Crée-moi une",
 		"platforms": {
