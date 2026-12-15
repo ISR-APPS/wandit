@@ -58,6 +58,8 @@ export type MoreViewProps = {
 	isActive: boolean;
 	/** True when the nav shows the Backend group. The page reads it from useCloudTabEnabled. */
 	showBackendGroup: boolean;
+	/** Opens chat with an editable AI feature request. */
+	onInsertDraft: (text: string) => void;
 	onSelectPanel: (panel: ProjectPanel) => void;
 	/** Open file of the code screen, from `?file=` of the URL. Undefined opens the default file of the snapshot. */
 	codeFilePath: string | undefined;
@@ -93,6 +95,7 @@ export function MoreView({
 	panel,
 	isActive,
 	showBackendGroup,
+	onInsertDraft,
 	onSelectPanel,
 	codeFilePath,
 	onSelectCodeFile,
@@ -167,7 +170,12 @@ export function MoreView({
 			case "ai":
 				// Every AI key route needs the editor role, the GET too. A viewer gets a note and no API call.
 				return hasProjectRole(project.access, "editor") ? (
-					<AiPanel projectId={project.id} isActive={isShellActive} />
+					<AiPanel
+						project={project}
+						isActive={isShellActive}
+						onInsertDraft={onInsertDraft}
+						onOpenSettings={() => selectFromNav("settings")}
+					/>
 				) : (
 					<PanelMessage
 						icon={InfoIcon}

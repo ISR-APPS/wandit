@@ -318,14 +318,24 @@ describe("AppAiGatewayService", () => {
 		}
 	});
 
-	// Money: an empty wallet and a spent monthly AI budget both stop the call before the upstream.
+	// Money: an empty wallet and a spent monthly or daily AI budget all stop the call before the upstream.
 	it.each([
-		["the payer has no credits", new InsufficientCreditsError(10, 0, 0)],
+		[
+			"the payer has no credits",
+			new InsufficientCreditsError(10, 0, 0),
+			"no credits",
+		],
 		[
 			"the project reached its monthly AI budget",
-			new ProjectSpendCapError(PROJECT_ID, 10_000, 9_995),
+			new ProjectSpendCapError(PROJECT_ID, 10_000, 9_995, "month"),
+			"monthly AI budget",
 		],
-	])("answers 402 without an upstream call when %s", async (_label, refusal) => {
+		[
+			"the project reached its daily AI budget",
+			new ProjectSpendCapError(PROJECT_ID, 2_000, 1_995, "day"),
+			"daily AI budget",
+		],
+	])("answers 402 without an upstream call when %s", async (_label, refusal, expectedMessage) => {
 		const { metering, service, upstreamFetch } = setup();
 		metering.reserve.mockRejectedValue(refusal);
 		const reply = new FakeReply();
@@ -334,7 +344,10 @@ describe("AppAiGatewayService", () => {
 
 		expect(reply.statusCode).toBe(402);
 		expect(JSON.parse(reply.bodyText)).toMatchObject({
-			error: { code: "insufficient_credits" },
+			error: {
+				code: "insufficient_credits",
+				message: expect.stringContaining(expectedMessage),
+			},
 		});
 		expect(upstreamFetch).not.toHaveBeenCalled();
 	});

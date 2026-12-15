@@ -250,6 +250,12 @@ export default function AppBuilderPage({
 	const isDevicePreviewEnabled = useDevicePreviewEnabled();
 	const { activeWorkspace } = useWorkspace();
 	const [chatOpen, setChatOpen] = useState(readChatOpen);
+	// Each click has its own id, even when the user picks the same feature twice.
+	const draftId = useRef(0);
+	const [pendingDraft, setPendingDraft] = useState<{
+		id: number;
+		text: string;
+	} | null>(null);
 	// A new key makes the panel mint a new token; the reload button of the preview bar bumps it.
 	const [reloadKey, setReloadKey] = useState(0);
 	// The GitHub link of the project. The chat strip offers Update while GitHub has commits to pull.
@@ -409,6 +415,12 @@ export default function AppBuilderPage({
 					})
 			: undefined;
 
+	function insertChatDraft(text: string) {
+		draftId.current += 1;
+		setPendingDraft({ id: draftId.current, text });
+		setChatOpenAndStore(true);
+	}
+
 	// Every open or close path (top bar, chat header, drag to zero) goes through here, so the choice persists.
 	function setChatOpenAndStore(open: boolean) {
 		setChatOpen(open);
@@ -463,6 +475,8 @@ export default function AppBuilderPage({
 			// A new key mounts a new pane for each conversation. The draft, the
 			// files, the tray, and the scroll state of the other one go away.
 			key={openChatId}
+			pendingDraft={pendingDraft}
+			onConsumePendingDraft={() => setPendingDraft(null)}
 			messages={thread.messages}
 			targets={targets}
 			isReadOnly={!canEdit}
@@ -608,6 +622,7 @@ export default function AppBuilderPage({
 					panel={panel}
 					isActive={view === "more"}
 					showBackendGroup={showBackendGroup}
+					onInsertDraft={insertChatDraft}
 					onSelectPanel={(next) => setSearch({ panel: next }, false)}
 					codeFilePath={search.file}
 					onSelectCodeFile={(path) => setSearch({ file: path }, true)}

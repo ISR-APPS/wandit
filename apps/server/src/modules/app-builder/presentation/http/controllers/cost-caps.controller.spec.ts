@@ -17,6 +17,7 @@ const CAPS = {
 	monthlyCapCredits: 10_000,
 	perTurnCapCredits: 5000,
 	appAiMonthlyCapCredits: null,
+	appAiDailyCapCredits: null,
 };
 
 function setup() {
@@ -64,6 +65,7 @@ describe("CostCapsController", () => {
 			monthlyCapCredits: null,
 			perTurnCapCredits: null,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		};
 
 		const call =

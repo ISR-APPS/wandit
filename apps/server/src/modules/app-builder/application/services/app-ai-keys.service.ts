@@ -23,10 +23,21 @@ import {
 } from "@wandit/contracts";
 import { Sentry } from "@wandit/observability/nestjs";
 
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
 import { MeteringService } from "../../../metering/application/services/metering.service";
-import type { ProjectScope } from "../../../projects/domain/project-scope";
+import {
+	meteringSubjectFrom,
+	type ProjectScope,
+} from "../../../projects/domain/project-scope";
 import { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
-import { monthStartUtc } from "../../domain/turn-caps";
+import {
+	dayStartUtc,
+	monthStartUtc,
+	nextDayStartUtc,
+	nextMonthStartUtc,
+	utcDaysAgoStart,
+} from "../../domain/turn-caps";
 import { AppBackendsRepository } from "../../infrastructure/persistence/app-backends.repository";
 import { AuditEventsRepository } from "../../infrastructure/persistence/audit-events.repository";
 import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
@@ -43,6 +54,9 @@ import {
 	ProjectSecretsService,
 	type SecretActor,
 } from "./project-secrets.service";
+
+// Number of UTC days included in the daily spending history series (today + 29 prior days).
+const USAGE_HISTORY_DAYS_BACK = 29;
 
 /**
  * The routes of the AI panel (`AppAiController`): the status, the key
@@ -80,15 +94,18 @@ export class AppAiKeysService {
 		@Inject(AuditEventsRepository)
 		audit: Pick<AuditEventsRepository, "insert">,
 		@Inject(MeteringService)
-		private readonly metering: Pick<MeteringService, "monthlyBilledUsage">,
-		/** The caps row of the project; `status` answers its monthly app AI budget. */
+		private readonly metering: Pick<MeteringService, "appAiUsageSummary">,
+		/** The caps row of the project; `status` answers its daily and monthly app AI budgets. */
 		@Inject(ProjectCostCapsRepository)
 		private readonly caps: Pick<ProjectCostCapsRepository, "findByProjectId">,
+		/** Tells the AI panel whether the project payer unlocked non-standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {
 		this.keys = new AppAiKeys({ audit, secrets });
 	}
 
-	/** `GET /ai`: on or off, the date of the key, and the usage and budget of this UTC month. */
+	/** `GET /ai`: on or off, key date, daily/monthly/all-time usage, budgets, and model eligibility. */
 	async status(scope: ProjectScope, projectId: string): Promise<AppAiStatus> {
 		const { secrets } = await this.secrets.listNames(scope, projectId);
 		// Security: only the `system` row is the key. A `user` row of the same
@@ -97,22 +114,39 @@ export class AppAiKeysService {
 			(secret) =>
 				secret.kind === "system" && secret.name === APP_AI_KEY_SECRET_NAME,
 		);
-		const usage = await this.metering.monthlyBilledUsage(
-			projectId,
-			"app_ai_gateway",
-			monthStartUtc(new Date()),
-		);
-		const caps = await this.caps.findByProjectId(projectId);
+		const now = new Date();
+		const [usage, caps, isPaidOwner] = await Promise.all([
+			this.metering.appAiUsageSummary(projectId, "app_ai_gateway", {
+				dayStartUtc: dayStartUtc(now),
+				historyStartUtc: utcDaysAgoStart(now, USAGE_HISTORY_DAYS_BACK),
+				monthStartUtc: monthStartUtc(now),
+				yesterdayStartUtc: utcDaysAgoStart(now, 1),
+			}),
+			this.caps.findByProjectId(projectId),
+			this.paidOwners.isPaidOwner(subjectPayer(meteringSubjectFrom(scope))),
+		]);
 		return {
+			allTimeCredits: usage.allTimeCredits,
+			allTimeRequests: usage.allTimeRequests,
+			dailyUsage: usage.dailyUsage,
+			dayCapCredits: caps?.appAiDailyCapCredits ?? null,
+			dayResetsAt: nextDayStartUtc(now).toISOString(),
 			defaultModel: APP_AI_DEFAULT_MODEL,
 			enabled: key !== undefined,
+			isPaidOwner,
 			keyUpdatedAt: key?.updatedAt ?? null,
+			lastUsedAt: usage.lastUsedAt?.toISOString() ?? null,
 			mediaModels: APP_AI_MEDIA_MODELS,
 			models: [...APP_AI_MODELS],
+			modelUsage: usage.modelUsage,
 			monthCapCredits:
 				caps?.appAiMonthlyCapCredits ?? APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
-			monthCredits: usage.credits,
-			monthRequests: usage.requests,
+			monthCredits: usage.monthCredits,
+			monthRequests: usage.monthRequests,
+			monthResetsAt: nextMonthStartUtc(now).toISOString(),
+			todayCredits: usage.todayCredits,
+			todayRequests: usage.todayRequests,
+			yesterdayCredits: usage.yesterdayCredits,
 		};
 	}
 
