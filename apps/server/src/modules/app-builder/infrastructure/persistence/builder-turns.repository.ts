@@ -355,8 +355,8 @@ export class BuilderTurnsRepository {
 
 	/**
 	 * The locked model of a chat: the model of its newest turn that has one,
-	 * or null before the first turn. `TurnsService.create` refuses a model
-	 * of another tier with it (baseModelIdOf). The chat list reads the same rule in SQL.
+	 * or null before the first turn. `TurnsService.create` refuses another
+	 * model with it. The chat list reads the same rule in SQL.
 	 */
 	async findLockedModelByChat(chatId: string): Promise<string | null> {
 		const [row] = await this.db

@@ -625,62 +625,22 @@ describe("TurnsService.create", () => {
 			runsOn: null,
 		},
 		{
-			case: "a locked chat refuses another tier from its Fast row",
-			locked: "anthropic/claude-opus-5.5-fast",
-			picked: "high",
-			refusal: "V2_MODEL_LOCKED",
-			runsOn: null,
-		},
-		{
-			case: "a locked tier model switches to its Fast row",
+			case: "a locked chat refuses a Fast key",
 			locked: "anthropic/claude-opus-5.5",
 			picked: "nuclear-fast",
-			refusal: null,
-			runsOn: "anthropic/claude-opus-5.5-fast",
-		},
-		{
-			case: "a locked Fast row switches back to its tier model",
-			locked: "anthropic/claude-opus-5.5-fast",
-			picked: "nuclear",
-			refusal: null,
-			runsOn: "anthropic/claude-opus-5.5",
-		},
-		{
-			case: "a locked Fast row runs a send with no model on Fast",
-			locked: "anthropic/claude-opus-5.5-fast",
-			picked: undefined,
-			refusal: null,
-			runsOn: "anthropic/claude-opus-5.5-fast",
-		},
-		{
-			case: "a locked chat refuses an unpriced Fast row of its tier",
-			locked: "google/gemini-4-neon",
-			picked: "max-fast",
 			refusal: "V2_MODEL_DENIED",
 			runsOn: null,
 		},
 		{
-			case: "a Fast change while a question card waits refuses",
+			case: "a chat locked on a retired Fast model refuses",
 			locked: "anthropic/claude-opus-5.5-fast",
-			picked: "nuclear",
-			refusal: "V2_MODEL_LOCKED",
+			picked: undefined,
+			refusal: "V2_MODEL_RETIRED",
 			runsOn: null,
-			cardWaits: true,
 		},
-	])("model lock: $case", async ({
-		locked,
-		picked,
-		refusal,
-		runsOn,
-		cardWaits,
-	}) => {
+	])("model lock: $case", async ({ locked, picked, refusal, runsOn }) => {
 		const { metering, service, turns } = setup();
 		turns.findLockedModelByChat.mockResolvedValue(locked);
-		if (cardWaits === true) {
-			turns.findWaitingForUser.mockResolvedValue(
-				turnRow({ status: "waiting_for_answer" }),
-			);
-		}
 
 		const result = await service
 			.create(SCOPE, "project-1", {
@@ -720,14 +680,7 @@ describe("TurnsService.create", () => {
 			locked: null,
 			picked: undefined,
 			refusal: null,
-			runsOn: "deepseek/deepseek-v4.1-flash-1017",
-		},
-		{
-			case: "the Fast row of the standard model runs",
-			locked: null,
-			picked: "standard-fast",
-			refusal: null,
-			runsOn: "deepseek/deepseek-v4.1-flash-1017-fast",
+			runsOn: "deepseek/deepseek-v4.1-flash-1214",
 		},
 		{
 			case: "a chat locked on a premium model refuses a send with no model",

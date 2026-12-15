@@ -133,11 +133,11 @@ describe("modelForPool", () => {
 	// F3: a pool that is not a paid owner runs only standard models.
 	it.each([
 		["anthropic/claude-opus-5.5", true, "anthropic/claude-opus-5.5"],
-		["anthropic/claude-opus-5.5", false, "deepseek/deepseek-v4.1-flash-1017"],
+		["anthropic/claude-opus-5.5", false, "deepseek/deepseek-v4.1-flash-1214"],
 		[
-			"deepseek/deepseek-v4.1-flash-1017-fast",
+			"deepseek/deepseek-v4.1-flash-1214",
 			false,
-			"deepseek/deepseek-v4.1-flash-1017-fast",
+			"deepseek/deepseek-v4.1-flash-1214",
 		],
 	])("%s with paid owner %s runs %s", (configuredModel, isPaidOwner, expected) => {
 		expect(modelForPool(configuredModel, isPaidOwner)).toBe(expected);

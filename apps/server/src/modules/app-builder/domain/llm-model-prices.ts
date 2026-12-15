@@ -32,8 +32,7 @@ const TOKENS_PER_MTOK = 1_000_000n;
  * change a row, bump `HARNESS_PRICE_TABLE_VERSION` in
  * modules/metering/domain/harness-price-table.ts.
  * The builder model slider shows only the tier models of `BUILDER_TIERS`
- * (apps/web, app-builder lib/helpers.ts). A row `<id>-fast` is the Fast mode
- * of the tier model `<id>`.
+ * (apps/web, app-builder lib/helpers.ts).
  */
 export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 	{
@@ -71,25 +70,6 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		},
 	},
 	{
-		// Vercel AI Gateway list prices read 2026-10-06: 2x the Opus 5.5 rates.
-		// The gateway lists the 5-minute cache write ($10). This row uses the
-		// 1-hour rate, 2x input, like the Opus 5.5 row.
-		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
-		provider: "anthropic",
-		modelId: "anthropic/claude-opus-5.5-fast",
-		inputUsdPerMTok: 8,
-		outputUsdPerMTok: 40,
-		cacheReadUsdPerMTok: 0.4,
-		cacheWriteUsdPerMTok: 16,
-		longContext: {
-			aboveTokens: 200_000,
-			inputUsdPerMTok: 16,
-			outputUsdPerMTok: 60,
-			cacheReadUsdPerMTok: 0.8,
-			cacheWriteUsdPerMTok: 32,
-		},
-	},
-	{
 		// ESTIMATE: WANDIT-151 measures the real Opus rate before billing on it.
 		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
 		provider: "anthropic",
@@ -104,26 +84,6 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 			outputUsdPerMTok: 37.5,
 			cacheReadUsdPerMTok: 1,
 			cacheWriteUsdPerMTok: 20,
-		},
-	},
-	{
-		// Gateway list prices read 2026-11-03: 2x the Opus 5 rates. Anthropic
-		// is the only host. Its `/endpoints` row shows the Opus 5 rates, so
-		// this row uses the higher list rates. Cache write is the 1-hour rate,
-		// 2x input, like the Opus 5.5 rows.
-		// Above 200,000 prompt tokens: 2x input/cache, 1.5x output.
-		provider: "anthropic",
-		modelId: "anthropic/claude-opus-5-fast",
-		inputUsdPerMTok: 10,
-		outputUsdPerMTok: 50,
-		cacheReadUsdPerMTok: 1,
-		cacheWriteUsdPerMTok: 20,
-		longContext: {
-			aboveTokens: 200_000,
-			inputUsdPerMTok: 20,
-			outputUsdPerMTok: 75,
-			cacheReadUsdPerMTok: 2,
-			cacheWriteUsdPerMTok: 40,
 		},
 	},
 	{
@@ -157,6 +117,17 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		cacheWriteUsdPerMTok: 0.15,
 	},
 	{
+		// Gateway rates read 2026-12-15 (/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints).
+		// Baseten is the highest host rate ($0.30 / $1.20, cache read $0.007).
+		// Cache write has no rate, so it bills as input.
+		provider: "deepseek",
+		modelId: "deepseek/deepseek-v4.1-flash-1214",
+		inputUsdPerMTok: 0.3,
+		outputUsdPerMTok: 1.2,
+		cacheReadUsdPerMTok: 0.007,
+		cacheWriteUsdPerMTok: 0.3,
+	},
+	{
 		// Gateway rates read 2026-11-19 (/v1/models/<id>/endpoints). The list
 		// rate is $0.30 / $1.20. The gateway tries our Fireworks key first:
 		// $0.30 / $1.20, cache read $0.006. Then Baseten at the same rates,
@@ -174,16 +145,6 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		cacheWriteUsdPerMTok: 0.3,
 	},
 	{
-		// Gateway rates read 2026-11-19. Baseten is the only host. Cache write
-		// has no rate, so it bills as input.
-		provider: "deepseek",
-		modelId: "deepseek/deepseek-v4.1-flash-1017-fast",
-		inputUsdPerMTok: 0.6,
-		outputUsdPerMTok: 2.4,
-		cacheReadUsdPerMTok: 0.014,
-		cacheWriteUsdPerMTok: 0.6,
-	},
-	{
 		// Gateway rates read 2026-11-03 (/v1/models/<id>/endpoints). The gateway
 		// tries our Fireworks key first: $1.40 / $4.40, the list rate. Fireworks
 		// bills cache read at $0.26, above the $0.14 list rate (Baseten), so
@@ -197,19 +158,6 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		outputUsdPerMTok: 4.4,
 		cacheReadUsdPerMTok: 0.26,
 		cacheWriteUsdPerMTok: 1.4,
-	},
-	{
-		// Gateway rates read 2026-11-03. Baseten bills the list rate: $2.10 /
-		// $6.60, cache read $0.21. Alibaba bills $2.80 / $8.80, cache read $0.56.
-		// Fireworks does not host this model, so the gateway can pick either
-		// host first. This row uses the higher Alibaba rates. Cache write has
-		// no rate, so it bills as input.
-		provider: "zai",
-		modelId: "zai/glm-5.3-fast",
-		inputUsdPerMTok: 2.8,
-		outputUsdPerMTok: 8.8,
-		cacheReadUsdPerMTok: 0.56,
-		cacheWriteUsdPerMTok: 2.8,
 	},
 	{
 		// Gateway rates read 2026-10-22: the same on Fireworks, Baseten, and
@@ -276,26 +224,6 @@ export const LLM_MODEL_PRICES: readonly LlmModelPrice[] = [
 		},
 	},
 	{
-		// Gateway list prices read 2026-11-03: 2x the Terra rates. OpenAI is
-		// the only host. Its `/endpoints` row shows the Terra rates and a
-		// `priority` tier at $2 / $10, so this row uses the higher list rates.
-		// From 272,001 prompt tokens the gateway bills $4 / $15, and 2x cache
-		// read and cache write (`*_tiers`, read 2026-11-17).
-		provider: "openai",
-		modelId: "openai/gpt-6.1-terra-fast",
-		inputUsdPerMTok: 2,
-		outputUsdPerMTok: 10,
-		cacheReadUsdPerMTok: 0.1,
-		cacheWriteUsdPerMTok: 2.5,
-		longContext: {
-			aboveTokens: 272_000,
-			inputUsdPerMTok: 4,
-			outputUsdPerMTok: 15,
-			cacheReadUsdPerMTok: 0.2,
-			cacheWriteUsdPerMTok: 5,
-		},
-	},
-	{
 		// Gateway list prices read 2026-11-09. From 100,001 prompt tokens the
 		// gateway bills 5x every rate. Cache write is the 1-hour rate, 2x input.
 		// priceUsdMicros bills a 5-minute write at 1.25x input, which is the
@@ -346,21 +274,17 @@ const ONE_MILLION_CONTEXT_TOKENS = 1_000_000;
 export const LLM_MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
 	["anthropic/claude-sonnet-5", 1_000_000],
 	["anthropic/claude-opus-5.5", 1_000_000],
-	["anthropic/claude-opus-5.5-fast", 1_000_000],
 	["anthropic/claude-opus-5", 1_000_000],
-	["anthropic/claude-opus-5-fast", 1_000_000],
 	["anthropic/claude-fable-5.1", 1_000_000],
 	["paperinstruments/ultramarine-1-flash", 1_000_000],
+	["deepseek/deepseek-v4.1-flash-1214", 1_000_000],
 	["deepseek/deepseek-v4.1-flash-1017", 1_000_000],
-	["deepseek/deepseek-v4.1-flash-1017-fast", 1_000_000],
 	["zai/glm-5.3", 1_000_000],
-	["zai/glm-5.3-fast", 1_000_000],
 	["zai/glm-5.3-flash", 1_000_000],
 	["google/gemini-4-argon", 1_000_000],
 	["google/gemini-4-hydrogen", 1_000_000],
 	["google/gemini-4-neon", 1_000_000],
 	["openai/gpt-6.1-terra", 1_000_000],
-	["openai/gpt-6.1-terra-fast", 1_000_000],
 	["anthropic/claude-haiku-5.5", 1_000_000],
 	["anthropic/claude-haiku-4-5", 200_000],
 ]);
@@ -395,18 +319,6 @@ function microsPerMTok(usdPerMTok: number): bigint {
  */
 export function llmModelPrice(modelId: string): LlmModelPrice | undefined {
 	return LLM_MODEL_PRICES.find((row) => row.modelId === modelId);
-}
-
-/**
- * The tier model id of a model id: `<id>-fast` maps to `<id>` when `<id>` has
- * a price row. Any other id comes back unchanged. The chat model lock of
- * `TurnsService.create` compares these ids. Web mirrors it in `baseModelIdOf`.
- */
-export function baseModelIdOf(modelId: string): string {
-	const baseModelId = modelId.replace(/-fast$/, "");
-	return baseModelId !== modelId && llmModelPrice(baseModelId) !== undefined
-		? baseModelId
-		: modelId;
 }
 
 /**
@@ -475,7 +387,6 @@ export const BUILDER_TIER_MODELS: readonly {
 	{ id: "nuclear", modelId: "anthropic/claude-opus-5.5" },
 ];
 
-const FAST_SUFFIX = "-fast";
 // Cost ratios show one decimal below 10 and whole numbers from 10.
 const COST_RATIO_WHOLE_FROM = 10;
 
@@ -493,25 +404,18 @@ export function toPublicBuilderModelKey(
 		if (rawModelId === tier.modelId) {
 			return tier.id;
 		}
-		if (rawModelId === `${tier.modelId}${FAST_SUFFIX}`) {
-			return `${tier.id}${FAST_SUFFIX}`;
-		}
 	}
 	return LEGACY_BUILDER_MODEL_KEY;
 }
 
 /**
- * Resolves an opaque public tier key (`standard`, `nuclear-fast`, etc.) to its
+ * Resolves an opaque public tier key (`standard`, `nuclear`, etc.) to its
  * real gateway model id, or null for any unknown or raw provider string.
  */
 export function resolvePublicBuilderModelId(picked: string): string | null {
 	for (const tier of BUILDER_TIER_MODELS) {
 		if (picked === tier.id) {
 			return tier.modelId;
-		}
-		if (picked === `${tier.id}${FAST_SUFFIX}`) {
-			const fastModelId = `${tier.modelId}${FAST_SUFFIX}`;
-			return llmModelPrice(fastModelId) !== undefined ? fastModelId : null;
 		}
 	}
 	return null;
@@ -572,13 +476,9 @@ export function listPublicBuilderTiers(
 		baseTier === undefined ? undefined : activeById.get(baseTier.modelId);
 	const tiers: BuilderTierOption[] = visibleTiers.map((tier) => {
 		const price = activeById.get(tier.modelId);
-		const fastPrice = activeById.get(`${tier.modelId}${FAST_SUFFIX}`);
 		const costRatio = costRatioOf(price, basePrice);
-		const fastCostRatio = costRatioOf(fastPrice, basePrice);
 		return {
 			...(costRatio === undefined ? {} : { costRatio }),
-			...(fastCostRatio === undefined ? {} : { fastCostRatio }),
-			hasFast: fastPrice !== undefined,
 			// Product rule: Standard has no thinking control.
 			hasThinking: tier.id !== "standard",
 			id: tier.id,

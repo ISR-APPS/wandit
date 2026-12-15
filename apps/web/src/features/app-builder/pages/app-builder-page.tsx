@@ -16,8 +16,7 @@
  * The page owns the elements picked in the web preview: the composer shows
  * them as chips. It also owns the model pick and the thinking pick of the
  * project, which every send carries, and reads the chat cost for the line
- * under the composer. A locked chat sends its tier model, or that tier's
- * Fast row while the lock chip has Fast mode on. While a card waits, it
+ * under the composer. A locked chat sends its tier model. While a card waits, it
  * sends the model of the paused turn.
  * Every edit control reads `project.access.role`, never the workspace header
  * role: a project viewer gets a read-only builder. The payer state of the
@@ -86,7 +85,6 @@ import {
 	CHAT_PANEL_MIN_WIDTH,
 } from "../lib/constants";
 import {
-	lockedTurnModelOf,
 	openChatOf,
 	readChatLayout,
 	readChatOpen,
@@ -145,44 +143,17 @@ export default function AppBuilderPage({
 	const chats = chatList?.chats ?? [];
 	const openChat = openChatOf(chats, search.chat);
 	const openChatId = openChat?.id;
-	// The Fast switch of the lock chip, for one conversation. No storage: after a
-	// send the chat list loads again, and its model holds the new Fast state.
-	const [lockedFastSwitch, setLockedFastSwitch] = useState<{
-		chatId: string;
-		isFast: boolean;
-	} | null>(null);
-	// Product rule: after its first turn, a conversation keeps its model tier. Fast mode can change.
-	const lockedSwitchModelId =
-		openChat === null || openChat.lockedModelId === null
-			? null
-			: lockedTurnModelOf(
-					modelPick.tiers,
-					openChat.lockedModelId,
-					lockedFastSwitch?.chatId === openChat.id
-						? lockedFastSwitch.isFast
-						: undefined,
-				);
-	const turnModelId = lockedSwitchModelId ?? modelPick.modelId;
+	// Product rule: after its first turn, a conversation keeps its model tier.
+	const lockedModelId = openChat?.lockedModelId ?? null;
+	const turnModelId = lockedModelId ?? modelPick.modelId;
 	const thread = useBuilderThread(
 		projectId,
 		openChat,
 		turnModelId,
 		sentThinkingOf(modelPick.tiers, turnModelId, modelPick.thinking),
 	);
-	// While a card waits, the thread sends the stored model, so the chip shows it and blocks the Fast row.
 	const modelLock: ModelLock | null =
-		openChat === null ||
-		openChat.lockedModelId === null ||
-		lockedSwitchModelId === null
-			? null
-			: {
-					modelId: thread.isCardWaiting
-						? openChat.lockedModelId
-						: lockedSwitchModelId,
-					isFastBlocked: thread.isCardWaiting,
-					onFastChange: (isFast) =>
-						setLockedFastSwitch({ chatId: openChat.id, isFast }),
-				};
+		lockedModelId === null ? null : { modelId: lockedModelId };
 	const createChat = useCreateProjectChat(projectId);
 	// A link without `?chat=` opens the conversation with the newest activity.
 	// The URL then gets its id. Without it, a list refresh with a new order

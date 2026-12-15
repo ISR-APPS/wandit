@@ -15,7 +15,7 @@ export const projectChatSchema = z.object({
 	createdAt: isoDateTimeSchema,
 	// Date of the newest message. Null while the conversation has no message.
 	lastMessageAt: isoDateTimeSchema.nullable(),
-	// Opaque tier key of the locked model (for example `standard`, `nuclear-fast`,
+	// Opaque tier key of the locked model (for example `standard`, `nuclear`,
 	// or `legacy`). A turn with another tier answers 409 `V2_MODEL_LOCKED`.
 	// Null before the first turn. Never carries a raw provider model id.
 	model: z.string().min(1).nullable(),

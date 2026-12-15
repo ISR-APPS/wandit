@@ -5,7 +5,7 @@
  * state and the split layout of the chat column, the chat view of local dev,
  * the Expo Go username, and the tier pick. One pair stores the thinking
  * pick, and one rule tells if the thinking control shows. Helpers map opaque
- * tier keys (`standard`, `nuclear-fast`, etc.) for the model slider and lock
+ * tier keys (`standard`, `nuclear`, etc.) for the model slider and lock
  * chip without holding raw provider model ids. One copies
  * text to the clipboard. One puts an app page path on the signed preview URL.
  * Two convert the spending limits between the Settings fields and the API.
@@ -22,7 +22,6 @@ import {
 	type BuilderModelKey,
 	type BuilderModelsResponse,
 	type BuilderThinking,
-	type BuilderTierId,
 	type BuilderTierOption,
 	builderThinkingSchema,
 	centiCreditsToCredits,
@@ -104,9 +103,8 @@ export type OpenChat = {
 	/** True when no conversation of the project is older. Only that conversation can hold the first turn of the project. */
 	isOldest: boolean;
 	/**
-	 * Model id of the newest turn with a model, from `projectChatSchema.model`:
-	 * a tier model or its Fast row. Null before the first turn. A set id locks
-	 * the tier: see lockedTurnModelOf.
+	 * Opaque tier key of the newest turn with a model, from `projectChatSchema.model`.
+	 * Null before the first turn. A set id locks the tier for the conversation.
 	 */
 	lockedModelId: string | null;
 };
@@ -230,9 +228,8 @@ export function writeExpoUsername(expoUsername: string): void {
 
 /**
  * Tier key of the next turn for a project, or for the next new project when
- * `projectId` is null. The stored pick wins when it matches a listed tier or
- * its Fast variant, then the first listed tier. Undefined sends no key: the
- * server picks its default.
+ * `projectId` is null. The stored pick wins when it matches a listed tier,
+ * then the first listed tier. Undefined sends no key: the server picks its default.
  */
 export function readBuilderModel(
 	projectId: string | null,
@@ -309,41 +306,20 @@ function pickStorageKey(prefix: string, projectId: string | null): string {
 	return `${prefix}${projectId ?? "new"}`;
 }
 
-// Every Fast tier key appends `-fast` to its base tier id.
-const FAST_TIER_KEY_SUFFIX = "-fast";
-
-/** Builds the opaque model key for a tier and its Fast toggle. */
-export function tierKeyOf(
-	tierId: BuilderTierId,
-	isFast: boolean,
-): BuilderModelKey {
-	return isFast ? `${tierId}${FAST_TIER_KEY_SUFFIX}` : tierId;
-}
-
-/** True when `modelKey` is the Fast variant of a tier. */
-export function isFastTierKey(modelKey: string): boolean {
-	return modelKey.endsWith(FAST_TIER_KEY_SUFFIX);
-}
-
 /** True when `modelKey` is an active opaque tier key in `tiers`. */
 export function isListedTierKey(
 	tiers: readonly BuilderTierOption[],
 	modelKey: string,
 ): modelKey is BuilderModelKey {
-	const tier = builderTierOf(tiers, modelKey);
-	if (tier === undefined) return false;
-	return isFastTierKey(modelKey) ? tier.hasFast : true;
+	return builderTierOf(tiers, modelKey) !== undefined;
 }
 
-/** Active tier option matching `modelKey` (base or Fast), or undefined for legacy or unlisted keys. */
+/** Active tier option matching `modelKey`, or undefined for legacy or unlisted keys. */
 export function builderTierOf(
 	tiers: readonly BuilderTierOption[],
 	modelKey: string,
 ): BuilderTierOption | undefined {
-	const baseId = isFastTierKey(modelKey)
-		? modelKey.slice(0, -FAST_TIER_KEY_SUFFIX.length)
-		: modelKey;
-	return tiers.find((tier) => tier.id === baseId);
+	return tiers.find((tier) => tier.id === modelKey);
 }
 
 /**
@@ -371,25 +347,6 @@ export function sentThinkingOf(
 ): BuilderThinking | undefined {
 	// Deep costs more credits, so the pick goes out only where the control shows it.
 	return hasThinkingControl(tiers, modelKey) ? thinking : undefined;
-}
-
-/**
- * Opaque tier key the next send of a locked conversation carries. `isFast`
- * undefined keeps `lockedModelKey`. True picks the Fast key of its tier, false
- * the base key. A tier without a Fast mode keeps the base key.
- */
-export function lockedTurnModelOf(
-	tiers: readonly BuilderTierOption[] | undefined,
-	lockedModelKey: string,
-	isFast: boolean | undefined,
-): string {
-	// Without the list no switch shows, so the conversation keeps its locked key.
-	if (tiers === undefined || isFast === undefined) return lockedModelKey;
-	// Product rule: a locked conversation keeps its tier, but Fast mode can change on each message.
-	const tier = builderTierOf(tiers, lockedModelKey);
-	if (tier === undefined) return lockedModelKey;
-	if (!isFast) return tier.id;
-	return tier.hasFast ? tierKeyOf(tier.id, true) : tier.id;
 }
 
 /** 1 USD in the unit of the chat cost route. */

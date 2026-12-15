@@ -76,7 +76,6 @@ import { BuilderApprovalPendingError } from "../../domain/errors/builder-approva
 import { BuilderOtherChatBusyError } from "../../domain/errors/builder-other-chat-busy.error";
 import { BUILDER_TURN_ACTIVE_ERROR_CODE } from "../../domain/errors/builder-turn-active.error";
 import {
-	baseModelIdOf,
 	llmModelPrice,
 	resolvePublicBuilderModelId,
 } from "../../domain/llm-model-prices";
@@ -188,7 +187,7 @@ export function resolvePickableModel(
 ): string | null {
 	let resolvedPick: string | undefined;
 	if (pickedModel !== undefined) {
-		// Security: clients send opaque tier keys (`standard`, `nuclear-fast`, etc.), never raw provider ids.
+		// Security: clients send opaque tier keys (`standard`, `nuclear`, etc.), never raw provider ids.
 		const mapped = resolvePublicBuilderModelId(pickedModel);
 		if (mapped === null || llmModelPrice(mapped) === undefined) {
 			throw modelDeniedError();
@@ -287,9 +286,7 @@ export class TurnsService {
 	 * outside a build turn of a web project answers 400 V2_ACTION_NOT_ALLOWED. A chat
 	 * after its first turn keeps its model tier: another tier answers 409
 	 * V2_MODEL_LOCKED, a locked model with no price row 409 V2_MODEL_RETIRED.
-	 * The Fast row of the tier stays allowed in both directions, but not
-	 * while a card waits (409 V2_MODEL_LOCKED). A payer that is not a paid
-	 * owner runs only the standard models: another model answers 403
+	 * A payer that is not a paid owner runs only the standard models: another model answers 403
 	 * V2_MODEL_NEEDS_TOPUP, and a send with no model and no lock runs
 	 * STANDARD_MODEL_IDS[0]. A new
 	 * message also starts an `error` or missing backend row again. With
@@ -382,9 +379,7 @@ export class TurnsService {
 
 		// Product rule: the first turn of a chat locks its model tier. A tier
 		// switch loses the prompt cache and can break the thinking signatures.
-		// A Fast switch stays in the tier: the gateway accepts the old thinking
-		// blocks, but Fast has its own cache, so the next message pays one
-		// cache write (measured). The refusal comes before the credit hold.
+		// The refusal comes before the credit hold.
 		// LIMIT: two first sends of one empty chat at the same instant both read
 		// no lock. The second parks and runs on its own model. Upgrade: read the
 		// lock again after the turn row insert, and fail and refund the loser.
@@ -403,10 +398,7 @@ export class TurnsService {
 			pickedRawModel = mapped;
 		}
 		if (lockedModel !== null) {
-			if (
-				pickedRawModel !== undefined &&
-				baseModelIdOf(pickedRawModel) !== baseModelIdOf(lockedModel)
-			) {
+			if (pickedRawModel !== undefined && pickedRawModel !== lockedModel) {
 				throw new ConflictException({
 					code: "V2_MODEL_LOCKED",
 					message:
@@ -438,19 +430,6 @@ export class TurnsService {
 			(await this.settings.get()).v2DisabledModels,
 			isStandardModelsOnly,
 		);
-		// A waiting card continues the paused process on its start model (runtime
-		// `pausedModel`). A Fast change now runs and bills on the old model.
-		if (
-			waitingTurn !== null &&
-			pickedRawModel !== undefined &&
-			pickedRawModel !== (lockedModel ?? defaultModel)
-		) {
-			throw new ConflictException({
-				code: "V2_MODEL_LOCKED",
-				message:
-					"Answer the waiting card first. Then you can turn Fast mode on or off",
-			});
-		}
 
 		// The monthly cap refuses before the hold: the pool could pay, the
 		// cap could not — buying credits is not the fix.

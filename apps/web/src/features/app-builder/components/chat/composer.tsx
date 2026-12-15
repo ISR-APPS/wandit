@@ -4,7 +4,7 @@
  * with its @-tag, then the sources menu (files, web search, deep search, and
  * clone website for a web project; "@" opens it too), the Plan chip, the
  * model menu with the thinking row inside (after the first turn, a lock chip
- * with a Fast mode row too), the context ring,
+ * with the thinking row), the context ring,
  * dictation, and send. While the tray shows, send becomes the answer button
  * of the tray. Rendered by chat-pane.tsx. Calls `onSend` with the trimmed
  * draft joined to the pasted texts, the uploaded files, and the tag; a send

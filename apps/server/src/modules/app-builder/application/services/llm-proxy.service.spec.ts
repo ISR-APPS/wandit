@@ -702,8 +702,16 @@ describe("LlmProxyService", () => {
 			upstreamCalls: 0,
 		},
 		{
-			name: "the Fast row of the turn model",
+			name: "a Fast variant of the turn model",
 			bodyModel: "deepseek/deepseek-v4.1-flash-1017-fast",
+			status: 403,
+			code: "V2_MODEL_DENIED",
+			rowStatus: "model_denied",
+			upstreamCalls: 0,
+		},
+		{
+			name: "the pinned turn model",
+			bodyModel: "deepseek/deepseek-v4.1-flash-1214",
 			status: 200,
 			code: undefined,
 			rowStatus: "ok",
@@ -731,7 +739,7 @@ describe("LlmProxyService", () => {
 		const { inserted, service } = makeService(env, upstreamFetch);
 		const reply = new FakeReply();
 		const { input } = inbound(env, {
-			authorization: token(env, { model: "deepseek/deepseek-v4.1-flash-1017" }),
+			authorization: token(env, { model: "deepseek/deepseek-v4.1-flash-1214" }),
 			body: Buffer.from(
 				JSON.stringify({
 					...(bodyModel === undefined ? {} : { model: bodyModel }),
@@ -1073,7 +1081,7 @@ describe("LlmProxyService", () => {
 
 			for (let call = 0; call < 2; call += 1) {
 				const { input } = inbound(gatewayEnv, {
-					body: bodyWithImages("zai/glm-5.3-fast"),
+					body: bodyWithImages("zai/glm-5.3"),
 				});
 				await service.proxyAnthropic(input, new FakeReply());
 			}
@@ -1088,8 +1096,8 @@ describe("LlmProxyService", () => {
 			expect(sent[1]?.body).toBe(sentBody);
 			expect([...blockTextTtls.values()]).toEqual([600, 600]);
 			expect(inserted.map((row) => row.model)).toEqual([
-				"zai/glm-5.3-fast",
-				"zai/glm-5.3-fast",
+				"zai/glm-5.3",
+				"zai/glm-5.3",
 			]);
 		});
 
@@ -2258,14 +2266,14 @@ describe("LlmProxyService", () => {
 		};
 		const { inserted, service } = makeService(env, upstreamFetch);
 
-		// Escalation from Sonnet 5 to Opus 5.5 Fast must be blocked with 403.
+		// Escalation from Sonnet 5 to Opus 5.5 must be blocked with 403.
 		const blockedReply = new FakeReply();
 		await service.proxyAnthropic(
 			inbound(env, {
 				authorization: token(env, { model: "anthropic/claude-sonnet-5" }),
 				body: Buffer.from(
 					JSON.stringify({
-						model: "anthropic/claude-opus-5.5-fast",
+						model: "anthropic/claude-opus-5.5",
 						messages: [],
 					}),
 					"utf8",
@@ -2277,9 +2285,7 @@ describe("LlmProxyService", () => {
 		expect(JSON.parse(blockedReply.bodyText)).toMatchObject({
 			code: "V2_MODEL_DENIED",
 		});
-		expect(inserted[0]?.reason).toBe(
-			"turn_model:anthropic/claude-opus-5.5-fast",
-		);
+		expect(inserted[0]?.reason).toBe("turn_model:anthropic/claude-opus-5.5");
 
 		// Pinned model with `[1m]` suffix is allowed.
 		const pinned1mReply = new FakeReply();
