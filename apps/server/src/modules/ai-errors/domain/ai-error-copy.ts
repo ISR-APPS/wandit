@@ -13,7 +13,8 @@ const PROVIDER_DEMAND_MESSAGE =
 export function renderAiErrorSentence(normalized: NormalizedAiError): string {
 	// Security: only external user-connected tools keep their connector name; AI model vendors stay hidden.
 	const connector = normalized.providerLabel ?? PROVIDER_FALLBACK;
-	const provider = PROVIDER_FALLBACK;
+	const provider =
+		normalized.source === "higgsfield" ? connector : PROVIDER_FALLBACK;
 
 	switch (normalized.kind) {
 		case "internal":

@@ -963,14 +963,15 @@ describe("MessageParts turn block", () => {
 			);
 		}
 
-		it("renders distinct kicker, body, attribution and safe Retry copy", () => {
+		it("renders distinct kicker, body, and safe Retry copy without exposing vendors", () => {
 			const html = renderPersistedError();
 
 			expect(html).toContain("Provider issue");
 			expect(html).toContain(
 				"Our AI provider is experiencing high demand. Please try again in a few minutes.",
 			);
-			expect(html).toContain("Anthropic via Vercel AI Gateway");
+			expect(html).not.toContain("Anthropic");
+			expect(html).not.toContain("Vercel AI Gateway");
 			expect(html).toContain(">Retry<");
 			expect(html).not.toContain("RAW_ERROR_TEXT_MUST_NOT_RENDER");
 		});
