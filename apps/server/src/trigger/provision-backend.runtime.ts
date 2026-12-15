@@ -130,6 +130,7 @@ export type ProvisionBackendDeps = {
 		| "restoreProject"
 		| "runSql"
 		| "updateAuthConfig"
+		| "enableLeakedPasswordProtection"
 	> | null;
 	/**
 	 * `desired_instance_size` of the create call, from `instanceSizeFromEnv`.
@@ -504,6 +505,23 @@ export async function runProvisionBackend(
 					externalEmailEnabled: true,
 					confirmationEmail: null,
 				});
+			}
+			try {
+				await client.enableLeakedPasswordProtection(scope);
+			} catch (error) {
+				// Product rule: leaked-password protection requires a Supabase Pro+ plan.
+				// A 4xx refusal (such as on a Free-tier dev org) logs a warning and keeps the backend active.
+				if (!isRefusedRequest(error)) {
+					throw error;
+				}
+				deps.logger.warn(
+					"supabase.provisioning.leaked-password-protection-refused",
+					{
+						projectId,
+						ref,
+						status: String(error.status),
+					},
+				);
 			}
 		} else {
 			deps.logger.info("supabase.provisioning.setup-kept", { projectId, ref });

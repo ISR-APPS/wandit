@@ -14,6 +14,7 @@
 
 import { InfoIcon } from "@phosphor-icons/react/Info";
 import { useQueryClient } from "@tanstack/react-query";
+import type { SecurityFixTarget } from "@wandit/contracts";
 import { cn } from "@wandit/ui/lib/utils";
 import { type ReactNode, useEffect, useState } from "react";
 
@@ -44,7 +45,7 @@ import {
 import { MoreNav } from "./more-nav";
 import { PANEL_CARD_CLASS, PanelMessage, PanelShell } from "./panel-shell";
 import { PaymentsPanel } from "./payments-panel";
-import { SecurityPanel } from "./security-panel";
+import { type SecurityFixRequest, SecurityPanel } from "./security-panel";
 import { SettingsPanel } from "./settings-panel";
 import { SignInPanel } from "./sign-in-panel";
 
@@ -66,10 +67,12 @@ export type MoreViewProps = {
 	isTurnRunning: boolean;
 	/** False while the chat loads or a turn runs. The Security panel disables its scan and Fix buttons then. */
 	canSendTurn: boolean;
+	/** Security scan findings actively being fixed by the running turn, or null when idle. */
+	fixingSecurityScan: SecurityFixTarget | null;
 	/** Sends the `security_scan` turn of the Security panel and opens the chat. */
 	onRunSecurityScan: () => void;
 	/** Sends a build turn that asks the AI to fix security findings, and opens the chat. */
-	onAskSecurityFix: (text: string) => void;
+	onAskSecurityFix: (request: SecurityFixRequest) => void;
 	/** The Update pull of the page. The chat banner uses the same one, and a success reloads the preview. */
 	githubUpdate: GithubUpdateControl;
 };
@@ -95,6 +98,7 @@ export function MoreView({
 	onSelectCodeFile,
 	isTurnRunning,
 	canSendTurn,
+	fixingSecurityScan,
 	onRunSecurityScan,
 	onAskSecurityFix,
 	githubUpdate,
@@ -177,6 +181,7 @@ export function MoreView({
 						projectId={project.id}
 						isActive={isShellActive}
 						canSendTurn={canSendTurn}
+						fixingScan={fixingSecurityScan}
 						onRunScan={onRunSecurityScan}
 						onAskFix={onAskSecurityFix}
 					/>

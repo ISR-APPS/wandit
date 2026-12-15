@@ -36,7 +36,11 @@ import {
 	useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { PREVIEW_TARGETS_MAX, type PreviewTarget } from "@wandit/contracts";
+import {
+	PREVIEW_TARGETS_MAX,
+	type PreviewTarget,
+	type SecurityFixTarget,
+} from "@wandit/contracts";
 import {
 	ResizableHandle,
 	ResizablePanel,
@@ -71,6 +75,7 @@ import { ActivityPanel } from "../components/chat/activity-panel";
 import { ChatPane } from "../components/chat/chat-pane";
 import type { ModelLock } from "../components/chat/model-lock-chip";
 import { MoreView } from "../components/more/more-view";
+import type { SecurityFixRequest } from "../components/more/security-panel";
 import { PhonePreview } from "../components/preview/phone-preview";
 import { WebPreview } from "../components/preview/web-preview";
 import { AppNotFound } from "../components/shell/app-not-found";
@@ -254,6 +259,23 @@ export default function AppBuilderPage({
 	const [isSelecting, setIsSelecting] = useState(false);
 	// A turn changes the app under the picks, so the select mode stops when a send starts.
 	if (thread.isSending && isSelecting) setIsSelecting(false);
+	// Findings being fixed by the current turn, so the Security panel shows "Fixing…" on them.
+	const [activeSecurityFix, setActiveSecurityFix] = useState<
+		(SecurityFixTarget & { projectId: string; hasStarted: boolean }) | null
+	>(null);
+	if (activeSecurityFix !== null) {
+		if (activeSecurityFix.projectId !== projectId) {
+			setActiveSecurityFix(null);
+		} else if (thread.isSending && !activeSecurityFix.hasStarted) {
+			setActiveSecurityFix({ ...activeSecurityFix, hasStarted: true });
+		} else if (
+			activeSecurityFix.hasStarted &&
+			!thread.isSending &&
+			!thread.isCardWaiting
+		) {
+			setActiveSecurityFix(null);
+		}
+	}
 	// LIMIT: the first paint on a phone shows the desktop split for one frame. Upgrade: read the breakpoint in the route loader.
 	const isMobile = useIsMobile();
 	const chatPanelRef = useRef<ResizablePanelHandle>(null);
@@ -409,8 +431,17 @@ export default function AppBuilderPage({
 		: undefined;
 
 	// A Security panel turn shows its reply in the chat, so a closed chat opens.
-	function sendSecurityTurn(text: string, mode: "build" | "security_scan") {
-		void thread.send({ text, files: [], mode });
+	function sendSecurityTurn(
+		text: string,
+		mode: "build" | "security_scan",
+		securityFix?: SecurityFixTarget,
+	) {
+		if (securityFix !== undefined) {
+			setActiveSecurityFix({ ...securityFix, hasStarted: false, projectId });
+		}
+		void thread.send({ text, files: [], mode, securityFix }).then((ok) => {
+			if (!ok && securityFix !== undefined) setActiveSecurityFix(null);
+		});
 		setChatOpenAndStore(true);
 	}
 
@@ -573,6 +604,14 @@ export default function AppBuilderPage({
 					onSelectCodeFile={(path) => setSearch({ file: path }, true)}
 					isTurnRunning={thread.isTurnRunning}
 					canSendTurn={canEdit && thread.isReady && !thread.isSending}
+					fixingSecurityScan={
+						activeSecurityFix?.projectId === projectId
+							? {
+									findingIds: activeSecurityFix.findingIds,
+									scanId: activeSecurityFix.scanId,
+								}
+							: null
+					}
 					onRunSecurityScan={() =>
 						sendSecurityTurn(
 							t("appBuilder.security.scanMessage"),
@@ -580,7 +619,9 @@ export default function AppBuilderPage({
 						)
 					}
 					// An explicit build: with the Plan toggle on, a fix must not become a plan.
-					onAskSecurityFix={(text) => sendSecurityTurn(text, "build")}
+					onAskSecurityFix={(request: SecurityFixRequest) =>
+						sendSecurityTurn(request.text, "build", request.securityFix)
+					}
 					githubUpdate={{
 						isUpdating: githubPull.isPending,
 						onUpdate: (expectedHeadSha) => githubPull.mutate(expectedHeadSha),

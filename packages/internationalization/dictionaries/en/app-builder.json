@@ -383,6 +383,14 @@
 		"fixLabel": "How to fix",
 		"learnMore": "Learn more",
 		"fix": "Fix",
+		"fixing": "Fixing…",
+		"fixed": "Fixed",
+		"fixedAt": "Updated {date}",
+		"fixedCount": {
+			"one": "{count} fixed",
+			"other": "{count} fixed"
+		},
+		"allFixedHint": "All issues from this scan were fixed. Run a new scan to verify.",
 		"fixAll": {
 			"one": "Fix the critical or high issue",
 			"other": "Fix all {count} critical and high issues"

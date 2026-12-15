@@ -479,6 +479,8 @@ export async function createBuilderTurnDeps(
 			sandboxes,
 			securityScan: {
 				insert: (scan) => securityScans.insert(scan),
+				markFindingsFixed: (markInput) =>
+					securityScans.markFindingsFixed(markInput),
 				readAdvisors:
 					supabase === null
 						? null

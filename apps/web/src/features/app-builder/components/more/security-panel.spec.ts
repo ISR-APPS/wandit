@@ -17,6 +17,8 @@ const FINDING: SecurityScanFinding = {
 	location: "src/lib/supabase.ts:4",
 	fix: "Move the call to a server function.",
 	url: null,
+	fixedAt: null,
+	fixedByTurnId: null,
 };
 
 const FENCE = "```";

@@ -14,6 +14,7 @@ import {
 	type ChatMessage,
 	type CreateTurnRequest,
 	createTurnResponseSchema,
+	securityFixTargetSchema,
 	turnApprovalAnswerSchema,
 	turnAssistantMessageMetadataSchema,
 	turnDataPartSchema,
@@ -49,6 +50,7 @@ const turnSendOptionsSchema = z.object({
 	mode: builderTurnModeSchema.optional(),
 	thinking: builderThinkingSchema.optional(),
 	action: builderTurnActionSchema.optional(),
+	securityFix: securityFixTargetSchema.optional(),
 });
 
 /**
@@ -123,6 +125,7 @@ export function createBuilderChatTransport(input: {
 					...(extras.mode ? { mode: extras.mode } : {}),
 					...(extras.thinking ? { thinking: extras.thinking } : {}),
 					...(extras.action ? { action: extras.action } : {}),
+					...(extras.securityFix ? { securityFix: extras.securityFix } : {}),
 					...(targets.length > 0 ? { targets } : {}),
 				} satisfies CreateTurnRequest,
 				headers: { ...headers, ...workspaceScopeHeaders() },

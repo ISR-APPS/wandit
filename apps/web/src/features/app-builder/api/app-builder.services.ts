@@ -47,6 +47,7 @@ import {
 	type RestoreVersionResponse,
 	restoreVersionResponseSchema,
 	type SandboxWakeResponse,
+	type SecurityFixTarget,
 	type StartDeviceSessionResponse,
 	sandboxWakeResponseSchema,
 	startDeviceSessionResponseSchema,
@@ -75,6 +76,8 @@ export type SendBuilderMessageInput = {
 	mode?: BuilderTurnMode;
 	/** The @-tag of the composer sources menu, also on a Retry. Absent: the agent picks its tools. */
 	action?: BuilderTurnAction;
+	/** Security scan findings started from the Security panel Fix button. Marked fixed on turn success. */
+	securityFix?: SecurityFixTarget;
 };
 
 /**

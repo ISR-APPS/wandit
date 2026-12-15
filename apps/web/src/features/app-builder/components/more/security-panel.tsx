@@ -7,6 +7,8 @@
  */
 
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
+import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
+import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { MagicWandIcon } from "@phosphor-icons/react/MagicWand";
 import { ShieldCheckIcon } from "@phosphor-icons/react/ShieldCheck";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
@@ -14,6 +16,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	builderMessageMaxLength,
 	type SecurityFindingSeverity,
+	type SecurityFixTarget,
 	type SecurityScanCheck,
 	type SecurityScanFinding,
 	securityFindingSeverities,
@@ -80,6 +83,14 @@ const CHECK_REASON_KEYS = new Map<string, TranslationKey>([
 	["findings_unreadable", "appBuilder.security.reasons.findings_unreadable"],
 ]);
 
+/** Payload of a Security panel Fix or Fix all action, sent to the builder page. */
+export type SecurityFixRequest = {
+	/** Prompt message built by `securityFixMessage`. */
+	text: string;
+	/** Scan row and finding ids that the server marks fixed when the turn succeeds. */
+	securityFix: SecurityFixTarget;
+};
+
 /** Props of SecurityPanel. more-view.tsx passes them from the page. */
 export type SecurityPanelProps = {
 	projectId: string;
@@ -87,10 +98,12 @@ export type SecurityPanelProps = {
 	isActive: boolean;
 	/** False while the chat loads or a turn runs. The scan and Fix buttons are then disabled. */
 	canSendTurn: boolean;
+	/** Findings actively being fixed by the running turn, or null when idle. */
+	fixingScan: SecurityFixTarget | null;
 	/** Sends the `security_scan` turn and opens the chat. */
 	onRunScan: () => void;
-	/** Sends a build turn with this text and opens the chat. */
-	onAskFix: (text: string) => void;
+	/** Sends a build turn with this fix request and opens the chat. */
+	onAskFix: (request: SecurityFixRequest) => void;
 };
 
 /** The intro card with the scan button, then the newest report. */
@@ -98,6 +111,7 @@ export function SecurityPanel({
 	projectId,
 	isActive,
 	canSendTurn,
+	fixingScan,
 	onRunScan,
 	onAskFix,
 }: SecurityPanelProps) {
@@ -134,6 +148,7 @@ export function SecurityPanel({
 				projectId={projectId}
 				isActive={isActive}
 				canSendTurn={canSendTurn}
+				fixingScan={fixingScan}
 				onAskFix={onAskFix}
 			/>
 		</>
@@ -145,6 +160,7 @@ function LatestScan({
 	projectId,
 	isActive,
 	canSendTurn,
+	fixingScan,
 	onAskFix,
 }: Omit<SecurityPanelProps, "onRunScan">) {
 	const { t, locale } = useTranslation();
@@ -175,12 +191,18 @@ function LatestScan({
 
 	const { findings, checks } = scan.report;
 	const incompleteChecks = checks.filter((check) => check.state !== "ok");
-	// Product rule: "Fix all" covers only the confirmed critical and high findings.
-	const urgentFindings = findings.filter(
+	const openFindings = findings.filter((finding) => finding.fixedAt === null);
+	const fixedCount = findings.length - openFindings.length;
+	// Product rule: "Fix all" covers only the open confirmed critical and high findings.
+	const urgentFindings = openFindings.filter(
 		(finding) =>
 			finding.status === "confirmed" &&
 			(finding.severity === "critical" || finding.severity === "high"),
 	);
+	const fixingIds =
+		fixingScan !== null && fixingScan.scanId === scan.id
+			? new Set(fixingScan.findingIds)
+			: null;
 
 	return (
 		<>
@@ -191,10 +213,29 @@ function LatestScan({
 							date: formatDate(scan.createdAt, locale, CLOUD_DATE_TIME_FORMAT),
 						})}
 					</h2>
-					<PanelChip tone={findings.length > 0 ? "warning" : "success"}>
-						{t("appBuilder.security.issueCount", { count: findings.length })}
-					</PanelChip>
+					<div className="flex flex-wrap items-center gap-2">
+						<PanelChip tone={openFindings.length > 0 ? "warning" : "success"}>
+							{t("appBuilder.security.issueCount", {
+								count: openFindings.length,
+							})}
+						</PanelChip>
+						{fixedCount > 0 ? (
+							<PanelChip tone="success">
+								<CheckCircleIcon
+									aria-hidden
+									weight="fill"
+									className="size-3.5"
+								/>
+								{t("appBuilder.security.fixedCount", { count: fixedCount })}
+							</PanelChip>
+						) : null}
+					</div>
 				</div>
+				{openFindings.length === 0 && fixedCount > 0 ? (
+					<p className={PANEL_HINT_CLASS}>
+						{t("appBuilder.security.allFixedHint")}
+					</p>
+				) : null}
 				{incompleteChecks.length > 0 ? (
 					<ul className="flex flex-col gap-1.5">
 						{incompleteChecks.map((check) => (
@@ -218,12 +259,16 @@ function LatestScan({
 						className={cn(PANEL_SECONDARY_BUTTON_CLASS, "w-fit")}
 						disabled={!canSendTurn}
 						onClick={() =>
-							onAskFix(
-								securityFixMessage(
+							onAskFix({
+								securityFix: {
+									findingIds: urgentFindings.map((finding) => finding.id),
+									scanId: scan.id,
+								},
+								text: securityFixMessage(
 									t("appBuilder.security.fixMessage"),
 									urgentFindings,
 								),
-							)
+							})
 						}
 					>
 						<MagicWandIcon aria-hidden weight="fill" />
@@ -259,13 +304,18 @@ function LatestScan({
 										<FindingCard
 											finding={finding}
 											canSendTurn={canSendTurn}
+											isFixing={fixingIds?.has(finding.id) ?? false}
 											onFix={() =>
-												onAskFix(
-													securityFixMessage(
+												onAskFix({
+													securityFix: {
+														findingIds: [finding.id],
+														scanId: scan.id,
+													},
+													text: securityFixMessage(
 														t("appBuilder.security.fixMessage"),
 														[finding],
 													),
-												)
+												})
 											}
 										/>
 									</li>
@@ -281,28 +331,42 @@ function LatestScan({
 
 /**
  * One finding: title, source chip, location, detail, how to fix, the link,
- * and the Fix button. Every text is untrusted, so it renders as plain text.
+ * and the Fix button or fixed badge. Every text is untrusted, so it renders as plain text.
  */
 function FindingCard({
 	finding,
 	canSendTurn,
+	isFixing,
 	onFix,
 }: {
 	finding: SecurityScanFinding;
 	/** False while a turn runs: the Fix button is then disabled. */
 	canSendTurn: boolean;
+	/** True while the active turn is fixing this finding. */
+	isFixing: boolean;
 	onFix: () => void;
 }) {
-	const { t } = useTranslation();
+	const { t, locale } = useTranslation();
 	// Security check: the link comes from the agent or an advisory feed. Only an https link opens.
 	const link = finding.url?.startsWith("https://") ? finding.url : null;
+	const isFixed = finding.fixedAt !== null;
 
 	return (
-		<article className={cn(PANEL_CARD_CLASS, "flex flex-col gap-2.5 p-4")}>
+		<article
+			className={cn(
+				PANEL_CARD_CLASS,
+				"flex flex-col gap-2.5 p-4",
+				isFixed && "border-success/25 bg-success/[0.03]",
+			)}
+		>
 			<div className="flex items-start justify-between gap-3">
 				<h4
 					dir="auto"
-					className={cn(PANEL_CARD_TITLE_CLASS, "min-w-0 break-words")}
+					className={cn(
+						PANEL_CARD_TITLE_CLASS,
+						"min-w-0 break-words",
+						isFixed && "text-night/65 dark:text-foreground/65",
+					)}
 				>
 					{finding.title}
 				</h4>
@@ -343,16 +407,46 @@ function FindingCard({
 				</div>
 			) : null}
 			<div className="flex flex-wrap items-center gap-3">
-				<Button
-					variant="outline"
-					size="sm"
-					className={PANEL_SECONDARY_BUTTON_CLASS}
-					disabled={!canSendTurn}
-					onClick={onFix}
-				>
-					<MagicWandIcon aria-hidden weight="fill" />
-					{t("appBuilder.security.fix")}
-				</Button>
+				{finding.fixedAt !== null ? (
+					<div className="flex flex-wrap items-center gap-2">
+						<PanelChip tone="success">
+							<CheckCircleIcon aria-hidden weight="fill" className="size-3.5" />
+							{t("appBuilder.security.fixed")}
+						</PanelChip>
+						<span className={PANEL_HINT_CLASS}>
+							{t("appBuilder.security.fixedAt", {
+								date: formatDate(
+									finding.fixedAt,
+									locale,
+									CLOUD_DATE_TIME_FORMAT,
+								),
+							})}
+						</span>
+					</div>
+				) : (
+					<Button
+						variant="outline"
+						size="sm"
+						className={PANEL_SECONDARY_BUTTON_CLASS}
+						disabled={!canSendTurn || isFixing}
+						onClick={onFix}
+					>
+						{isFixing ? (
+							<CircleNotchIcon
+								aria-hidden
+								weight="bold"
+								className="animate-spin"
+							/>
+						) : (
+							<MagicWandIcon aria-hidden weight="fill" />
+						)}
+						{t(
+							isFixing
+								? "appBuilder.security.fixing"
+								: "appBuilder.security.fix",
+						)}
+					</Button>
+				)}
 				{link !== null ? (
 					<a
 						href={link}

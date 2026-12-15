@@ -39,6 +39,9 @@ export const APP_AUTH_CODE_TTL_SEC = 3600;
 /** Digits of the code. The login page of the templates takes 6 digits. */
 export const APP_AUTH_CODE_LENGTH = 6;
 
+/** Minimum password length of a generated app. Above the Supabase default of 6. */
+export const APP_AUTH_PASSWORD_MIN_LENGTH = 8;
+
 // The From name must stay short in an inbox list.
 const SENDER_NAME_MAX_LENGTH = 60;
 
