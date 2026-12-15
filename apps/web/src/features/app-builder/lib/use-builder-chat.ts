@@ -29,6 +29,7 @@ import {
 	type TurnApprovalAnswer,
 	type TurnEstimate,
 	type TurnQuestionAnswer,
+	type TurnSecretAnswer,
 	turnDoneDataSchema,
 } from "@wandit/contracts";
 import type { ChatStatus, FileUIPart } from "ai";
@@ -68,6 +69,8 @@ export type BuilderChatSend = {
 	approval?: TurnApprovalAnswer;
 	/** One answer per open `data-question` card, from the request tray. */
 	answers?: TurnQuestionAnswer[];
+	/** Names saved or skipped for an open `data-secret-request` card; never values. */
+	secretAnswer?: TurnSecretAnswer;
 	/** Model id from the model menu, a row of `GET /api/v2/models`; absent uses the locked model of the chat, else the deploy default. */
 	model?: string;
 	/** Thinking level of the thinking row (thinking-level-row.tsx); absent runs "balanced". */
@@ -509,6 +512,9 @@ export function useBuilderChat(
 					body: {
 						...(sendInput.approval ? { approval: sendInput.approval } : {}),
 						...(sendInput.answers ? { answers: sendInput.answers } : {}),
+						...(sendInput.secretAnswer
+							? { secretAnswer: sendInput.secretAnswer }
+							: {}),
 						...(sendInput.model ? { model: sendInput.model } : {}),
 						...(sendInput.mode ? { mode: sendInput.mode } : {}),
 						...(sendInput.thinking ? { thinking: sendInput.thinking } : {}),

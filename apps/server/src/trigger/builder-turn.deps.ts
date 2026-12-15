@@ -26,6 +26,7 @@ import { createBuilderHarness } from "../modules/app-builder/application/harness
 import { BuilderHostToolRegistry } from "../modules/app-builder/application/host-tools/builder-host-tool-registry";
 import { AdvisorsService } from "../modules/app-builder/application/services/advisors.service";
 import { AuditEventsService } from "../modules/app-builder/application/services/audit-events.service";
+import { BackendSecretsService } from "../modules/app-builder/application/services/backend-secrets.service";
 import { mintLlmProxyToken } from "../modules/app-builder/application/services/llm-proxy-token.service";
 import { ProjectSecretsService } from "../modules/app-builder/application/services/project-secrets.service";
 import { TurnPromoter } from "../modules/app-builder/application/services/turn-promotion";
@@ -390,6 +391,13 @@ export async function createBuilderTurnDeps(
 					})
 				: null;
 
+		const secretsService = new ProjectSecretsService(
+			secretsRepo,
+			new ProjectsRepository(db),
+			audit,
+			env,
+		);
+
 		const deps: Omit<BuilderTurnDeps, "writer"> = {
 			// The Trigger Sentry client has no `enableLogs`, so `Sentry.logger`
 			// drops lines. The process log keeps a failed audit write.
@@ -429,12 +437,7 @@ export async function createBuilderTurnDeps(
 							searchWeb: (request, abortSignal) =>
 								searchExa(exaApiKey, request, abortSignal),
 						}),
-				secrets: new ProjectSecretsService(
-					secretsRepo,
-					new ProjectsRepository(db),
-					audit,
-					env,
-				),
+				secrets: secretsService,
 				secretsRepo,
 				...(webPages === undefined ? {} : { webPages }),
 			}),
@@ -490,6 +493,57 @@ export async function createBuilderTurnDeps(
 			scheduleThumbnail: (projectId, commitSha) =>
 				thumbnails.schedule(projectId, commitSha),
 			sessions: new BuilderSessionsRepository(db),
+			syncUserSecret: async ({
+				actorUserId,
+				backend,
+				name,
+				organizationId,
+				projectId,
+			}) => {
+				// Security: verify the encrypted row exists server-side; never expose plaintext.
+				const exists =
+					(await secretsService.readValue(projectId, name)) !== null;
+				if (!exists) {
+					return { exists: false, synced: false };
+				}
+				if (
+					backend === null ||
+					backend.status !== "active" ||
+					backend.ref === null ||
+					supabase === null
+				) {
+					return { exists: true, synced: false };
+				}
+				try {
+					const pushed = await new BackendSecretsService({
+						client: supabase,
+						now: () => new Date(),
+						secrets: secretsService,
+						secretsRepo,
+					}).push({ projectId, ref: backend.ref }, name);
+					if (pushed === "synced") {
+						await audit.insert({
+							action: "secret.synced",
+							actorUserId,
+							metadata: { name, source: "request_secret" },
+							organizationId,
+							projectId,
+							targetId: backend.id,
+							targetType: "app_backend",
+						});
+						return { exists: true, synced: true };
+					}
+					return { exists: true, synced: false };
+				} catch (error) {
+					// A push failure keeps the secret stored in project_secrets; the agent can call set_secret later.
+					logger.warn("builder-turn.secret-sync-failed", {
+						message: getErrorMessage(error),
+						name,
+						projectId,
+					});
+					return { exists: true, synced: false };
+				}
+			},
 			turns,
 			// The service holds the anchor constant.
 			usdMicrosPerCredit: metering.usdMicrosPerCredit,

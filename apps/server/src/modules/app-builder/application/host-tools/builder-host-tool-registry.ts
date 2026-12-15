@@ -44,6 +44,10 @@ import {
 } from "./backend/enable-ai.host-tool";
 import { createGetAdvisorsTool } from "./backend/get-advisors.host-tool";
 import {
+	createRequestSecretTool,
+	REQUEST_SECRET_TOOL_NAME,
+} from "./backend/request-secret.host-tool";
+import {
 	createRunSqlTool,
 	createRunSqlWriteTool,
 } from "./backend/run-sql.host-tool";
@@ -285,6 +289,7 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 							// The user must agree that each AI call of the app spends credits.
 							enable_ai: "user-approval",
 							get_advisors: "not-applicable",
+							[REQUEST_SECRET_TOOL_NAME]: "not-applicable",
 							run_sql: "not-applicable",
 							run_sql_write: "user-approval",
 							set_secret: "not-applicable",
@@ -323,6 +328,7 @@ export class BuilderHostToolRegistry implements HostToolRegistry {
 								deploy_function: createDeployFunctionTool(this.deps, context),
 								enable_ai: createEnableAiTool(this.deps, context),
 								get_advisors: createGetAdvisorsTool(this.deps, context),
+								[REQUEST_SECRET_TOOL_NAME]: createRequestSecretTool(),
 								run_sql: createRunSqlTool(this.deps, context),
 								run_sql_write: createRunSqlWriteTool(this.deps, context),
 								set_secret: createSetSecretTool(this.deps, context),

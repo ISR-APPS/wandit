@@ -19,6 +19,7 @@ import {
 	type PreviewTarget,
 	type SecurityFixTarget,
 	type TurnQuestionAnswer,
+	type TurnSecretAnswer,
 	turnApprovalDataPartSchema,
 	turnPlanDataPartSchema,
 	turnQuestionDataPartSchema,
@@ -91,6 +92,8 @@ export type BuilderTurnSpec = {
 	 * the user sent a plain message; the message then answers the cards.
 	 */
 	answers: TurnQuestionAnswer[];
+	/** The answer to an open `data-secret-request` card (names only, never values). */
+	secretAnswer?: TurnSecretAnswer;
 	/** Attachment refs the user sent with the prompt, in composer order. */
 	attachments: FileRef[];
 	/** Composer metadata (mode, skills); null when the user sent none. */

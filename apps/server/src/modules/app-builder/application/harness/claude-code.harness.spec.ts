@@ -1226,6 +1226,51 @@ describe("ClaudeCodeHarness.suspendTurn", () => {
 		expect(warn).toHaveBeenCalledTimes(2);
 	});
 
+	it("maps a pending request_secret call, normalizes names, and drops reserved or invalid names", async () => {
+		const { harness, session: innerSession } = setup();
+		innerSession.suspendTurn = vi.fn(async () => ({
+			...CONTINUE_STATE,
+			pendingToolResults: [
+				{
+					input: JSON.stringify({
+						secrets: [
+							{
+								helper: "  From Resend dashboard  ",
+								label: "Resend API key",
+								name: "resend_api_key",
+							},
+							{ name: "RESEND_API_KEY" },
+							{ name: "SUPABASE_SERVICE_ROLE_KEY" },
+							{ name: "WANDIT_AI_API_KEY" },
+							{ name: "bad-name!" },
+						],
+						title: "Connect email",
+					}),
+					toolCallId: "call-secret",
+					toolName: "request_secret",
+				},
+			],
+		}));
+		const session = await harness.createSession(sessionInput());
+
+		const state = await harness.suspendTurn(session);
+
+		expect(state.pending).toEqual([
+			{
+				kind: "secret_request",
+				secrets: [
+					{
+						helper: "From Resend dashboard",
+						label: "Resend API key",
+						name: "RESEND_API_KEY",
+					},
+				],
+				title: "Connect email",
+				toolCallId: "call-secret",
+			},
+		]);
+	});
+
 	it("maps a pending host-tool call to an approval interaction", async () => {
 		const { harness, session: innerSession } = setup();
 		innerSession.suspendTurn = vi.fn(async () => ({

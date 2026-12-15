@@ -15,8 +15,10 @@ import {
 	askUserHostToolActionSchema,
 	presentPlanHostToolInputSchema,
 	publicWebUrlSchema,
+	requestSecretItemSchema,
 } from "./host-tools";
 import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
+import { userSecretNameSchema } from "./secrets";
 import {
 	securityFixTargetSchema,
 	type TurnSecurityReportData,
@@ -165,6 +167,23 @@ export const turnQuestionAnswerSchema = z.object({
 export type TurnQuestionAnswer = z.infer<typeof turnQuestionAnswerSchema>;
 
 /**
+ * The answer to a `data-secret-request` card: secret names only, never values.
+ * The browser writes values directly to `PUT /api/v2/projects/:id/secrets/:name`
+ * before sending this continuation.
+ */
+export const turnSecretAnswerSchema = z.object({
+	// Harness call id of the paused `request_secret` call.
+	toolCallId: z.string().min(1).max(128),
+	// Names the user encrypted and saved through the secrets endpoint.
+	saved: z.array(userSecretNameSchema).max(4),
+	// Names the user skipped.
+	skipped: z.array(userSecretNameSchema).max(4),
+});
+
+/** Continuation payload for a paused `request_secret` card; names only. */
+export type TurnSecretAnswer = z.infer<typeof turnSecretAnswerSchema>;
+
+/**
  * Body of `POST /api/v2/projects/:id/turns`. Same admission rule as V1
  * project creation: a non-empty message or at least one attachment. An
  * `approval` decision alone is also enough: it answers a `data-approval`
@@ -192,6 +211,8 @@ export const createTurnRequestSchema = z
 		// The answers to the open `data-question` cards. Without them, the
 		// message text answers the cards.
 		answers: z.array(turnQuestionAnswerSchema).min(1).max(8).optional(),
+		// The answer to an open `data-secret-request` card (names only, never values).
+		secretAnswer: turnSecretAnswerSchema.optional(),
 		// Elements the user picked in the preview. The task names them in the
 		// prompt, so the agent edits that JSX. They never admit a turn alone.
 		targets: z
@@ -210,11 +231,12 @@ export const createTurnRequestSchema = z
 			(body.attachments?.length ?? 0) > 0 ||
 			body.approval !== undefined ||
 			body.answers !== undefined ||
+			body.secretAnswer !== undefined ||
 			// A clone tag carries its own request: the URL.
 			body.action?.kind === "clone_site",
 		{
 			message:
-				"message, an attachment, an approval, an answer, or a clone tag is required",
+				"message, an attachment, an approval, an answer, a secret response, or a clone tag is required",
 			path: ["message"],
 		},
 	)
@@ -714,6 +736,29 @@ export const turnPlanDataPartSchema = z.object({
 export type TurnPlanData = z.infer<typeof turnPlanDataSchema>;
 
 /**
+ * `data` of the `data-secret-request` card: secrets the agent asks the user
+ * to enter in the encrypted inline tray. The builder-turn task writes it from
+ * a paused `request_secret` call; the next turn's `secretAnswer` names saved or
+ * skipped secrets without carrying values.
+ */
+export const turnSecretRequestDataSchema = z.object({
+	// Harness call id of the paused `request_secret` call.
+	toolCallId: z.string(),
+	title: z.string().optional(),
+	secrets: z.array(requestSecretItemSchema).min(1).max(4),
+});
+
+/** One `data-secret-request` card; id is `secret-${toolCallId}`. */
+export const turnSecretRequestDataPartSchema = z.object({
+	type: z.literal("data-secret-request"),
+	id: z.string(),
+	data: turnSecretRequestDataSchema,
+});
+
+/** Inferred from `turnSecretRequestDataSchema`; the secret-request tray payload. */
+export type TurnSecretRequestData = z.infer<typeof turnSecretRequestDataSchema>;
+
+/**
  * `data` of the `data-thought` part the task writes right after a
  * reasoning block ends. The UI shows "Thought for {seconds}s" on that block.
  */
@@ -879,6 +924,7 @@ export const turnDataPartSchema = z.discriminatedUnion("type", [
 	turnQuestionDataPartSchema,
 	turnApprovalDataPartSchema,
 	turnPlanDataPartSchema,
+	turnSecretRequestDataPartSchema,
 	turnThoughtDataPartSchema,
 	turnTargetsDataPartSchema,
 	turnActionDataPartSchema,
@@ -904,6 +950,7 @@ export type TurnDataParts = {
 	question: TurnQuestionData;
 	approval: TurnApprovalData;
 	plan: TurnPlanData;
+	"secret-request": TurnSecretRequestData;
 	thought: TurnThoughtData;
 	targets: TurnTargetsData;
 	action: BuilderTurnAction;

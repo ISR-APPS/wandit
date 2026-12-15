@@ -817,6 +817,27 @@
 			"answered": "Answered",
 			"untitled": "Wandit needs your answer"
 		},
+		"secretTray": {
+			"addTitle": "Add secret",
+			"addTitlePlural": "Add secrets",
+			"updateTitle": "Update secret",
+			"updateTitlePlural": "Update secrets",
+			"placeholder": "Paste your key here",
+			"skip": "Skip",
+			"submit": "Submit",
+			"alreadySaved": "Saved",
+			"showValue": "Show value",
+			"hideValue": "Hide value",
+			"viewSecrets": "Secrets",
+			"enterBelow": "Enter below",
+			"receipt": "Requested secret",
+			"receiptPlural": "Requested secrets",
+			"securityHelpLabel": "How secrets are protected",
+			"securityHelp": "Encrypted with AES-256-GCM before storage. Never shared with the chat or the AI, and managed in Cloud → Secrets on the right.",
+			"savedToast": "Encrypted and saved {names} to Secrets.",
+			"savedMessage": "Saved secret: {names}",
+			"skippedMessage": "Skipped secret setup: {names}"
+		},
 		"plan": {
 			"toggle": {
 				"label": "Plan",
