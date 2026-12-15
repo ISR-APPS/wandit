@@ -72,14 +72,16 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE (compose 4–6, never two adjacent alike): the statement section (display prose max 22ch + a two-paragraph side column + a three-fact hairline row) · the FULL interlude · the drift row (ovals staggered in y and x) · the NUANCIER showpiece · the minuted list (sticky heading left, hairline rows right: name, duration chip, serif price, one honest line) · the RULE interlude · the material register (2x2 named matters with percentages and origins, one large oval beside) · a shop grid above four references.
 
 ## Motion identity — POWDER SETTLE
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 - Entrance: opacity 0 to 1, y 18 to 0, scale 0.98 to 1, duration 1.3s, ease sine.out, stagger 0.09s, transform-origin 50% 60%, fired once per section at start "top 80%". The hero group runs on load with a 0.12s delay. Nothing else moves.
-- Hidden states live ONLY in gsap.set; the CSS never hides content. With JS dead or reduced motion on, the page is fully composed and readable, the showpiece resting on its origin teinte.
-- Gate every animation on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches).
-- ONE scrubbed showpiece per page, always on a PINNED texture macro: ScrollTrigger start "top top", end "+=" innerHeight * 2.1, scrub true, invalidateOnRefresh true. Inside the pin the scrub drives a discrete state (the shade index: Math.floor(progress * n * 0.999)) and the pinned photo takes a yPercent -3.2 to 3.2 linear drift — the ONLY parallax in the world, never a scale zoom on a full-bleed photo, which is generique's Ken-Burns.
+- Hidden states live ONLY in <Reveal> / JS state; the CSS never hides content. With JS dead or reduced motion on, the page is fully composed and readable, the showpiece resting on its origin teinte.
+- Gate every animation on (!matchMedia('(prefers-reduced-motion: reduce)').matches).
+- ONE scrubbed showpiece per page, always on a PINNED texture macro: IntersectionObserver (<Reveal>) start "top top", end "+=" innerHeight * 2.1, scrub true, invalidateOnRefresh true. Inside the pin the scrub drives a discrete state (the shade index: Math.floor(progress * n * 0.999)) and the pinned photo takes a yPercent -3.2 to 3.2 linear drift — the ONLY parallax in the world, never a scale zoom on a full-bleed photo, which is generique's Ken-Burns.
 - Micro-interactions: 0.3–0.45s ease on color and border; product ovals scale their image to 1.045 over 0.8s cubic-bezier(.32,.72,.3,1); list rows shift padding-left 0.8rem over 0.45s. Every hover sits in @media (hover:hover) and is either decorative or duplicated by :focus-within.
 - Reduced motion: no tweens, transition-duration forced to 0.01ms, the showpiece composed on its origin teinte, dots fully operable by click and keyboard.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - eclat's warm-grade photography in 28–48px deep-rounded masks, her photo-orbit statement and her capsule glyph-badges — POUDRE's grade is cool, its masks ellipses.
 - guimauve's puffy blob containers, her big back.out overshoot and her candy-stripe dividers. Nothing here overshoots.
 - voeu's script overlay word, her RSVP reply-card blocks and her petal drift — POUDRE may photograph petals but never animates them, and never sets a script.

@@ -216,7 +216,7 @@ pour-arc draws itself (1.1s) from spout to glass, the steam waver settling last.
 rows fill glass by glass (0.25s each) as their step enters. Trays and rings never rotate.
 Banned motion: loops, bouncing, overshoot, parallax, shimmer sweeps, spin of any kind. Under
 prefers-reduced-motion: everything visible and still, the arc pre-drawn, glasses pre-filled.
-All motion gated on gsap + ScrollTrigger; content never hidden in CSS.
+all motion respects prefers-reduced-motion; content never hidden in CSS.
 
 12. BAN LIST
 
@@ -256,3 +256,5 @@ Refused blocks restated: lottery-contest, countdown, spec-table, comparison-tabl
   Écho du Premier Verre form. Mood: six small honors for the table.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

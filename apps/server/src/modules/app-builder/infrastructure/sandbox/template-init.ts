@@ -18,6 +18,7 @@ import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/node";
 
+import { OLD_TEMPLATE_README_SHA256 } from "../../domain/code-tree";
 import { TemplateArchiveMissingError } from "../../domain/errors/template-archive-missing.error";
 import type {
 	SandboxHandle,
@@ -157,6 +158,10 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 			"328a28f3436da3f9759291307b0e476cbcaa87318ada711a075a39772b6da246",
 			// desktop-app at commit 40548c00. It uses matcher "*".
 			"78678b1187926ca97fe94d3c007356fd093c4f13badbb5f04bba74b0058b09a4",
+			// web-app and mobile-app before Track A build/smoke denies.
+			"f3aafd21a65bd916d1db020c1482a4bd247fec42a41439042ecf3c48b326ede4",
+			// desktop-app before Track A build/smoke denies.
+			"3d94f6646a889250f529cc354b062fc4662b06cf673d329ca7e74f55ac0b0c5a",
 		],
 		// Every template version ships the hook file that the current copy calls.
 		pinnedArchiveOnly: false,
@@ -176,8 +181,22 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 			"2ad0d67b23a7971fc84d28ce8126f0cdaa6732ca9f61c59da31017b9cd8d129b",
 			// web-app, mobile-app, and desktop-app at commit c90761e6.
 			"e3be02daf00eee168a570c9da82624363879669b521306bd9955739586802e08",
+			// web-app, mobile-app, and desktop-app before keyword-stripped bash deny checks.
+			"8c557d7b554c7535ed44bf950a63520caf8c1dcab9fe4881b74aef575d39c675",
 		],
 		// The hook uses Node built-ins only and fits every older project version.
+		pinnedArchiveOnly: false,
+	},
+	{
+		// Older template READMEs hold internal repo and agent notes, not user docs.
+		path: "README.md",
+		frameworks: [
+			TEMPLATE_PROFILES.web.framework,
+			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
+		],
+		oldSha256: OLD_TEMPLATE_README_SHA256,
+		// The user-facing README needs no extra template files.
 		pinnedArchiveOnly: false,
 	},
 ];

@@ -72,16 +72,18 @@ IMAGERY IS PHOTOGRAPHIC ONLY. One art-direction phrase for every generation: "se
 - FREE MIDDLE — compose 3–5, never two adjacent alike: the ritual showpiece · the carte · the water band with the single quote · the staggered triptych · the gift-card staircase · a facts band.
 - Social proof is ONE static quote, display face clamp(1.7rem,2.55vw,2.5rem), attributed with a name and a duration ("vingt-huit ans de hammam"). Never a carousel, never stars.
 
-## Motion identity — TIDE BREATH (GSAP 3 + ScrollTrigger, CDN)
-Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by gsap.set, never in CSS: with JS dead the page is fully composed.
+## Motion identity — TIDE BREATH (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate everything on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by <Reveal> / JS state, never in CSS: with JS dead the page is fully composed.
 - ENTRANCES: opacity 0 → 1, y 22 → 0, 1.6s sine.inOut, stagger 0.11, start "top 78%" per section. That single long sine is the signature — no power4, no expo, no back, no overshoot.
 - BREATHING LOOPS: veils and pebbles only. Veils yoyo opacity .72→1 / scaleY .9→1.08 over 6.5–8s sine.inOut, 0.6s apart so the page never pulses in unison; pebbles drift −3px over 7s, +0.4s per glyph. Anything carrying words NEVER loops.
 - PHOTOGRAPH ARRIVAL: opacity 0.001 → 1 over 1.6s sine.inOut at "top 92%". No zoom, no pan, no Ken-Burns. The hero index hairline draws scaleX 0→1 once, on load.
 - THE SHOWPIECE — the ritual (one per page): pin the section, scrub 0.5, end "+=210%" on desktop. Under 900px the section is taller than the viewport, so DO NOT PIN — scrub it as it travels ("top 82%" → "bottom 22%"); a pinned block taller than the screen crops its own last step. On a 4.4-unit timeline the rail draws scaleY 0→1, ease "none", over 4 units; the exchanges sit at 1.32–2.16 and 2.92–3.76, leaving three long SETTLED holds — a showpiece whose crossfades outweigh its holds photographs as mush, and the library shot lands in it. At each beat the stage steam swells 0.07 → 0.5 → 0.07 (0.34s / 0.46s) while the top photograph fades beneath it in 0.26s, so THE PHOTOGRAPH CHANGES INSIDE THE STEAM; the leaving step dims to 0.34 and loses its sage ring (scale 1 → 0.72), the arriving step returns to 1. Photographs stack in reverse ritual order so the static page shows temps 01 on top.
 - HOVER: 0.35–0.4s cubic-bezier(.37,.01,.24,1) — a nav link grows a sage hairline, a price row's pebble lifts 2px to full opacity, a ghost button's hairline turns sage. Every hover is duplicated on :focus-visible and :focus-within, and the parity must be REAL: :focus-within on a row with no focusable child never fires, so the price row's name is a link to the booking section.
-- REDUCED MOTION: no ScrollTrigger. The composed still is the design: the ritual shows temps 01's photograph, all numerals ringed, both hairlines fully drawn.
+- REDUCED MOTION: no IntersectionObserver (<Reveal>). The composed still is the design: the ritual shows temps 01's photograph, all numerals ringed, both hairlines fully drawn.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - wabi's sumi-e brush stroke, vertical writing-mode labels and off-centre ma — ONDE is photographic, on its grid, and breathes continuously rather than once.
 - eclat's photo-orbit statement, capsule glyph-badges and 28–48px deep-rounded warm-grade masks — ours are 16px on cool-neutral sand, not golden skin.
 - herbier's specimen plates and tied tags; aquarelle's wash grounds, pigment-bloom masks and brush underpainting.

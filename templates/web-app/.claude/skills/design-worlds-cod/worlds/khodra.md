@@ -223,8 +223,7 @@ Refused blocks:
 Market morning: entrances pop 0.4s power2.out with 12px rise; staggers 80ms. The
 signature: produce stickers SLAP ON — scale 1.3 to 1 with a ±6° settle, 0.25s, once per
 sticker as its section enters. Steam curls draw once over the hot photo. Counters count
-once. Nothing loops, nothing floats. All gated on gsap + ScrollTrigger + no
-reduced-motion; stickers sit placed with JS off. Banned: overshoot bounce, parallax,
+once. Nothing loops, nothing floats. All gated on prefers-reduced-motion; stickers sit placed with JS off. Banned: overshoot bounce, parallax,
 marquees, wobble loops, any continuous motion.
 
 12. BAN LIST
@@ -272,3 +271,5 @@ anything.
   spent on the hero's bowl — the only heat the page needs.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

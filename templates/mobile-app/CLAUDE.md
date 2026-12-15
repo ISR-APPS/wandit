@@ -321,6 +321,7 @@ The phone preview is the store Expo Go app. It holds a fixed set of native modul
 - Leave text alignment at its default; it follows the direction. Do not use `text-start`
   or `text-end`: React Native 0.86 does not read them.
 - Arabic text uses no italics.
+- Algerian Darija: load the `darijadz` skill ONLY when the user writes in Arabic or Darija (or asks for Algerian Darija copy). Never load it for non-Arabic requests.
 
 ## Supabase rule
 

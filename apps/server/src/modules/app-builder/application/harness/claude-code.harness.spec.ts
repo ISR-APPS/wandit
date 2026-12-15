@@ -293,7 +293,8 @@ describe("ClaudeCodeHarness.createSession", () => {
 		for (const name of buildInactive) {
 			expect(builtinNames).toContain(name);
 		}
-		expect(captured.claudeSettings?.maxTurns).toBe(80);
+		expect(captured.claudeSettings?.maxTurns).toBe(160);
+		expect(captured.claudeSettings?.env?.BASH_MAX_TIMEOUT_MS).toBe("90000");
 		expect(
 			captured.claudeSettings?.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
 		).toBe("1");

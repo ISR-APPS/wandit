@@ -208,7 +208,7 @@ tabular, then still forever — including its second appearance, already settled
 fade in with 60ms staggers; gold keylines draw nothing (they simply appear — orfevre owns
 self-drawing gold). Weight chips settle with a 2° tilt correction. NO loops, no sparkle
 particles, no parallax, no overshoot. Reduced-motion: everything static and complete.
-gsap.set only; the page reads perfectly without JS.
+<Reveal> / JS state only; the page reads perfectly without JS.
 
 12. BAN LIST
 
@@ -252,3 +252,5 @@ mechanics. Refused blocks restated: lottery-contest, countdown, whatsapp-proof, 
   faq, trust-footer. Mood: the boutique's own scent, sold with the same scales.
 These show the range. NEVER copy one — remix their choices or invent a new variation in the
 same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

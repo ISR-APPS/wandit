@@ -74,7 +74,9 @@ FIXED CLOSING — the bon de commande board beside the practical column (adresse
 FREE MIDDLE — compose 3–5, never two adjacent alike: the fournée board showpiece · stacked shelves with DZD prices · the story split · the band carrying ONE static client quote · the orders row list · a wheat-divider breath.
 
 ## Motion identity — WARM RISE
-Gate every animation on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by gsap.set, never in CSS: with JS dead the page is fully readable, composed and lit.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate every animation on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by <Reveal> / JS state, never in CSS: with JS dead the page is fully readable, composed and lit.
 - Easing identity: sine.out for rises (the signature — dough rises, it does not spring), power2.out for supporting moves, power1.inOut for crossfades. NO overshoot, bounce, snap or elastic (wave law).
 - Entrances: y+16px, opacity 0→1, 1.0s (register 0.9–1.2s), stagger 80ms, triggered at top 88–90%; shelf items rise in reading order.
 - THE ONE LOOP: a steam wisp above the hero photograph — two soft white 10px-stroke paths under an 8px CSS blur at ~62% group opacity, drifting y -11 to -14px with a 1.04–1.06 scaleX, 6.5s and 7.4s sine.inOut yoyos offset by 0.8s. Nothing else loops, ever: a LOOP above a photo, never a spine drawn on scroll.
@@ -82,7 +84,7 @@ Gate every animation on (window.gsap && window.ScrollTrigger && !matchMedia('(pr
 - Hover/focus: shelf items tighten their contact ellipse to scaleX .86 at 85% opacity while the price deepens to #6E4715; links draw a 1.5px wheat underline in 180ms; the CTA deepens its fill and scales its shadow 1.35 in y. Every hover state on an INTERACTIVE element has a :focus-visible twin; the shelf-item polish is the single decorative exception: a non-link catalogue item never gets tabindex to earn a focus ring.
 - Reduced motion: board fully written, wisp a still curl, rises instant. The still page must look composed, not empty.
 
-## Ban list (the global ban list applies; these are BOULANGE's own)
+## Ban list
 - MATIÈRE's 4% feTurbulence page grain and its arch-topped frames, pills and drawn room miniatures BY NAME — our speckle is bounded to the board's corners; our geometry is rectangular.
 - BRAISE's ember underline gradient, charcoal slate menu plates and rising smoke path BY NAME — boulange is MORNING: our wisp is a loop above a photo, never a scrub spine. Dark sections, footers, night grounds, candlelight or ember warmth of any kind are out.
 - HERBIER's labelled specimen plates and botanical tags BY NAME — the stalk is unlabelled and never becomes a herbarium.

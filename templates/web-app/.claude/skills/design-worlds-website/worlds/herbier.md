@@ -68,8 +68,10 @@ COMPONENTS:
 - FIXED CLOSING: the contact form set INSIDE a plate frame, numbered as the collection's last plate ("PL. 06 — la dernière planche" register); the practical facts (address, hours, phone) as a tag list or dotted-leader table; then the footer: one sprout-ended rule, the wordmark at clamp(2.4rem,6vw,4.5rem), a tied tag carrying city + year, small print at 12px.
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: l'index (dotted-leader list of indications or services, two columns ≥900px, each entry numbered) · la collection (2–4 plates in an OFFSET grid — columns shifted 2–4rem vertically, never a flush equal-height row — with price tags hung on the frames) · la planche pinned showpiece (spec below) · le sous-bois (the one deep band: credentials, manifesto line or pull-quote) · la tige (a drawn stem crossing the section, connecting 3–5 steps at leaf nodes) · la citation (display pull-quote with a Latin line and a rule that grows).
 
-## Motion identity (GSAP 3 + ScrollTrigger; CDN dead → a complete readable herbarium)
-THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every animation on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). The SVG markup always contains the FINISHED drawing; JS winds it back (strokeDashoffset = path length, leaves scaled down at their joints), then grows it.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+THE LAW: hidden states exist only via <Reveal> / JS state — never in CSS. Gate every animation on (!prefers-reduced-motion). The SVG markup always contains the FINISHED drawing; JS winds it back (strokeDashoffset = path length, leaves scaled down at their joints), then grows it.
 - Personality: GROW / UNFURL. Stems, rules and strings draw via strokeDashoffset (0.8–1.6s, power2.out). Leaves unfurl: scale 0.25→1 with rotation from −16°, transform-origin AT THE STEM JOINT (left center of the leaf group). Tags drop 20px and settle with ONE ±2° sway (sine.inOut, 0.5–0.6s) — one sway, never a pendulum.
 - Easing identity: power2.out for growth and rises, sine.inOut for sways and settles; durations 0.7–1.4s; staggers 90–180ms. NOTHING bounces (no back, no elastic), nothing snaps, no overshoot ever.
 - Entrances: text rises 24–32px with 100–140ms staggers; a plate enters frame-first (0.4s), then stem draw, then leaves unfurl bottom-to-top, then its tag settles.
@@ -77,7 +79,7 @@ THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every anim
 - Hovers: tags swing ≤3° from their eyelet (200–300ms, sine); plates may breathe a 0.4° sway; leaders and silhouettes never move. Keyboard and touch parity always — focus-visible triggers what hover triggers.
 - Reduced motion: the page is the finished herbarium — everything drawn, every tag hung, zero movement. A designed still, not a blank.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 1. Photography of any kind, including "just the hero" — one photo kills the herbarium.
 2. Watercolor washes, pigment blooms, painted edges, brush underpainting — that is AQUARELLE's language; HERBIER is pen line, never pigment.
 3. Drawn ROOM miniatures, interiors, architecture, arch frames and arch-topped anything — that is MATIÈRE's language; HERBIER draws plants only and its corners stay near-square.

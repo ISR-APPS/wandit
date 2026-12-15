@@ -61,17 +61,19 @@ IMAGERY LAW (photography is the law of this world): black-and-white editorial fa
 - Vertical rhythm: section padding clamp(6rem, 14vh, 10rem); content container max 1360px with 24–40px gutters; photos may bleed to the viewport edge; the grid is 12 columns and compositions are asymmetric — a 50/50 split may appear at most once.
 
 ## Motion identity
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 The personality: EDITORIAL SNAPS — the page never slides in, it PRINTS. Plus photo crossfades.
 - Entrances: opacity fades ONLY — 0.35–0.55s, power1.out, staggers 50–90ms. NO translateY, no scale, no rotation on entrances; elements appear in place like ink hitting paper.
-- Crimson: never animated with a tween. gsap.set on section enter — it is simply THERE (LE MOT ROUGE, below).
+- Crimson: never animated with a tween. <Reveal> / JS state on section enter — it is simply THERE (LE MOT ROUGE, below).
 - Photo crossfades: 0.5–0.7s, power1.inOut, used between looks and on gallery swaps.
 - Hovers: instant inversions and swaps, 120–180ms, with keyboard/touch parity (:focus-visible mirrors :hover); photos may scale 1.02–1.03 max inside their frame.
 - THE SCRUBBED SHOWPIECE (one per page, from the défilé family): a pinned stage, pin length 220–300%, where photographs crossfade like runway exits in equal segments while ONE giant display word travels THROUGH the frame between photo layers, and the crimson lands (snaps) on the final look at ~85% progress. Caption lockups snap per segment (no tween). Variants must keep: pin + crossfade + a snap event.
-- Gate all motion on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). Hidden states set ONLY via gsap.set — CSS never hides; with JS dead the page reads fully composed, the showpiece resting on its final look with the crimson landed.
+- Gate all motion on (!prefers-reduced-motion). Hidden states set ONLY via <Reveal> / JS state — CSS never hides; with JS dead the page reads fully composed, the showpiece resting on its final look with the crimson landed.
 - Mobile (<768px): no pinning; the showpiece renders its final composed look with fade entrances; grid offsets flatten.
 - Reduced motion: the complete composed page, zero movement, showpiece at the final look.
 
-## Ban list (world-specific, beyond the global ban list)
+## Ban list
 - Letterbox bars, champagne-foil metallic small caps, Ken-Burns caption scrubs — that is GÉNÉRIQUE's cinema.
 - Words-as-layout with no imagery, alternating black/white section inversion flips, 8–16px underline slabs — that is MANIFESTE's language.
 - Floating micro-caps labels on bare ground, the centered plumb line, roman-numeral section markers (I · II · III) — that is ECRIN's whisper.

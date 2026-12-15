@@ -109,7 +109,7 @@ Arabic (0-9) for prices, doses and phone numbers, wrapped in dir="ltr" spans whe
 6. SIGNATURE ART & COMPONENTS
 
 - The dosage bar (owned): the world's proof engine. Use it for ingredients, satisfaction
-  percentages, absorption rates. Implementation: label row + track + flat fill; ScrollTrigger
+  percentages, absorption rates. Implementation: label row + track + flat fill; IntersectionObserver (<Reveal>)
   starts the fill at 70% viewport entry; count-up runs in the same tween duration (0.9s,
   power1.inOut). Never more than 5 bars in one group.
 - The blister-pack grid (owned): benefits, steps, or "what's inside" set in capsule cells on
@@ -219,7 +219,7 @@ Precision fades: entrances are opacity 0→1 with y:16→0, power1.out, 0.5–0.
 within groups. Nothing slides horizontally except nothing — vertical settle only. The ONE
 signature scroll moment: dosage bars filling with their count-ups, once, at 70% entry, 0.9s
 power1.inOut. The sticky bar fades in over 0.3s. FAQ opens at 0.25s ease-out. Reduced motion:
-all entrances become instant (gsap.set at final values), bars render pre-filled at their
+all entrances become instant (<Reveal> / JS state at final values), bars render pre-filled at their
 values, count-ups print final numbers. Banned motion: bounces, overshoot of any kind,
 parallax, pinned sections, rotating elements, pulse loops, anything that would make a
 pharmacist look twice.
@@ -269,3 +269,5 @@ helix or molecule clip-art, stock photos of doctors, star ratings drawn as yello
   build — Plex at its tightest, clinical blue allowed on info chips.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

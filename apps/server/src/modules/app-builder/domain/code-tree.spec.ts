@@ -18,6 +18,7 @@ describe("isReadableCodePath", () => {
 		"src/.envrc-notes/readme.md",
 		"docs/.claude-notes.md",
 		"docs/CLAUDE.md.bak",
+		"src/template_version",
 	])("accepts %s", (path) => {
 		expect(isReadableCodePath(path)).toBe(true);
 	});
@@ -41,6 +42,9 @@ describe("isReadableCodePath", () => {
 		["the root CLAUDE.md", "CLAUDE.md"],
 		["a CLAUDE.local.md", "CLAUDE.local.md"],
 		["a nested AGENTS.md", "packages/ui/AGENTS.md"],
+		["the root STARTER.md", "STARTER.md"],
+		["a nested STARTER.md", "packages/ui/STARTER.md"],
+		["the root template_version", "template_version"],
 	])("rejects %s", (_label, path) => {
 		expect(isReadableCodePath(path)).toBe(false);
 	});

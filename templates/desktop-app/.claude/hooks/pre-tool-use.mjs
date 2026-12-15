@@ -1453,6 +1453,13 @@ function checkSegments(segments, dirState, bashRules, pathPatterns, depth) {
 		}
 		const base = first ? basename(first.word) : "";
 		if (first) {
+			// Also match Bash deny rules after shell keywords (e.g., `if pnpm build`).
+			const strippedCommand = checkWords.slice(first.index).join(" ");
+			for (const entry of bashRules) {
+				if (commandDenied(entry.pattern, strippedCommand)) {
+					deny(`Bash command ${seg.text} matches ${entry.rule}`);
+				}
+			}
 			checkFirstWord(
 				checkWords,
 				first,

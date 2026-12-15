@@ -85,6 +85,8 @@ LA GÉOMÉTRIE DU BIJOU (imagery system): every offer is drawn as an abstraction
 - THE SHOWPIECE — LA LIGNE À PLOMB: every threshold's segment scrub-draws (scaleY 0→1, origin top) across its own scroll window (start "top 82%", end "bottom 55%", scrub ~1); as the line completes, the node blooms: numeral fades in, label fades while its tracking opens 0.16em → 0.3em. The TERMINAL threshold ends "bottom 88%" instead — its ring must be able to bloom at max scroll. The line never pins, never parallaxes — it simply descends with the reader, the page's pulse.
 
 ## Motion identity
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 Registry personality: near-still micro-motion, hairlines drawing (1.4–2s). ÉCRIN is the quietest world in the catalogue — motion is barely-witnessed settling, never performance.
 - Easing: power1.out for entrances, sine.inOut for loops and crossfades. NOTHING uses back/elastic/bounce/steps. Durations 1.4–2s; staggers 150–250ms.
 - Entrances: opacity (autoAlpha) with y ≤ 12px — entrance travel never exceeds 16px. Hairlines (certificat rules, triade separators, underlines) draw via scale 0→1 over 1.4–1.8s. Micro-caps bloom: fade in while tracking opens from 0.16em to its 0.3em rest.
@@ -92,7 +94,7 @@ Registry personality: near-still micro-motion, hairlines drawing (1.4–2s). ÉC
 - Scrub: exactly ONE scrubbed system per page (the plumb-line spine). No pinned scenes, no parallax, no horizontal scrub — ÉCRIN never pins.
 - Micro-breath: at most TWO elements per page may breathe — scale 1→1.006 over 4–6s sine.inOut yoyo; a suspended stone may sway ±0.5deg with transform-origin at its chain top.
 - Hovers: 0.4–0.55s hairline draws and case-fills; identical states on :focus-visible; touch gets the settled state, no hover-dependent content.
-- Reduced motion / dead CDN: the full composed page — all lines drawn, all labels at rest tracking, all drawings whole. Dual-visibility law: hidden states only ever set by gsap.set, never in CSS.
+- Reduced motion / reduced motion: the full composed page — all lines drawn, all labels at rest tracking, all drawings whole. Dual-visibility law: hidden states only ever set by <Reveal> / JS state, never in CSS.
 
 ## Écrin ban list (in addition to the global list)
 1. Any text above 1.05rem that is not the client's name — no exceptions, not for prices, not for numerals, not for pull-quotes.

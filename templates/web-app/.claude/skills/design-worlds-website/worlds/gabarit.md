@@ -62,16 +62,18 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: la galerie de planches (project sheets with mini-cartouches in an asymmetric drafting-table mosaic — one tall, one narrow, one landscape) · la nomenclature (the legend table of services/products) · la chaîne de cotes (process or timeline as one long dimension chain, durations as measurements) · les chiffres cotés (stat row where each number wears a dimension bracket above, claim beside) · la coupe interlude (one full-width section drawing crossing the page between two sections) · le détail cerclé (a detail circle zooming a fragment to a larger scale with a leader line, "ÉCH. 1:5").
 - Vertical rhythm: section padding clamp(4.5rem, 10vh, 8rem); containers 1140–1320px; figures live inside sheets or sit directly on the paper — nothing bleeds except the cartouche and the hero meta strip's rules.
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs; gate on gsap && ScrollTrigger && !prefers-reduced-motion)
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 THE PLOTTER PERSONALITY: lines draw first, labels after — always in that order, always with LINEAR ease ("none") on every stroke draw. Text and blocks use power1.out, 0.35–0.5s, rises of 8–14px. NOTHING bounces, overshoots, elastics or snaps.
-- Every hidden state via gsap.set, never CSS — JS dead leaves a complete, fully-drawn, readable page (dasharray only ever applied by script).
+- Every hidden state via <Reveal> / JS state, never CSS — JS dead leaves a complete, fully-drawn, readable page (dasharray only ever applied by script).
 - Entrance grammar per section: the head rule draws across (scaleX 0→1, 0.4–0.6s linear) → folio + title rise (0.4s) → content staggers 60–90ms. Figures draw on first view: strokes in document order, 30–80ms stagger, 1.2–2.2s total, labels fade last.
-- Stroke-draw craft law: keep every stroke invisible (autoAlpha 0 via gsap.set) until its OWN draw tween starts — a dashoffset-parked stroke with round or square linecaps prints a cap-dot at the path start, and one stray red dot on an undrawn markup breaks the plotter fiction.
+- Stroke-draw craft law: keep every stroke invisible (autoAlpha 0 via <Reveal> / JS state) until its OWN draw tween starts — a dashoffset-parked stroke with round or square linecaps prints a cap-dot at the path start, and one stray red dot on an undrawn markup breaks the plotter fiction.
 - THE ONE SCRUBBED SHOWPIECE — "le plan": a pinned viewport (250–350vh of scroll, scrub 0.8–1) where the discipline's master drawing plots itself in strict plotter order — walls → openings → furniture/equipment → dimension chains → labels — with a phase rail lighting each stage in mono, a "TRACÉ — NN %" readout, and the payoff: ONE red markup drawing itself at 90–100%. Kin allowed instead: an elevation building floor-by-floor with level marks ticking, a wiring diagram energizing circuit-by-circuit, an exploded detail assembling along dashed leaders. Under 768px: no pin — the figure plots once on enter over 2–2.5s, phase rail becomes a static caption row.
 - Hovers: 0.15–0.2s linear — underlines draw, borders darken to full ink, symbol strokes swap ink↔cyan, sheets lift their border weight (1.5→2px via inset box-shadow in ink, not a soft shadow). Keyboard/touch parity mandatory.
 - Reduced motion: everything at final frame — plan fully drawn, readout at 100%, no pin, CSS transitions 0.01s.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - Machine-telemetry voice — SYS.STATUS, FILE 001, coordinate captions — that is CINÉTIQUE's language; GABARIT's mono speaks drawing-French (planche, éch., fig., cote), never machine-English.
 - Corner registration ticks and plus-marks on frames, ghost stroked numerals overflowing columns — CINÉTIQUE's tics.
 - ASCII/box-drawing frames, prompt-line furniture and typed-text steps() reveals — PHOSPHORE's tics.

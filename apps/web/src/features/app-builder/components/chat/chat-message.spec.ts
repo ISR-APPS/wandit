@@ -23,10 +23,12 @@ function renderMessage(
 		trayQuestionKey = null,
 		isDeveloperView = false,
 		onRetry,
+		isContinueRetry,
 	}: {
 		trayQuestionKey?: string | null;
 		isDeveloperView?: boolean;
 		onRetry?: () => void;
+		isContinueRetry?: boolean;
 	} = {},
 ) {
 	const onOpenActivity = vi.fn();
@@ -48,6 +50,7 @@ function renderMessage(
 				onOpenSecurityReport: () => {},
 				trayQuestionKey,
 				onRetry,
+				isContinueRetry,
 			}),
 		),
 	};
@@ -307,6 +310,35 @@ describe("ChatMessageView", () => {
 			"The turn stopped: The sandbox stopped.",
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(onRetry).toHaveBeenCalledOnce();
+	});
+
+	it("renders the turn_limit sentence and Continue label when resuming saved progress", () => {
+		const onRetry = vi.fn();
+		renderMessage(
+			{
+				id: "a8b",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-error",
+						id: "e1b",
+						data: {
+							canContinue: true,
+							code: "turn_limit",
+							message: "Reached step limit",
+							retryable: true,
+						},
+					},
+				],
+			},
+			{ isContinueRetry: true, onRetry },
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert.textContent).toContain(
+			"This build reached the step limit. Your changes are saved. Click Continue to finish.",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 		expect(onRetry).toHaveBeenCalledOnce();
 	});
 

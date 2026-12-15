@@ -201,7 +201,7 @@ placed by hand, they land almost straight). Pompoms may sway ±2° in a slow loo
 loop. The ONE signature moment: the hero's plank underline paints itself once — a clip-path
 brush wipe, 0.6s, with a tiny drip appearing at its end; never a line self-drawing (that is
 another world's engraving). Reduced motion: everything visible and still, underline complete.
-All motion gated per DEMO-LAWS; gsap.set only for hiding; page readable with JS off.
+All motion gated on `prefers-reduced-motion`; <Reveal> / JS state only for hiding; page readable with JS off.
 
 12. BAN LIST
 
@@ -249,3 +249,5 @@ spec-table, comparison-table, press-badges.
   painted arrow labeled "للقطوسة من هنا" — the shop at its most affectionate.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

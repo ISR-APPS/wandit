@@ -211,8 +211,8 @@ a thermostat. Staggers 70 to 100ms. The ONE signature scroll moment is the hero'
 wipe (0.9s, once); nothing else fogs, blurs or melts. Frost corners appear by simple fade at
 their panel's entrance (0.25s). Counters rise once in the deep-cold band. Banned motion:
 loops, pulsing, overshoot, parallax, snowfall particle systems, rotation. Under prefers-
-reduced-motion: everything visible, image crisp, crystals present. All motion gated on gsap +
-ScrollTrigger presence; content never hidden in CSS.
+reduced-motion: everything visible, image crisp, crystals present. All motion gated on CSS / <Reveal> +
+IntersectionObserver (<Reveal>) presence; content never hidden in CSS.
 
 12. BAN LIST
 
@@ -253,3 +253,5 @@ Refused blocks restated: lottery-contest, whatsapp-proof, press-badges.
   trust-footer; Écho Rapide form. Mood: six cans at 4 degrees, always.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

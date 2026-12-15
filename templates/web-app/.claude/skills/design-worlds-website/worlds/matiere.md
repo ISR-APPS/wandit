@@ -66,10 +66,12 @@ An arch-framed cabinet of SIX drawn material swatches beside one large room vign
 - FIXED OPENING: an arcade hero — headline + sub + arch CTA on one side, a large drawn arch scene on the other (or a full-width panoramic arcade with the statement above). The hero scene must contain the concept noun made visible.
 - FIXED CLOSING: form-as-object inside a large arch frame (numbered/labeled fields, honest animated success state), then the monument footer wordmark over one brass hairline.
 - FREE MIDDLE (compose 3-5 from this vocabulary, never two adjacent alike): marquee band of material names with arch separators between hairlines · the materiautheque showpiece · sticky-split projects (scene column pinned, crossfading per beat; 3 projects with m², durée, materials) · the ONE deep-companion interlude with a scrubbed scene · a journey of 3-4 steps hung on a drawn SVG arc that strokes itself in · a pull-quote break in display serif with an accent word.
-- THE INTERLUDE SCENE is scrubbed [GSAP]: an arch-shaped sun rising, moucharabieh light-dots sweeping the floor across the day, a nursery mobile balancing, villa windows lighting one by one at dusk — the concept noun animated. One per page, the page's held breath.
+- THE INTERLUDE SCENE is scrubbed [CSS / <Reveal>]: an arch-shaped sun rising, moucharabieh light-dots sweeping the floor across the day, a nursery mobile balancing, villa windows lighting one by one at dusk — the concept noun animated. One per page, the page's held breath.
 
-## Motion identity (GSAP 3 + ScrollTrigger via CDN; CSS + IntersectionObserver base)
-THE GOVERNING LAW: every hidden state is set in JS via gsap.set, NEVER in CSS. Gate the whole animation block on (gsap && ScrollTrigger && !prefers-reduced-motion). CDN dead → a complete, readable, fully-lit static page (scenes pre-composed, real text hard-coded).
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+THE GOVERNING LAW: every hidden state is set in JS via <Reveal> / JS state, NEVER in CSS. Gate the whole animation block on (CSS / <Reveal> && IntersectionObserver (<Reveal>) && !prefers-reduced-motion). Reduced motion → a complete, readable, fully-lit static page (scenes pre-composed, real text hard-coded).
 - Easing identity: power3.out for entrances, power2.out for supporting moves, power2.inOut for crossfades; CSS transitions 0.25-0.45s ease. NOTHING bounces, nothing snaps, no overshoot.
 - Entrances: masked rises with 90-120ms staggers; scene layers arrive back-to-front over ~1.2s.
 - Scrubs are slow and few: the interlude scene and the journey arc draw-in; sticky-split crossfades per beat. Mobile: non-pinned simplified fallbacks, scenes pre-drawn, reveals on view.

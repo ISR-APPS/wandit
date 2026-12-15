@@ -215,7 +215,7 @@ draws itself once along its path (1.2s, stroke reveal via clip, not a line-drawi
 trick), settling as the offer's crown. Ring stains and sleeves never animate. Counters in the
 stats-band rise once, gently. Banned motion: pulsing CTAs, loops of any kind, overshoot,
 parallax, typewriter effects, spin. Under prefers-reduced-motion everything is visible and
-still, the swirl pre-drawn. All motion gated on gsap + ScrollTrigger and never hidden in CSS.
+still, the swirl pre-drawn. all motion respects prefers-reduced-motion and never hidden in CSS.
 
 12. BAN LIST
 
@@ -256,3 +256,5 @@ Refused blocks restated: lottery-contest, size-guide, before-after.
   order-steps, trust-footer; Écho Espresso form. Mood: precision you can pour.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

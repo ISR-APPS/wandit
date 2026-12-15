@@ -68,8 +68,10 @@ COMPONENTS:
 - FIXED CLOSING: the contact form as the visa application (spec above) beside the practical facts (address, phone, season, hours as dotted-leader rows); then the footer as the atlas's back cover: the route's final segment arriving at a terminus node ("Fin de la feuille — début du voyage." register), the wordmark at clamp(2.4rem,7vw,5rem), one Courier coordinates line for the real address, small print at 12px.
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: la salle des cartes (offer grid of map-fragment cards, offset columns) · l'itinéraire (the pinned showpiece) · la légende (services as a map-legend key: drawn symbol + dotted leader + term) · le journal de bord (dated log entries staggered along a route fragment) · la nuit au bivouac (the one deep band: stats as stamps, a display line, dune silhouettes) · le passeport (a two-panel spread where stamps accumulate: offers, milestones, partners).
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs; CDN dead → a complete, fully-drawn chart)
-THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every animation on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). The SVG markup always contains the FINISHED map — route drawn, stamps inked, marker at the terminus; JS winds it back, then travels it.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+THE LAW: hidden states exist only via <Reveal> / JS state — never in CSS. Gate every animation on (!prefers-reduced-motion). The SVG markup always contains the FINISHED map — route drawn, stamps inked, marker at the terminus; JS winds it back, then travels it.
 - PERSONALITY: ROUTE TRAVEL. Paths draw (a dashed route reveals through an SVG mask whose white path animates strokeDashoffset — never animate the dotted path's own offset, it would crawl the dots), and a MARKER travels the line: position via getPointAtLength on a 0→1 progress tween, rotated to the path's tangent. The pace is a steady walking pace: linear to sine.inOut for travel, power2.out for entrances.
 - Durations 0.8–1.6s; staggers 100–160ms; text rises 24–32px. Route nodes ink in (scale 0.6→1, opacity, 0.35s) as the line reaches them.
 - THE STAMP THUNK: the world's one fast move — from scale 1.35–1.45, opacity 0, rotation −6° extra, to rest in 0.25–0.32s with power3.in (accelerating INTO the paper) — then it stops DEAD. No bounce, no overshoot, no settle (back.out belongs to GUIMAUVE).
@@ -78,7 +80,7 @@ THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every anim
 - HOVERS: buttons press (1px down), cards lift −3px with the stamp straightening 2°, route nodes pulse one ring (scale 1→1.6, fade, 0.5s, once); links underline with a dotted teal line. 150–250ms; keyboard and touch parity always.
 - REDUCED MOTION: the page is the finished chart — route fully drawn, marker resting at the terminus, every stamp inked. A composed still, not a blank.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 1. Dimension lines, arrowheads, mm/cm annotations, title-block cartouches, graph-paper grids, red-pencil markup — that is GABARIT's language; ATLAS is weathered, never measured. The échelle bar has no arrowheads and never measures UI.
 2. Constellation maps (labeled star dots joined by hairlines), orbital ellipse diagrams, astronomical captions — that is OBSERVATOIRE's sky; ATLAS maps LAND, and its night band keeps stars as unlabeled specks, never connected.
 3. Engraved arabesque ornament frames, eight-point star glyphs, illuminated openers — DIWAN's language.

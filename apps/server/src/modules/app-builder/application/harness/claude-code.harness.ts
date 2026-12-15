@@ -143,9 +143,10 @@ const SECURITY_SCAN_BLOCKED_TOOLS = PLAN_MODE_BLOCKED_TOOLS.filter(
 /**
  * Hard stop-loss on internal CLI tool-call turns per mode. Bounds runaway
  * loops before the turn hits the wall-clock deadline or drains credits.
+ * Build mode also receives a soft wrap-up notice 35 steps before the cap in the bridge.
  */
 const MAX_TURNS_BY_MODE: Readonly<Record<BuilderTurnMode, number>> = {
-	build: 80,
+	build: 160,
 	plan: 15,
 	security_scan: 30,
 };
@@ -1204,11 +1205,12 @@ export class ClaudeCodeHarness implements BuilderHarness {
 					// Empty: no `X-Wandit-Run` header. One process serves many turns,
 					// so the proxy names the run of the turn the chat binds now.
 					ANTHROPIC_CUSTOM_HEADERS: "",
-					// 3.5 min, below TURN_STALL_MS (4 min) in builder-turn.runtime.ts.
-					// A running Bash call sends no part, so a longer call stalls the turn.
-					// LIMIT: one Bash call runs at most 3.5 min.
+					// 90 s, far below TURN_STALL_MS (4 min) in builder-turn.runtime.ts.
+					// A running Bash call sends no part, so a hung command must time out
+					// cleanly with headroom before the stall watchdog kills the turn.
+					// LIMIT: one Bash call runs at most 90 s.
 					// Upgrade: reset the stall timer on CLI tool_progress heartbeats, then raise this cap.
-					BASH_MAX_TIMEOUT_MS: "210000",
+					BASH_MAX_TIMEOUT_MS: "90000",
 					// Claude Code 2.1.281 retries a 429, 529, or 5xx in silence, 10 times
 					// by default. Its backoff is 0.5 s doubled up to 32 s, plus up to 25 %.
 					// 6 retries take about 32 to 40 s, far below TURN_STALL_MS (4 min), so the

@@ -66,8 +66,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - RHYTHM: section padding clamp(4.5rem,10vh,8rem); prose containers 68ch; wide sections max 1240px centered with clamp(1rem,4vw,3rem) side padding; grounds alternate per section.
 - MOBILE DISCIPLINE: every grid child holding a frame, form or transcript gets min-width:0 (native input intrinsic widths blow grid columns past 390px otherwise); the header's command CTA hides below 720px, keeping the brand plus 2–3 slash-links; corner glyphs sit at -0.3ch and need that inset respected inside the viewport.
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs UMD)
-GOVERNING LAW: every hidden state is set via gsap.set, never in CSS; gate all motion on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). CDN dead = the complete transcript, fully printed.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: every hidden state is set via <Reveal> / JS state, never in CSS; gate all motion on (!prefers-reduced-motion). Reduced motion = the complete transcript, fully printed.
 - The personality is TYPED SEQUENCES: the only eases are "none" and "steps(n)". Nothing slides in from a direction, nothing fades longer than ~120ms, nothing scales, nothing bounces, no parallax. Text TYPES (width in ch, steps(chars), 30–45ms/char) or PRINTS (autoAlpha 0→1 in 10–20ms, the whole line at once).
 - ENTRANCES: each section prints top-to-bottom — its lines staggered 50–90ms apart, instant per line, like output scrolling onto a screen. Triggered once around "top 72–78%".
 - THE SHOWPIECE — LA SESSION: one pinned terminal window scrubbed over 250–320% of viewport height. Commands type, outputs print in beats, one ASCII gauge fills in steps(20–24) via an onUpdate text render, and the scene ends on "exit 0" (a near-white moment) plus a printed CTA. The transcript content is REAL: actual features, stats and prices, ending on the product's true promise.
@@ -75,7 +77,7 @@ GOVERNING LAW: every hidden state is set via gsap.set, never in CSS; gate all mo
 - HOVER: inverse video, instant, with identical :focus-visible and touch active states.
 - REDUCED MOTION: cursor steady (no blink), session unpinned at its final composed frame, all transcripts printed, gauges full. A designed still, never a blank.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 1. Machine-telemetry captions — SYS.STATUS, FILE 001, coordinate readouts — that is CINÉTIQUE's voice; PHOSPHORE speaks commands and man pages, never sensor poetry.
 2. Glyph-scramble decoders on links and the two-part difference cursor — CINÉTIQUE's tics.
 3. Rotated crossing marquee strips — CINÉTIQUE's.

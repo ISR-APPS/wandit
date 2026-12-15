@@ -71,13 +71,15 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - The navy band appears ONCE and carries the showpiece: min-height 100vh above 900px, content vertically centred so the pinned frame is entirely navy.
 
 ## Motion identity — BLOCK POP
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 - Entrance grammar, everywhere: opacity 0→1, y 12→0, scale 0.97→1, 0.45s, expo.out, stagger 0.06s row-major inside a group. Hero bits run on a 0.1s-delayed timeline at 0.55s, the day-vignette joining at +0.10s over 0.6s and the photo at +0.22s over 0.7s — the timetable lands before the photograph.
 - Timetable cells are the one faster beat: 0.4s, stagger 0.028s from the grid's start — the week fills in like blocks pinned to the board.
 - Meters fill on entrance, not on scrub (unless the meters ARE the showpiece): width 0→target over 1.05s power2.out with the cap chip counting 0→N in the same tween.
 - THE SHOWPIECE (one per page, scrubbed): the enrollment rail filling step by step. Pin the navy band above 900px (start "top top", end "+=112%", scrub 0.55); the fill scales from 7% (never 0) across 2.6 units of timeline, each step activating at 0.15 + i×0.8 (opacity 0.55→1, y→0, the disc going from a hollow rgba(255,255,255,.10) outline to solid sand with navy numerals), the flag pending at 0.35 and landing at 2.55. Under 900px the same timeline plays unpinned on the section's scroll range, the fill running vertically.
 - Pending states are LEGIBLE: 0.55 opacity, not 0.15 — a visitor landing mid-band reads all three steps; the first frame is already a composition.
 - Hover: 160ms color-only transitions, 2px translate maximum. No parallax, no rotation, no marquee, no counter that restarts on re-entry.
-- Reduced motion and dead JS: every hidden state is set by `gsap.set`, never in CSS. With JS off the rail is full, the discs are sand, the meters stand at their real widths (the fill width lives in a `--w` custom property) and both timetables are complete — the reduced page is the composed final frame.
+- Reduced motion and dead JS: every hidden state is set by `<Reveal> / JS state`, never in CSS. With JS off the rail is full, the discs are sand, the meters stand at their real widths (the fill width lives in a `--w` custom property) and both timetables are complete — the reduced page is the composed final frame.
 
 ## Ban list (in addition to the global one)
 - BAUPLAN's primary-color shape cast (circle/triangle/square as recurring characters), its thick baseline bars under type and its rotating circular text badge — by name.

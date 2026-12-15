@@ -63,8 +63,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FIXED CLOSING — L'INVITATION (the form, spec above) beside honest contact chits (tel, address, hours), then the monument footer: the wordmark huge in the display face over the page's DEEPEST pooled wash, one script flourish beneath it (the site's last script word), typed links with real hrefs, one modest legal line.
 - FREE MIDDLE (compose 3–5 from this vocabulary, never two adjacent sections with the same layout): LES RANGS NUMÉROTÉS offset service rows · LE LAVIS showpiece scrub (one per page) · LES FLORAISONS uneven bloom gallery · LE NUANCIER palette bands · LA DÉMARCHE AU FILET steps on the water line · LA RÉSERVE quiet break.
 
-## Motion identity — L'ÉCLOSION (washes blooming; GSAP 3 + ScrollTrigger, cdnjs UMD)
-GOVERNING LAW: color BLOOMS — it spreads from almost-there to present, the way a wet brush touches paper. Every hidden state is set via gsap.set, never in CSS; gate all motion on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). JS dead → the painting is finished: every wash at rest opacity, every scene composed, the showpiece at its most saturated frame.
+## Motion identity — L'ÉCLOSION (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: color BLOOMS — it spreads from almost-there to present, the way a wet brush touches paper. Every hidden state is set via <Reveal> / JS state, never in CSS; gate all motion on (!prefers-reduced-motion). JS dead → the painting is finished: every wash at rest opacity, every scene composed, the showpiece at its most saturated frame.
 - EASING IDENTITY: sine.out for entrances, sine.inOut for anything that moves both ways. NOTHING else: no power3 drama, no overshoot (back/elastic is GUIMAUVE's), no steps (FANZINE's and PHOSPHORE's), nothing faster than 0.45s except focus rings.
 - ENTRANCES: autoAlpha 0→1 + scale 0.96→1 (transform-origin at the wash's pool side), 0.9–1.5s, staggers 120–180ms in reading order. Washes enter before their content: ground first, figure second, 0.15–0.25s apart.
 - THE UNDERPAINTING paints in scaleX 0→1 (origin left; right in RTL) over 1.1–1.5s, starting ~0.2s before its title's text settles.

@@ -219,7 +219,7 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
 - Every screen works at 375 px wide. Spacing uses the Tailwind scale, not pixel values in `style`.
 - Every data view has a loading state (`Skeleton`), an empty state (one sentence and one action),
   and an error state (what failed and what to do).
-- Core content and actions work with no animation library. Respect `prefers-reduced-motion`.
+- Core content and actions work with no animation library. Use `<Reveal>` from `~/shared/ui/reveal` and CSS transitions or keyframes for scroll reveals and motion. Never load GSAP or any animation script from a CDN. Respect `prefers-reduced-motion`.
 
 ## Images
 
@@ -270,6 +270,7 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
   Then Arabic works without a rewrite.
 - Arabic: `config.ts` gives `dir="rtl"`, and the theme swaps in its Arabic fonts.
   Directional icons get `rtl:rotate-180`. Arabic text uses no italics.
+- Algerian Darija: load the `darijadz` skill ONLY when the user writes in Arabic or Darija (or asks for Algerian Darija copy). Never load it for non-Arabic requests.
 - User-generated content renders with `dir="auto"`.
 
 ## Ask the user

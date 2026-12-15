@@ -218,8 +218,7 @@ Jackpot pulse: entrances pop at 0.3s power3.out (scale 0.96 to 1 + fade); stagge
 Exactly ONE medallion chip may pulse (scale 1 to 1.05, 1.8s yoyo) per page. The signature
 moment: on load, the poster-inset lands with a single settle — scale 1.04 to 1, 0.45s,
 power3.out — like a card slapped on the table. Countdown digits flip opacity per second, no
-3D. Ticket selection straightens rotation in 0.2s. All motion gated on gsap + ScrollTrigger
-+ no reduced-motion; with JS off the page is complete and still. Banned: overshoot easings,
+3D. Ticket selection straightens rotation in 0.2s. all motion respects prefers-reduced-motion; with JS off the page is complete and still. Banned: overshoot easings,
 marquees, continuous rotation, parallax, glow ramps.
 
 12. BAN LIST
@@ -269,3 +268,5 @@ medallions, emoji in copy.
   motion after the poster settles.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
