@@ -128,7 +128,7 @@ export type BuilderSource = {
  * `approval` waits for the user to allow a tool call. `plan` is the plan
  * of a Plan Mode turn that waits for "Build this plan". `error` is a turn
  * failure. `stopped` marks a turn the user stopped. `receipt` is the
- * settled cost of a turn. `compaction` marks the point where Claude Code
+ * settled cost of a turn. `compaction` marks the point where the harness
  * summarized the older conversation; both views show it. `security-report`
  * ends a `security_scan` turn: the counts of its findings. `targets` sits in
  * a user message: the elements it picked in the preview. `action` sits in a
@@ -219,8 +219,6 @@ export type BuilderDataParts = {
 	receipt: {
 		/** Whole credits, rounded up from the centi-credits the stream sends. */
 		credits: number;
-		/** null until `data-turn-done` brings the settled receipt. */
-		modelId: string | null;
 		inputTokens: number;
 		outputTokens: number;
 		/** Prompt tokens the model read from its cache. Not part of `inputTokens`. */

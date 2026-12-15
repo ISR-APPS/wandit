@@ -288,9 +288,14 @@ const ROUTE_MODES: readonly RouteModeDef[] = [
 
 // Non-copy app type config of a V2 create: id + icon, the icons of the project
 // card. Label/description live in the `projects.promptBox.platforms` namespace.
-const PLATFORM_MODES: readonly { id: AppTypeChoice; icon: Icon }[] = [
+// Product rule: mobile app creation is coming soon and disabled in UI and API.
+const PLATFORM_MODES: readonly {
+	id: AppTypeChoice;
+	icon: Icon;
+	comingSoon?: boolean;
+}[] = [
 	{ id: "web", icon: BrowserIcon },
-	{ id: "mobile", icon: DeviceMobileIcon },
+	{ id: "mobile", icon: DeviceMobileIcon, comingSoon: true },
 	{ id: "desktop", icon: DesktopIcon },
 	// "Desktop app 2": the experimental Electron engine.
 	{ id: "desktop-electron", icon: DesktopTowerIcon },
@@ -1092,6 +1097,8 @@ type ModeOption<Id extends string> = {
 	icon: Icon;
 	label: string;
 	description: string;
+	/** True disables selection and shows a "Coming soon" badge on the row. */
+	comingSoon?: boolean;
 };
 
 /** The mode chip and its menu. It lists the V1 route modes, or the V2 app types. */
@@ -1158,21 +1165,31 @@ function ModePicker<Id extends string>({
 					onValueChange={(next) => {
 						// Radix reports a plain string. The lookup gives the typed id back.
 						const picked = options.find((option) => option.id === next);
-						if (picked) onValueChange(picked.id);
+						if (picked && !picked.comingSoon) onValueChange(picked.id);
 					}}
 				>
 					{options.map((option) => (
-						<DropdownMenuRadioItemBare key={option.id} value={option.id}>
+						<DropdownMenuRadioItemBare
+							key={option.id}
+							value={option.id}
+							disabled={option.comingSoon}
+							className={option.comingSoon ? "opacity-60" : undefined}
+						>
 							<RowMedallion icon={option.icon} active={value === option.id} />
-							<span className="min-w-0">
-								<span className="block font-semibold leading-tight">
-									{option.label}
+							<span className="min-w-0 flex-1">
+								<span className="flex items-center gap-1.5 font-semibold leading-tight">
+									<span>{option.label}</span>
+									{option.comingSoon ? (
+										<span className="rounded-full bg-night/[0.08] px-1.5 py-0.5 font-medium text-[10px] text-muted-foreground leading-none dark:bg-white/[0.1]">
+											{t("projects.promptBox.comingSoon")}
+										</span>
+									) : null}
 								</span>
 								<span className="mt-0.5 block font-normal font-sans text-muted-foreground text-xs leading-snug">
 									{option.description}
 								</span>
 							</span>
-							<RowCheck />
+							{option.comingSoon ? null : <RowCheck />}
 						</DropdownMenuRadioItemBare>
 					))}
 				</DropdownMenuRadioGroup>

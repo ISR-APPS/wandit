@@ -92,12 +92,15 @@ export function ContextRing({
 				className="w-64 max-w-[calc(100vw-24px)] p-3"
 			>
 				<p className="font-grotesk font-semibold text-[13px]">{title}</p>
-				<p className="mt-0.5 font-grotesk text-[12px] text-popover-foreground/60 tabular-nums">
-					{t("appBuilder.chat.context.tokens", {
-						tokens: formatNumber(usage.tokens, locale),
-						limit: formatNumber(usage.compactAtTokens, locale),
-					})}
-				</p>
+				{/* Product rule: hide raw token counts in production builds so context windows stay private. */}
+				{!__IS_PRODUCTION_BUILD__ ? (
+					<p className="mt-0.5 font-grotesk text-[12px] text-popover-foreground/60 tabular-nums">
+						{t("appBuilder.chat.context.tokens", {
+							tokens: formatNumber(usage.tokens, locale),
+							limit: formatNumber(usage.compactAtTokens, locale),
+						})}
+					</p>
+				) : null}
 				<p className="mt-2 font-sans text-[12px] text-popover-foreground/75 leading-snug">
 					{t("appBuilder.chat.context.hint")}
 				</p>

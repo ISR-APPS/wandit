@@ -15,10 +15,9 @@ export const projectChatSchema = z.object({
 	createdAt: isoDateTimeSchema,
 	// Date of the newest message. Null while the conversation has no message.
 	lastMessageAt: isoDateTimeSchema.nullable(),
-	// The locked model: the price-table id of the newest turn that has a
-	// model, for example `anthropic/claude-opus-5`. A turn with another model
-	// answers 409 `V2_MODEL_LOCKED`. Null before the first turn. The web maps
-	// it to a tier name and never shows the id.
+	// Opaque tier key of the locked model (for example `standard`, `nuclear-fast`,
+	// or `legacy`). A turn with another tier answers 409 `V2_MODEL_LOCKED`.
+	// Null before the first turn. Never carries a raw provider model id.
 	model: z.string().min(1).nullable(),
 });
 

@@ -89,7 +89,7 @@ export function filterTree(
 /**
  * True for a dot folder like `.github`. The callers pass top-level nodes
  * only. It holds tool settings, not app code, so it starts closed and the
- * file count skips it. The API never lists `.claude`.
+ * file count skips it. The API omits internal agent folders.
  */
 function isToolFolder(node: CodeTreeNode): boolean {
 	return node.kind === "folder" && node.name.startsWith(".");

@@ -109,6 +109,19 @@ export type AppBuilderPageProps = {
 	search: AppBuilderSearch;
 };
 
+/**
+ * Staging/dev chat cost query hook. Production builds replace it with a no-op
+ * so neither the query nor its route runs in production.
+ */
+const useChatCost = __IS_PRODUCTION_BUILD__
+	? () => undefined
+	: function useChatCostInStaging(
+			projectId: string,
+			chatId: string | undefined,
+		) {
+			return useQuery(chatCostQuery(projectId, chatId)).data;
+		};
+
 /** The workspace page. Owns the chat open state, the details panel state, and the chat view of local dev. */
 export default function AppBuilderPage({
 	projectId,
@@ -143,7 +156,7 @@ export default function AppBuilderPage({
 		openChat === null || openChat.lockedModelId === null
 			? null
 			: lockedTurnModelOf(
-					modelPick.models,
+					modelPick.tiers,
 					openChat.lockedModelId,
 					lockedFastSwitch?.chatId === openChat.id
 						? lockedFastSwitch.isFast
@@ -154,7 +167,7 @@ export default function AppBuilderPage({
 		projectId,
 		openChat,
 		turnModelId,
-		sentThinkingOf(modelPick.models, turnModelId, modelPick.thinking),
+		sentThinkingOf(modelPick.tiers, turnModelId, modelPick.thinking),
 	);
 	// While a card waits, the thread sends the stored model, so the chip shows it and blocks the Fast row.
 	const modelLock: ModelLock | null =
@@ -194,8 +207,8 @@ export default function AppBuilderPage({
 			queryKey: appBuilderKeys.chats(projectId),
 		});
 	}, [isBusyChatUnknown, queryClient, projectId]);
-	// The full cost of the chat. A failed read hides the line; it never blocks a send.
-	const { data: chatCost } = useQuery(chatCostQuery(projectId, openChatId));
+	// Staging-only chat cost telemetry. Production builds return undefined and skip the query.
+	const chatCost = useChatCost(projectId, openChatId);
 	// Product rule: raw thinking never shows in production, also not for staff.
 	// Local dev can switch to the developer view to see every step.
 	const [isDeveloperView, setIsDeveloperView] = useState(
@@ -451,10 +464,6 @@ export default function AppBuilderPage({
 			// files, the tray, and the scroll state of the other one go away.
 			key={openChatId}
 			messages={thread.messages}
-			// The running turn shows its own hold; before a send, the estimate route answers.
-			turnEstimateCredits={
-				thread.estimate?.credits ?? nextTurnEstimate?.estimate?.credits ?? null
-			}
 			targets={targets}
 			isReadOnly={!canEdit}
 			payerOutOfCredits={payerOutOfCredits}

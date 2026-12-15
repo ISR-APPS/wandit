@@ -4,7 +4,7 @@
  * with its @-tag, then the sources menu (files, web search, deep search, and
  * clone website for a web project; "@" opens it too), the Plan chip, the
  * model menu with the thinking row inside (after the first turn, a lock chip
- * with a Fast mode row too), the credit estimate, the context ring,
+ * with a Fast mode row too), the context ring,
  * dictation, and send. While the tray shows, send becomes the answer button
  * of the tray. Rendered by chat-pane.tsx. Calls `onSend` with the trimmed
  * draft joined to the pasted texts, the uploaded files, and the tag; a send
@@ -36,7 +36,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { Spark } from "@/components/logo";
 import { KeycapButton } from "@/features/landing";
 import {
 	AttachmentUploadError,
@@ -84,8 +83,6 @@ export type ComposerSubmitOverride = {
 
 /** Props of the chat prompt box. chat-pane.tsx passes them; most values come from the page. */
 export type ComposerProps = {
-	/** Credits the next turn holds, whole credits, from the estimate route or the running turn. Null hides the text. */
-	turnEstimateCredits: number | null;
 	/** Elements picked in the preview for the next turn, in pick order. Each shows as a chip the user can remove. */
 	targets: PreviewTarget[];
 	/** Removes the target at this index of `targets`. */
@@ -156,7 +153,6 @@ const SEND_CLASS =
  * answer the tray.
  */
 export function Composer({
-	turnEstimateCredits,
 	targets,
 	onRemoveTarget,
 	isSending,
@@ -478,7 +474,7 @@ export function Composer({
 					onChange={addFiles}
 					className="hidden"
 				/>
-				{/* The row width controls the Plan label and credit estimate when the user resizes the pane. */}
+				{/* The row width controls the Plan label when the user resizes the pane. */}
 				<div className="@container mt-1 flex items-center gap-1 border-border/70 border-t pt-2.5">
 					{/* The tray answer button needs this room. The answers keep the mode and the model; the skip X shows the chips again. */}
 					{submitOverride ? null : (
@@ -509,31 +505,8 @@ export function Composer({
 							)}
 						</>
 					)}
-					{/* The auto margin pushes the estimate, the ring, dictation, and send to the end of the row. */}
-					<span className="ms-auto">
-						{turnEstimateCredits !== null ? (
-							<span
-								title={t("appBuilder.chat.estimate", {
-									count: turnEstimateCredits,
-								})}
-								className={cn(
-									"items-center gap-1 whitespace-nowrap text-muted-foreground text-xs tabular-nums",
-									// A narrow row gives the interactive context gauge priority over the estimate.
-									showsContextRing ? "@min-[440px]:flex hidden" : "flex",
-								)}
-							>
-								<Spark className="size-3 text-ember dark:text-spark" />
-								<span className="@max-[410px]:sr-only">
-									{t("appBuilder.chat.estimate", {
-										count: turnEstimateCredits,
-									})}
-								</span>
-								<span aria-hidden className="@min-[410px]:hidden">
-									{formatNumber(turnEstimateCredits, locale)}
-								</span>
-							</span>
-						) : null}
-					</span>
+					{/* The auto margin pushes the ring, dictation, and send to the end of the row. */}
+					<span className="ms-auto" />
 					{showsContextRing ? (
 						<ContextRing usage={contextUsage} onCreateChat={onCreateChat} />
 					) : null}
