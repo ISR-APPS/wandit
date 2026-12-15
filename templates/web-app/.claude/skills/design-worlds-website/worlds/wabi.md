@@ -66,7 +66,9 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE (compose 3–5 from the vocabulary, never two adjacent alike): le couloir (off-axis manifesto block) · les tatamis (2:1 panel grid on hairline joints) · le tokonoma (niche scene + display quote) · l'engawa (a hairline-ruled table band: schedule, menu, hours) · le jardin sec (a sparse row of drawn stones marking steps or offers) · le silence (a near-empty interlude: one line, 50–70vh of ground).
 
 ## Motion identity — one slow breath
-Registry law: WABI's motion personality is a SINGLE 2-second ink reveal, then stillness. Gate every tween on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Dual-visibility law: hidden states exist ONLY via gsap.set — CSS never hides anything; with JS dead the page is complete, gesture fully drawn.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Registry law: WABI's motion personality is a SINGLE 2-second ink reveal, then stillness. Gate every tween on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Dual-visibility law: hidden states exist ONLY via <Reveal> / JS state — CSS never hides anything; with JS dead the page is complete, gesture fully drawn.
 - Easings: sine.out, sine.inOut and power1.out ONLY. No overshoot, no elastic, no steps, no snap.
 - Entrances: opacity 0→1 with y 8–14px maximum, 1.2–1.6s, staggers 0.15–0.25s, at most 4–5 staggered elements per section, triggered once at start "top 82–88%". The hero copy (kicker, name, sub, CTA) arrives together in one arrival breath on load (~1.5s, stagger 0.2s). Deep sections may skip entrances entirely — stillness is allowed.
 - THE SHOWPIECE ("le trait"): the hero pins with scrub: 1; the gesture draws via stroke-dashoffset from its pre-inked 25–30% attack — main stroke over the first ~70% of the timeline (dry streaks riding in sync), taper at ~64%, flick at ~82%; the scroll hint fades in the first 10%. Dash craft: set stroke-dasharray to pathLength+12 and hidden offset to pathLength+15 — with real margins on both ends the displacement filter can never leak a start or end tip. Under 768px: no pin, and a mobile-composed gesture SVG replaces the desktop one — it draws ONCE on load over 2–2.4s (sine.inOut) and never again.
@@ -74,7 +76,7 @@ Registry law: WABI's motion personality is a SINGLE 2-second ink reveal, then st
 - Nothing loops. Nothing parallaxes. The stroke never redraws, never reverses past zero on scroll-up jitter (scrub absorbs it).
 - Reduced motion: no pin, no tweens, gesture pre-drawn — the composed still page IS the design, not a degraded one.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 1. The plumb line, floating letter-spaced micro-caps on bare ground, roman-numeral section markers — that is ECRIN's language; WABI's labels are vertical, hairline-hung, its emptiness asymmetric and warm.
 2. Arch geometry, arch pills, feTurbulence full-page plaster grain, the terracotta register, the material cabinet — that is MATIÈRE's language.
 3. Botanical specimen plates, Latin captions, pressed-leaf silhouettes, tied specimen tags — that is HERBIER's language.

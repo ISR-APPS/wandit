@@ -64,8 +64,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FIXED CLOSING: the CONTINUE? section — headline "CONTINUE?" register, the high-score entry form, honest contact facts (phone, address, hours as an OPENING TIMES table); then the GAME OVER footer: pit ground #0E081F, giant wordmark, credits-roll styled links, © line as "CREDITS".
 - FREE MIDDLE (compose 3–5, never two adjacent sections with the same layout): level-select grid of offers · the pinned showpiece (le niveau) · HUD stat band with counting scores · versus/roster section (mirrored player-select columns) · item shop (menu/prices as sprite rows with coin prices) · tournament ladder (events/schedule as bracket or schedule table) · cutscene strip (3–4 sprite panels telling the story).
 
-## Motion identity (GSAP 3.12 + ScrollTrigger via cdnjs UMD)
-GOVERNING LAW: gate every animation on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states set ONLY via gsap.set — never opacity:0 in CSS; with JS dead the page is a complete, readable, fully-drawn machine.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: gate every animation on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states set ONLY via <Reveal> / JS state — never opacity:0 in CSS; with JS dead the page is a complete, readable, fully-drawn machine.
 - EASE LAW: the house ease is steps(n) — "steps(8)" for entrances, steps(2)–steps(4) for blinks and swaps. Linear is allowed ONLY as a scrub's spine, and every scrubbed position snaps to the 8px grid (snap or a rounding modifier). No power, sine, expo, back, elastic — one smooth tween breaks the machine.
 - ENTRANCES: the sprite pop — elements arrive over 0.3–0.6s in 6–8 visible frames, translating 24–48px VERTICALLY in stepped increments; staggers 60–120ms. Horizontal entrance offsets are banned: pre-entrance x-shifts on full-width blocks widen the document and break the zero-overflow law. HUD counters boot by counting up with snap: 1. Section headlines may swap on like a screen refresh (one-frame appear after a 2-frame delay) — never a fade.
 - BLINKS: 530ms per phase, hard on/off (steps(1) alternation) — PRESS START, the continue arrow, active card cursors.
@@ -73,7 +75,7 @@ GOVERNING LAW: gate every animation on (window.gsap && window.ScrollTrigger && !
 - HOVERS: instant state swaps with keyboard/touch parity — no transition curves, no lifts, no glows. A card's cursor sprite (▶ drawn as pixels) appears beside the hovered/focused item in one frame.
 - The score never lies: counters count to REAL numbers from the copy.
 
-## Ban list (the global ban list applies; these are HUIT-BIT-specific)
+## Ban list
 - Prompt-line furniture ($, >, ~), blinking block cursors, typed-text steps() reveals for headings, ASCII/box-drawing frames, CRT scanline vignettes — that is PHOSPHORE's language (huitbit steps MOTION, never types TEXT).
 - Neon-tube glow, multi-layer text-shadow, electric beam lines, dark glass panels, backdrop-blur — that is VOLTAGE's language.
 - Chrome/metal bevels, glossy aqua orbs, lens flares, specular highlights — that is AN2000's language.

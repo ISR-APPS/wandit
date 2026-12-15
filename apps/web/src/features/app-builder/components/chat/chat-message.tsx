@@ -31,6 +31,7 @@ import {
 	builderTurnStatusSchema,
 	DAILY_CAP_TURN_ERROR_CODE,
 	MEMBER_LIMIT_TURN_ERROR_CODE,
+	TURN_LIMIT_ERROR_CODE,
 	type TurnErrorData,
 } from "@wandit/contracts";
 import { findStarterTemplate } from "@wandit/contracts/v2/starter-template-catalog";
@@ -144,8 +145,10 @@ export type ChatMessageViewProps = {
 	onOpenSecurityReport: () => void;
 	/** Id of the `data-question` part the tray shows now, or null while the tray hides. */
 	trayQuestionKey: string | null;
-	/** Sends the user message of this failed reply again. Set only on the last reply when it holds an error. */
+	/** Sends the user message of this failed reply again, or continues saved work. Set only on the last reply when it holds an error. */
 	onRetry?: () => void;
+	/** True when `onRetry` resumes saved progress instead of replaying the original prompt. */
+	isContinueRetry?: boolean;
 	/** Opens the Secrets panel from a step row. Absent while the Cloud panels are off. */
 	onOpenSecrets?: () => void;
 	/**
@@ -165,6 +168,7 @@ export function ChatMessageView({
 	onOpenSecurityReport,
 	trayQuestionKey,
 	onRetry,
+	isContinueRetry,
 	onOpenSecrets,
 	onSendFollowUp,
 }: ChatMessageViewProps) {
@@ -224,6 +228,7 @@ export function ChatMessageView({
 			onOpenSecurityReport={onOpenSecurityReport}
 			trayQuestionKey={trayQuestionKey}
 			onRetry={onRetry}
+			isContinueRetry={isContinueRetry}
 			sources={sources}
 		/>
 	);
@@ -390,6 +395,7 @@ function MessagePartView({
 	onOpenSecurityReport,
 	trayQuestionKey,
 	onRetry,
+	isContinueRetry,
 	sources,
 }: Pick<
 	ChatMessageViewProps,
@@ -398,6 +404,7 @@ function MessagePartView({
 	| "onOpenSecurityReport"
 	| "trayQuestionKey"
 	| "onRetry"
+	| "isContinueRetry"
 > & {
 	part: BuilderMessagePart;
 	/** The `data-sources` pages of the reply; empty when it made no web search. */
@@ -487,13 +494,25 @@ function MessagePartView({
 								onClick={onRetry}
 								className={cn("mt-2", CARD_SECONDARY_BUTTON_CLASS)}
 							>
-								{/* The arrow turns back against the reading direction, so it mirrors in RTL. */}
-								<ArrowCounterClockwiseIcon
-									weight="bold"
-									className="rtl:-scale-x-100"
-									aria-hidden
-								/>
-								{t("appBuilder.chat.retry")}
+								{isContinueRetry ? (
+									<CaretRightIcon
+										weight="bold"
+										className="rtl:-scale-x-100"
+										aria-hidden
+									/>
+								) : (
+									/* The arrow turns back against the reading direction, so it mirrors in RTL. */
+									<ArrowCounterClockwiseIcon
+										weight="bold"
+										className="rtl:-scale-x-100"
+										aria-hidden
+									/>
+								)}
+								{t(
+									isContinueRetry
+										? "appBuilder.chat.continue"
+										: "appBuilder.chat.retry",
+								)}
 							</Button>
 						) : null}
 					</div>
@@ -598,6 +617,10 @@ function turnErrorText(error: TurnErrorData, t: Translate): string {
 	// The run deadline of the server (55 min). The work stays, so the sentence asks for Continue.
 	if (error.code === "turn_timeout") {
 		return t("appBuilder.chat.errors.turnTimeout");
+	}
+	// The harness step cap. The work stays in a wip commit, so the sentence asks for Continue.
+	if (error.code === TURN_LIMIT_ERROR_CODE) {
+		return t("appBuilder.chat.errors.turnLimit");
 	}
 	// A stall is our watchdog, not the provider: `errors.ai.timeout` blames the provider.
 	if (error.code === builderTurnStatusSchema.enum.stalled) {

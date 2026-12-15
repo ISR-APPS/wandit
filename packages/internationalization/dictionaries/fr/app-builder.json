@@ -790,6 +790,8 @@
 		"dictate": "Dicter",
 		"turnError": "L'opération s'est arrêtée : {message}",
 		"retry": "Réessayer",
+		"continue": "Continuer",
+		"continueMessage": "Continue à partir de là où tu t'es arrêté.",
 		"reconnect": "Se reconnecter",
 		"stopped": "Arrêté",
 		"compaction": {
@@ -816,6 +818,7 @@
 			"noCredits": "Vous n'avez plus de crédits pour cette opération.",
 			"projectCap": "Ce projet a atteint son plafond de crédits.",
 			"turnTimeout": "Ce build a duré 55 minutes, il s'est donc arrêté. Vos modifications sont enregistrées. Envoyez Continuer pour reprendre.",
+			"turnLimit": "Ce build a atteint la limite d'étapes. Vos modifications sont enregistrées. Cliquez sur Continuer pour terminer.",
 			"dailyCap": "Vous avez atteint la limite d'IA du jour. Elle se réinitialise à 00:00 UTC.",
 			"memberLimit": "Vous avez atteint votre limite mensuelle de crédits pour cet espace de travail. Demandez à un administrateur de l'augmenter.",
 			"tooManyTurns": "Trop d'opérations s'exécutent en même temps. Attendez que l'une d'elles se termine.",

@@ -15,6 +15,7 @@ import {
 	renderSkillMd,
 	toV2AdsText,
 	toV2FormRule,
+	toV2MotionRule,
 	toV2ThemeLine,
 } from "../../../../../scripts/export-world-skills";
 
@@ -115,6 +116,25 @@ describe("toV2ThemeLine", () => {
 	});
 });
 
+describe("toV2MotionRule", () => {
+	it("rewrites GSAP, ScrollTrigger, CDN, and DEMO-LAWS phrasing to V2 Reveal and CSS", () => {
+		const doc = [
+			"## Motion identity (GSAP 3 + ScrollTrigger from a CDN; native scroll)",
+			"Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches).",
+			"All motion gated per DEMO-LAWS; gsap.set only for hiding. If the CDN fails, content stays visible.",
+			"## Ban list (with the global ban list)",
+		].join("\n");
+
+		const out = toV2MotionRule("atelier", doc);
+		expect(out).toContain("V2 motion note:");
+		expect(out).toContain("~/shared/ui/reveal");
+		expect(out).not.toContain("window.gsap");
+		expect(out).not.toContain("DEMO-LAWS");
+		expect(out).not.toContain("global ban list");
+		expect(out).not.toContain("If the CDN fails");
+	});
+});
+
 describe("toV2AdsText", () => {
 	it.each([
 		[
@@ -148,6 +168,16 @@ describe("exportSkills", () => {
 				"wandit:lead",
 			);
 		}
+	});
+
+	it("preserves hand-written skills including darijadz during stale-folder cleanup", () => {
+		const dir = makeTempDir();
+		mkdirSync(join(dir, "darijadz"), { recursive: true });
+		writeFileSync(join(dir, "darijadz", "SKILL.md"), "# DarijaDZ\n");
+
+		exportSkills(dir);
+
+		expect(existsSync(join(dir, "darijadz", "SKILL.md"))).toBe(true);
 	});
 
 	it("writes one SKILL.md per world with name and description front matter", () => {

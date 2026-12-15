@@ -59,7 +59,7 @@ Shared clamps as in Visual signatures; Amiri titles wrap at most twice, then dro
 
 6. SIGNATURE ART & COMPONENTS
 
-Blush orbs are the world's atmosphere — position them at section corners like powder dusted on paper, two minimum, four maximum, always behind content. Lash-tick halos are the world's numbering system: steps in "le rituel", section indices, ranking in bundles — every structural numeral is haloed. The shine sweep is implemented as an overflow-hidden mask over each product image with a translating gradient band, fired once by ScrollTrigger on first reveal.
+Blush orbs are the world's atmosphere — position them at section corners like powder dusted on paper, two minimum, four maximum, always behind content. Lash-tick halos are the world's numbering system: steps in "le rituel", section indices, ranking in bundles — every structural numeral is haloed. The shine sweep is implemented as an overflow-hidden mask over each product image with a translating gradient band, fired once by IntersectionObserver (<Reveal>) on first reveal.
 
 Supporting cast: the primary CTA is a rose pill (999px radius, ivory text, 54px min-height, full-width on mobile) — "Je commande — paiement à la livraison"; secondary actions are rosewood text links with 1px gold underline offset 4px. The offer lives on a carte — an ivory #FFFDFB panel with a 1px gold hairline frame inset 8px, square corners, product name in display, price caption, one line of what's included. Chips are powder pills with rosewood text ("Livraison 48h", "Paiement à la livraison"). Dividers: a centered 1px gold rule, max-width 96px, with a single 4px rosewood dot at center. Review cards: ivory, square-cornered, the reviewer's initial in a lash-tick halo.
 
@@ -123,3 +123,5 @@ Generic slop: purple-blue gradients, glassmorphism, emoji as design, Poppins-eve
 - Cils de Fée (beauty & cosmetics, lash serum, Arabic RTL): The Muse Stack hero — Amiri name, price caption, CTA above the fold — then LE RITUEL mirrored RTL with halos, before-after spread (١٤ يوم), courrier with Algerian cities, bundle-offers (شهر / شهرين / ثلاثة), Le Rituel d'Achat wizard in Arabic, trust-footer. Almarai body at 1.8 line-height; sweeps mirrored; halo ticks unmirrored.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

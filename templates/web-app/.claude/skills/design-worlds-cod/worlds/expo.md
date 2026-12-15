@@ -203,7 +203,7 @@ flat and stable. The ONE signature moment: energy-label arrows GROW from the rea
 to full width (0.5s each, 80ms stagger, once) when the fiche énergie enters. Shelf-tag
 prices fade in complete (no count-ups — retail prices don't perform). The socket-join cord
 draws its short path once (0.4s) as the join scrolls into view. NO loops, no parallax, no
-pulses, no overshoot. Reduced-motion: all static, labels full, cord connected. gsap.set
+pulses, no overshoot. Reduced-motion: all static, labels full, cord connected. <Reveal> / JS state
 only; the page reads perfectly without JS.
 
 12. BAN LIST
@@ -255,3 +255,5 @@ before-after.
   respected.
 These show the range. NEVER copy one — remix their choices or invent a new variation in the
 same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

@@ -75,7 +75,9 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - SOCIAL PROOF LAW: exactly ONE static client quote per page, opened by the 3px brass bar, attributed to a role and a sector rather than a portrait. No carousels, no logo walls.
 
 ## Motion identity — DOSSIER SLIDE
-Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Only gsap.set hides — no hidden state in CSS. With the CDN dead the page is a complete document.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate everything on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Only <Reveal> / JS state hides — no hidden state in CSS. With JS off or reduced motion the page is a complete document.
 - THE AXIS LAW: entrances travel on X only — paper slides in a drawer, content never rises from below. Left-column elements from x −26 to −36, right-rail from x +26 to +34. Below 1025px every positive ENTRANCE offset flips negative and scales to 0.62, so a narrow viewport can never be pushed sideways; the showpiece's own forward slide is exempt because it is scoped to ≥981px, where the right column still exists.
 - Easing power2.inOut, 0.75–0.95s, stagger 0.05–0.10s: slow in, slow out, a drawer on runners. Deliberately NOT grille's expo.out snap against a visible column grid: cabinet is symmetric, unhurried, grid-free.
 - The hero plays one timeline with −0.45s to −0.75s overlaps: eyebrow, letterhead, statement, drawer, lead, buttons, nameplate, clause (rule drawing scaleX 0→1 over 0.7s), meta, rail tabs at 0.06s stagger. Clause rows slide in and their em-dash rules draw left to right at 0.7s; numerals arrive with their row and never count up.
@@ -84,7 +86,7 @@ Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers
 - MOBILE (≤980px): no pin. The drawer stays a compact index of five files, the panels follow in flow separated by 1px brass rules, each sliding in on x; tapping a file scrolls to it. The stacking CSS is scoped to (min-width: 981px) so a phone never receives it.
 - REDUCED MOTION / NO JS: the drawer is composed OPEN — index left, all five panels legible right. A designed still, never a blank.
 
-## Ban list (the global ban list applies in full; in addition)
+## Ban list
 1. PUPITRE's footnote system (superscript numerals with footnotes over a short rule), its thin-thick-thin Oxford double-rule frames, and its wax-seal / crest medallion — BY NAME. Cabinet has one rule weight and no seal.
 2. ORFÈVRE's gold hairline SVG engravings that draw themselves on scroll, its filigree corner flourishes, its gold-leaf page-edge line — BY NAME. Cabinet's brass objects are FILLED and arrive by sliding; strokeDashoffset draw-on of metal is orfèvre's.
 3. CAPITALE's navy-duotone photography plates, its giant serif pull-figure over a hairline base rule, its 01→05 index spine filling as sections pass — BY NAME. One proximity is real: cabinet's showpiece rail IS a 01→05 column advancing as the pin scrubs — defensible only as folder CARDS with tab geometry whose brass tab fills on the current file, never a hairline spine with a progress rule running down it. Figures obey a ceiling: never above clamp(2rem, 3.4vw, 2.9rem), never anchoring a section, always inside a clause row, a ledger row or a fact column.

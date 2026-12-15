@@ -12,7 +12,7 @@
 		"build": "vite build",
 		"preview": "vite preview",
 		"typecheck": "tsc6 --noEmit && node scripts/check-effects.mjs && node scripts/check-theme.mjs",
-		"lint": "biome check --error-on-warnings .",
+		"lint": "biome check --write --error-on-warnings .",
 		"pack": "node scripts/pack.mjs",
 		"smoke": "node scripts/smoke.mjs"
 	},

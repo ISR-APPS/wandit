@@ -108,7 +108,7 @@ Refused blocks:
 
 11. MOTION IDENTITY
 
-Balloon float: entrances scale from 0.94 to 1 with fade, sine.out, 0.5s, stagger 0.08s — everything settles like a balloon reaching the ceiling, NEVER bouncing (no overshoot, no elastic, no back easing; guimauve owns bounce). Decorative clouds drift horizontally in 30 to 45s linear loops at whisper opacity. THE signature moment: when a how-it-works step enters, its balloon numeral floats up 12px into place while its string sways 3 degrees twice (sine.inOut, 1.2s total) — only the numerals get this, once each. The toy-button press is :active CSS (translateY 3px), not GSAP. Reduced motion: all visible, clouds static, no sway. Banned: bounce/overshoot, spin, confetti bursts, parallax, pinned scenes, marquees.
+Balloon float: entrances scale from 0.94 to 1 with fade, sine.out, 0.5s, stagger 0.08s — everything settles like a balloon reaching the ceiling, NEVER bouncing (no overshoot, no elastic, no back easing; guimauve owns bounce). Decorative clouds drift horizontally in 30 to 45s linear loops at whisper opacity. THE signature moment: when a how-it-works step enters, its balloon numeral floats up 12px into place while its string sways 3 degrees twice (sine.inOut, 1.2s total) — only the numerals get this, once each. The toy-button press is :active CSS (translateY 3px), not CSS / <Reveal>. Reduced motion: all visible, clouds static, no sway. Banned: bounce/overshoot, spin, confetti bursts, parallax, pinned scenes, marquees.
 
 12. BAN LIST
 
@@ -128,3 +128,5 @@ House temptations: no rainbow (three candies max, one dominant); no red urgency 
 - "Tapis d'Éveil Nour" — kids & baby. Cloud stage hero (butter dominant) but text-leading with photo low — proving the same menu item can invert; how-it-works-steps (4 balloons, the maximum), benefits-icons, video-testimonial, price-anchor, guarantee-seal, order-steps, faq, trust-footer; three balloons wizard. Mood: floor-time festival, safety-first captions.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

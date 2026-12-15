@@ -72,7 +72,9 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE — compose 4–6 of the gestes below (2, 3, 5–11), never two adjacent alike; la citation nue is the ONLY permitted form of social proof.
 
 ## Motion identity — ROOM WALK
-Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by gsap.set only; CSS never hides content.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate everything on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by <Reveal> / JS state only; CSS never hides content.
 - Easing: power1.inOut everywhere; CSS transitions .32s cubic-bezier(.4,0,.2,1). Durations 1.4–1.6s. Nothing bounces, snaps or overshoots.
 - Entrances (measured): blocks lift from y:26, opacity 0, 1.5s, trigger "top 88%", stagger .1s in a group. Apertures lift from y:34 over 1.6s while the IMAGE INSIDE pans laterally from x:-2.2% to 0 at a fixed scale(1.045) — a walk in, never a zoom, never a Ken-Burns drift (GÉNÉRIQUE's). Plinths land last: y:14, opacity 0, 1.1s, delay .18s. Glyphs fade at .9s, stagger .07s.
 - THE SHOWPIECE — L'INDEX DES PIÈCES (one per page): a pinned stage of 4–6 stops, index list left (4 of 12), square aperture right (8 of 12). Beats in timeline units: HOLD .72, WALK .28 — three quarters of every stop is a still room. On each walk the outgoing photograph goes to x:-4% and fades to 0 while the incoming enters from x:5% (power1.inOut, fixed scale, no zoom); the shared plinth's key and value are REWRITTEN at the midpoint with a .3s fade — one plinth updating, never five printing over each other; the numeral advances with a y:12 lift; the active row inks and its stone hairline fills 0→100%. Beneath the list: a 2px stone rail scrubbing with the scene, then the level's 1px floorplan, the visited room filling stone/16%. Pin length innerHeight × 3.2 desktop, × 2.4 below 760px; scrub .6; pin starts at top top+= max(78, min(130, (innerHeight − stageHeight)/2)) so the header never crops the numeral. Start and end are FUNCTIONS re-measured on every refresh (invalidateOnRefresh): a rotate or a late reflow must never leave a stale pin.
@@ -80,7 +82,7 @@ Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers
 - Hover / focus parity: aperture frames deepen from ink/10% to ink/18%; plinths lift 2px; links swap their baseline to the warm thread; index rows ink. Every hover state repeats on :focus-visible (2px warm outline, offset 3px).
 - Reduced motion / no JS: the showpiece is a composed PLANCHE — the numbered index inked, the rooms in a 2-up grid of framed apertures each carrying its plinth.
 
-## Ban list (adds to the global ban list)
+## Ban list
 - MATIÈRE — the closest boundary in the registry — by name: her arch-only geometry and arch-topped frames, her drawn room miniatures lit from inside, her material-swatch cabinet that retints the page, her 4% plaster grain, her warm double-ground with its ONE inverted interlude. MAISON is the photographic, cool half of the same trade: zero arches, zero drawn rooms, zero grain, zero retinting, greige A/B only, no dark interlude.
 - ÉCRIN's floating letter-spaced micro-caps on bare ground, her centred plumb line, her roman numerals. WABI's sumi-e brush stroke, vertical writing-mode labels and off-centre ma composition.
 - CATALOGUE's product-on-seamless-plinth photography with its hard contact shadow and her SKU captions (RÉF, matière, prix): MAISON's plinths carry rooms, not references.

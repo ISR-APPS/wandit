@@ -128,7 +128,7 @@ Refused blocks:
 
 11. MOTION IDENTITY
 
-Rev and settle. Entrances: x:±24 slides (direction-aware, sign flips in RTL), power4.out, 0.35s, staggered 0.08s. The signature moment — once per page: the HERO gauge revs from zero to its value on load (needle sweep 0.9s power4.out, mono value counting in sync). Other gauges sweep when their cluster enters view, staggered 0.12s, never re-triggering. Rocker switches tip in 0.15s with a single mechanical settle (no bounce). Struck prices draw their red line 0.3s on entry. NOTHING overshoots — needles stop dead at their value; no elastic, no back.out, no wobble. No loops except a 2s subtle pulse on the red-line zone of a maxed stock gauge. All motion gated on gsap + ScrollTrigger + no prefers-reduced-motion; reduced-motion shows needles parked at their values, page fully readable.
+Rev and settle. Entrances: x:±24 slides (direction-aware, sign flips in RTL), power4.out, 0.35s, staggered 0.08s. The signature moment — once per page: the HERO gauge revs from zero to its value on load (needle sweep 0.9s power4.out, mono value counting in sync). Other gauges sweep when their cluster enters view, staggered 0.12s, never re-triggering. Rocker switches tip in 0.15s with a single mechanical settle (no bounce). Struck prices draw their red line 0.3s on entry. NOTHING overshoots — needles stop dead at their value; no elastic, no back.out, no wobble. No loops except a 2s subtle pulse on the red-line zone of a maxed stock gauge. all motion respects prefers-reduced-motion; reduced-motion shows needles parked at their values, page fully readable.
 
 12. BAN LIST
 
@@ -144,3 +144,5 @@ Generic slop: purple-blue gradients, glassmorphism, emoji as design, Poppins-eve
 - "Nuit Blanche" — electronics & gadgets, a rechargeable work light. Ignition Story Hook hero; stats-band (lumens gauge, autonomie gauge), benefits-icons, photo-reviews, stock-urgency gauge, bundle duo via rocker, price-anchor, faq, trust-footer; Two-Stage Ignition form. Mood: the bay at midnight. Emphasis: light itself photographed as the subject — the red garage cut by one white beam.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

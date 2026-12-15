@@ -69,8 +69,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FIXED CLOSING: LA CONVOCATION — a contact split (club facts column + sliced-corner form panel) — then the monument footer: the wordmark at clamp(3.4rem, 12.2vw, 11rem), white-space: nowrap, centered, cropped at its baseline by the volt rule (wrapper overflow: hidden, inner translateY(.16em)), small print below.
 - FREE MIDDLE (compose 3–5 from this vocabulary, never two adjacent alike): l'échauffement (away-white statement section) · la composition (staggered discipline/squad cards) · the scrub showpiece (la montée family, below) · la feuille de match (timetable/fixture table) · le vestiaire (offers as kits) · le tifo (chant interlude — only if the page's chant is not already spent).
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs UMD)
-THE GOVERNING LAW: every hidden state is set via gsap.set, NEVER in CSS. Gate the whole motion block on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Scripts dead → a complete, composed, fully readable page.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+THE GOVERNING LAW: every hidden state is set via <Reveal> / JS state, NEVER in CSS. Gate the whole motion block on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Scripts dead → a complete, composed, fully readable page.
 - The personality is DIAGONAL LAUNCHES: everything enters fast ALONG the site angle — from (−96px, +12px) or the mirrored (+96px, −12px), always dy = dx × tan(angle). power4.out, 0.45–0.7s, staggers 60–90ms. Nothing fades in place, nothing rises vertically, nothing drifts.
 - Numerals SLAM: from (−140px, +17px) with scaleX 1.05→1, 0.55s power4.out, landing ~80ms before their section's rows.
 - Counters are stepped like a scoreboard: numeric tweens snap to integers; in the showpiece they are scrub-bound, elsewhere they run once on entry (~0.9s).
@@ -79,7 +81,7 @@ THE GOVERNING LAW: every hidden state is set via gsap.set, NEVER in CSS. Gate th
 - BANNED MOTION: bounce/elastic/back overshoot, rotation (beyond the fixed static skews and wedge construction), parallax drift, fades longer than 0.8s, blur or filter transitions.
 - Reduced motion: the final composed page — counters at final values, chant complete at full weight, every row placed. The cut geometry does the talking.
 
-## Maillot ban list (adds to the global ban list)
+## Maillot ban list (adds to standard anti-slop rules)
 1. Hazard-stripe 45° bands, stencil spray-edge caps, bolted steel plates — that is CHANTIER's language. Maillot's diagonal exists ONLY as cuts, corner slices, skews and wedges at the site angle — never as striped bands.
 2. Hard black offset shadows, 3–4px ink borders, clashing rotated price-chips — that is BLOC's language. Maillot borders are 1px hairlines; prices sit in Saira, unboxed.
 3. Fit-to-viewport headlines and poster-color section rotation — that is AFFICHE's language. Maillot owns exactly two grounds: night and away white.

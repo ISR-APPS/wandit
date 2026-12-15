@@ -82,7 +82,14 @@
 			"Bash(nc *)",
 			"Bash(ncat *)",
 			"Bash(docker *)",
-			"Bash(pnpm approve-builds*)"
+			"Bash(pnpm approve-builds*)",
+			"Bash(pnpm run build*)",
+			"Bash(pnpm build*)",
+			"Bash(vite build*)",
+			"Bash(pnpm exec vite build*)",
+			"Bash(npx vite build*)",
+			"Bash(pnpm run smoke*)",
+			"Bash(pnpm smoke*)"
 		]
 	},
 	"hooks": {

@@ -77,7 +77,9 @@ PHOTOGRAPHY IS THE ONLY IMAGERY — no illustration, no icons, no drawn scenes. 
 - FREE MIDDLE — compose 3–5, never two adjacent alike: LE CONSTAT · LES NUMÉROS · LA BANDE DES CHIFFRES · LA VOIX · LE TROMBINOSCOPE SANS VISAGES · LE PROTOCOLE · LA BANDE PHOTO (a 3:1 documentary band with its baseline rule and caption).
 
 ## Motion identity — HEARTBEAT COUNT
-GOVERNING LAW: every hidden state is set in JS via gsap.set, never in CSS. Gate the whole block on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). With the CDN dead or motion reduced the page is complete: meters at their real widths, counters at their real values, ladder amounts in accent, the pledge card fully assembled.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: every hidden state is set in JS via <Reveal> / JS state, never in CSS. Gate the whole block on (!matchMedia('(prefers-reduced-motion: reduce)').matches). With JS off or reduced motion or motion reduced the page is complete: meters at their real widths, counters at their real values, ladder amounts in accent, the pledge card fully assembled.
 - ENTRANCE GRAMMAR, everywhere: opacity 0→1, y 18→0, 0.8s, power2.out, stagger 0.07 within a section, start "top 82%". Nothing else moves — no parallax, no rotation, no marquee, no loop. THE MASTHEAD lifts alone, a beat early: y 26→0, 1.05s, power3.out, delay 0.08 on load, untriggered.
 - THE COUNT: every meter fills and counts on entrance (start "top 86%"): the fill tweens scaleX 0→1 over 1.05s power2.out from a left origin while a proxy ramps the numeral over the same 1.05s, reformatted with narrow no-break spaces on each update. At landing the numeral takes ONE pulse — scale 1→1.045 over 0.14s power2.out, back to 1 over 0.2s power2.inOut, origin left. That beat is the heartbeat: once per number, never repeated.
 - HOVER: colour-only transitions at 0.16–0.18s. No lift, no scale.

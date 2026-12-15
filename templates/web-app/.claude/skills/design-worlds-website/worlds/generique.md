@@ -87,8 +87,10 @@ GÉNÉRIQUE is a PHOTOGRAPHIC world. Production builds use client photography or
   · LA PELLICULE — a strip of 3–4 framed 21:9 stills with captions, laid as an off-set filmstrip (never a uniform grid).
 - RHYTHM: section padding clamp(6rem, 14vh, 10rem); content column max 1200px; text measures max 52ch; full-bleeds bleed edge to edge. Sections CUT — the ground alternation is the only transition.
 
-## Motion identity (GSAP 3 + ScrollTrigger, cdnjs UMD)
-GOVERNING LAW: gate ALL motion on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states are set ONLY by gsap.set — never opacity:0 in CSS. JS dead = a complete, lit, composed page.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: gate ALL motion on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states are set ONLY by <Reveal> / JS state — never opacity:0 in CSS. JS dead = a complete, lit, composed page.
 - PERSONALITY: cinematic slow drifts + Ken-Burns scrubs. Nothing on this page moves fast: minimum tween 0.9s (hovers 0.25–0.4s exempt); easings power2.out for entrances, power2.inOut for bar moves and crossfades, sine.inOut for drifts, ease:'none' on scrubs (scrub: 1). Overshoot, elastic and bounce easings NEVER.
 - ENTRANCES: fade-through-black — text groups rise ≤30px over 1.2–1.6s with 120–180ms staggers; framed stills develop inside their bars (inner layer autoAlpha 0 → 1, scale 1.08 → 1, 1.8s); the hero name settles its letter-spacing from +0.3em to its resting track over 1.6s.
 - DRIFTS: every full-bleed breathes — scale 1 ↔ 1.07, 14–22s, sine.inOut, yoyo, infinite. The drift never pauses on hover.

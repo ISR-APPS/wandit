@@ -75,7 +75,9 @@ Drawn art and photography coexist here because the drawn part is STRUCTURE, not 
 - Below 900px a stacked title column becomes a two-column head — h2 left, paragraph right — never a half-empty band.
 
 ## Motion identity — CALM PULSE
-- Gate everything on `(window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches)`. Hidden states exist ONLY in `gsap.set()`; with JS dead the page is complete and readable.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+- Gate everything on `(!matchMedia('(prefers-reduced-motion: reduce)').matches)`. Hidden states exist ONLY in `<Reveal>`; with JS dead the page is complete and readable.
 - Entrances: `opacity 0 → 1, y 12–14 → 0, 0.6s power2.out`, stagger 0.075s, `start: "top 88%"`, `once: true`. The hero runs one timeline with a 0.12s delay; its photograph fades over 0.85s from y+18. Nothing scales, slides sideways or overshoots — power and sine families only.
 - The vitals lines draw on entry: strokeDasharray = path length, 1.5s power1.inOut.
 - THE SHOWPIECE (one per page): the vitals line drawing across the counted band, `scrub: 0.6`, pinned above 900px for `+=110%` from `start: "top 66px"` — the sticky header's height; at `top top` the band's own label hides behind the header for the whole scrub. At each QRS complex a fact lands: the block lifts from 14% opacity to 1 and its number counts up from 0 (0.7s power1.out, thousands separated by a space) at `0.35 + i × 0.92` on a 4.5s timeline. Below 900px there is no pin and no pinned time to spend: `start "top 82%", end "bottom 92%"`, stagger COMPRESSED to `0.3 + i × 0.5` so the last figure is true by 56% of the range, before the band is fully on screen. The final numbers are in the HTML; the animation only replaces them while it runs.
@@ -83,7 +85,7 @@ Drawn art and photography coexist here because the drawn part is STRUCTURE, not 
 - Hover: 0.18–0.24s. Card ticks grow, register rows fill white, chips take a teal border, links a teal underline. Every hover has a keyboard twin (`:focus-within`, `:focus-visible` at 2px teal with 3px offset).
 - Reduced motion: no timeline runs; traces fully drawn, counted facts at full opacity with their real numbers, the page simply still. That still page must be publishable as-is.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - CLAIR's soft-shadow floating cards, duotone spot illustrations and pill-tab feature switcher — SERMENT's cards are flat, hairlined and ticked.
 - ECLAT's warm golden grade, photo-orbit statement, capsule glyph-badges and 28–48px deep-rounded photo masks.
 - VERRE's frosted glass panes, prism orbs and ticker pills. No backdrop-blur surface except the 6px on the sticky header.

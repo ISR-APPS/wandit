@@ -68,14 +68,16 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: the asymmetric lead (lead paragraph columns 1–7, fact stack columns 9–12) · index rows (numbered full-width rows: n° col 1, title cols 2–5, description cols 6–9, tabular meta cols 10–12, hairlines between) · the staggered case grid (two card columns, the right column dropped by 5–7rem — l'escalier) · the method quartet (4 columns of 3, each opening with its own full-strength rule) · the figure column (a stack of hero-scale numbers with grey captions) · THE RASTER SHOWPIECE (below — mandatory, one per page).
 
 ## Motion identity
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 - Personality: AXIS-LOCKED SLIDES — x only, expo.out. Nothing ever enters from above or below; nothing floats, drifts, parallaxes, rotates or bounces. The page moves like a compositor sliding type into a chase.
 - Entrances: from x −24 to −48px with autoAlpha, duration 0.55–0.8s, expo.out, staggers 60–90ms within a group. The hero plays once on load; everything else on enter at 88% viewport, once.
 - Hovers: 0.18s x-indents (+4 to +8px) and rule-darkening; always with :focus-visible parity. No scale, no shadow, no color inventions.
 - THE SHOWPIECE — "le raster" (scroll-scrubbed, pinned on desktop): an empty region of the grid assembles. First the region's own rules draw in (verticals scaleY from 0, transform-origin top; horizontals scaleX from 0, origin left; ease none), then content blocks snap into cells one at a time (x from −70, autoAlpha, expo.out, sequenced ~0.25 apart on the scrub), and finally the page's single red circle travels into its reserved empty cell and docks, scaled to ~0.8 of the cell — the composition's full stop. Scrub 1, pin length +=1800–2000px. Kin variants (client-owned): the agenda assembling into a time grid, figures sliding into a totals column, a 12-column layout re-snapping to 6 then 3, the circle traveling a top rule as a clock. All are "content snapping to a visible grid"; anything else is another world's showpiece.
 - Mobile: no pinning; the raster stacks and each cell slides in on enter (x −24, once); the circle stays absolute in the hero.
-- Reduced motion / JS dead: the full page is a composed still — CSS never hides anything (only gsap.set/fromTo may), the raster renders fully assembled, the circle rests at its hero position.
+- Reduced motion / JS dead: the full page is a composed still — CSS never hides anything (only <Reveal> / JS state/fromTo may), the raster renders fully assembled, the circle rests at its hero position.
 
-## Ban list (adds to the global ban list)
+## Ban list
 - Dark grounds, machine-telemetry voice (SYS.STATUS, FILE 001, coordinate captions), outline/stroked display type, mix-blend-mode difference chrome, ghost numerals overflowing columns, rotated crossing marquees, parenthesized chapter numbers — all of that is CINÉTIQUE's language, the dark swiss; GRILLE never touches it.
 - Graph-paper/drafting-paper grounds, dimension lines with arrowheads, title-block cartouches, red-pencil markups — GABARIT's drawing board. GRILLE's lines are LAYOUT rules, never paper texture and never measurement.
 - Viewport-scale words-as-layout (15–25vw titles), black/white section inversion flips, thick underline slabs — MANIFESTE's moves.

@@ -206,8 +206,7 @@ RTL), 0.8s, power1.out, staggered 90ms. The ONE signature moment: a single silk-
 edge sways — rotate 1.5deg about its top, once, 1.2s, sine.inOut — as it enters the
 viewport; every other fold is still. Clasp CTAs close in 0.18s on press. No loops, no
 parallax, no overshoot, no shine sweeps (rimel's), no Ken-Burns. Under
-prefers-reduced-motion: everything static and visible, the clasp closes instantly. All
-motion gated on gsap + ScrollTrigger presence; the page reads perfectly without JavaScript.
+prefers-reduced-motion: everything static and visible, the clasp closes instantly. all motion respects prefers-reduced-motion; the page reads perfectly without JavaScript.
 
 12. BAN LIST
 
@@ -254,3 +253,5 @@ comparison-table, before-after.
   fold. Mood: opening night, hushed.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
