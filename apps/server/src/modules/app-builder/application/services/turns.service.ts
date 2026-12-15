@@ -500,6 +500,20 @@ export class TurnsService {
 				harness,
 				model,
 			);
+			// A fix turn can pause on an approval or question card. Carry the fix target
+			// forward when the user approves or answers, never when the user denies approval.
+			const inheritedSecurityFix =
+				body.securityFix === undefined &&
+				waitingTurn !== null &&
+				body.approval?.approved !== false
+					? (() => {
+							const parsed = builderTurnSpecSchema
+								.pick({ securityFix: true })
+								.safeParse(waitingTurn.spec);
+							return parsed.success ? parsed.data.securityFix : undefined;
+						})()
+					: undefined;
+			const securityFix = body.securityFix ?? inheritedSecurityFix;
 			const spec: BuilderTurnSpec = {
 				action: body.action,
 				answers: body.answers ?? [],
@@ -508,6 +522,7 @@ export class TurnsService {
 				composer: body.composer ?? null,
 				message: body.message,
 				mode,
+				...(securityFix === undefined ? {} : { securityFix }),
 				targets: body.targets ?? [],
 				thinking: body.thinking ?? "balanced",
 			};

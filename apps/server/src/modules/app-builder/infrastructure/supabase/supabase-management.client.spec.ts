@@ -504,12 +504,18 @@ describe("SupabaseManagementClient.updateAuthConfig", () => {
 		expect(fixture.requests[0]?.url).toBe(
 			`https://api.supabase.com/v1/projects/${REF}/config/auth`,
 		);
-		// No sender means no SMTP field at all.
+		// No sender means no SMTP field at all, while baseline auth hardening stays on.
 		expect(JSON.parse(fixture.requests[0]?.body ?? "null")).toEqual({
 			site_url: "https://preview.example",
 			uri_allow_list: "https://a,https://b",
 			external_email_enabled: true,
+			external_anonymous_users_enabled: false,
 			mailer_autoconfirm: true,
+			mailer_otp_exp: 3600,
+			mailer_secure_email_change_enabled: true,
+			password_min_length: 8,
+			refresh_token_rotation_enabled: true,
+			security_manual_linking_enabled: false,
 		});
 	});
 
@@ -529,7 +535,13 @@ describe("SupabaseManagementClient.updateAuthConfig", () => {
 		// limits as numbers; a wrong type answers 400.
 		expect(JSON.parse(fixture.requests[0]?.body ?? "null")).toEqual({
 			external_email_enabled: true,
+			external_anonymous_users_enabled: false,
 			mailer_autoconfirm: false,
+			mailer_otp_exp: 3600,
+			mailer_secure_email_change_enabled: true,
+			password_min_length: 8,
+			refresh_token_rotation_enabled: true,
+			security_manual_linking_enabled: false,
 			smtp_admin_email: "no-reply@auth.example",
 			smtp_host: "smtp.resend.com",
 			smtp_port: "465",
@@ -545,7 +557,6 @@ describe("SupabaseManagementClient.updateAuthConfig", () => {
 			mailer_subjects_email_change: textWithNoAction,
 			mailer_templates_email_change_content: textWithNoAction,
 			rate_limit_email_sent: 100,
-			mailer_otp_exp: 3600,
 			mailer_otp_length: 6,
 		});
 	});

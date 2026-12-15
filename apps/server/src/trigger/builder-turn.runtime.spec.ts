@@ -755,6 +755,10 @@ function makeWorld(over?: {
 	const securityScans: Parameters<
 		BuilderTurnDeps["securityScan"]["insert"]
 	>[0][] = [];
+	/** Every `markFindingsFixed` call a security-fix turn made, in call order. */
+	const securityFixes: Parameters<
+		BuilderTurnDeps["securityScan"]["markFindingsFixed"]
+	>[0][] = [];
 	metering.monthlySpend = over?.monthlySpend ?? 0;
 
 	const commitDeps: CommitTurnDeps = {
@@ -936,6 +940,10 @@ function makeWorld(over?: {
 			insert: async (scan) => {
 				securityScans.push(scan);
 			},
+			markFindingsFixed: async (markInput) => {
+				securityFixes.push(markInput);
+				return true;
+			},
 			readAdvisors: null,
 			readSkillFiles: async () => [],
 		},
@@ -971,6 +979,7 @@ function makeWorld(over?: {
 		callOrder,
 		chatBindings,
 		sandboxes,
+		securityFixes,
 		securityScans,
 		sessions,
 		stream,
@@ -4753,6 +4762,38 @@ describe("runBuilderTurn", () => {
 			world.stream.eventsOf(TURN_ID).map((event) => event.data),
 		).toContainEqual(card);
 		expect(world.inserted[0]?.input.parts).toContainEqual(card);
+	});
+
+	it("marks targeted security findings fixed when a security-fix build turn succeeds", async () => {
+		const world = makeWorld();
+		world.harness.events = happyEvents();
+		const scanId = "00000000-0000-4000-8000-000000000099";
+		world.turns.row = fakeTurnRow({
+			spec: {
+				attachments: [],
+				composer: null,
+				message: "Fix these security problems.",
+				mode: "build",
+				securityFix: {
+					findingIds: ["dependency:1", "code:fp-1"],
+					scanId,
+				},
+			},
+		});
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		expect(world.securityFixes).toEqual([
+			{
+				findingIds: ["dependency:1", "code:fp-1"],
+				fixedAt: expect.any(String),
+				projectId: PROJECT_ID,
+				scanId,
+				turnId: TURN_ID,
+			},
+		]);
 	});
 
 	it("continues a plan card with the typed changes and picked elements as the present_plan result", async () => {

@@ -106,6 +106,8 @@ export function databaseFindingsOf(
 	return findings.map((finding) => ({
 		detail: cutText(finding.detail, SECURITY_FINDING_TEXT_MAX),
 		fix: "",
+		fixedAt: null,
+		fixedByTurnId: null,
 		id: cutText(
 			`database:${finding.lintId}:${finding.table ?? "-"}`,
 			FINDING_ID_MAX,
@@ -170,6 +172,8 @@ export function dependencyFindingsOf(
 						`Upgrade ${advisory.module_name} to ${advisory.patched_versions}.`,
 						SECURITY_FINDING_TEXT_MAX,
 					),
+					fixedAt: null,
+					fixedByTurnId: null,
 					id: cutText(`dependency:${advisory.id}`, FINDING_ID_MAX),
 					location: cutText(
 						shipped === undefined
@@ -238,6 +242,8 @@ function codeFindingOf(
 	const sink = record.trace[record.trace.length - 1];
 	const common = {
 		detail: cutText(record.description, SECURITY_FINDING_TEXT_MAX),
+		fixedAt: null,
+		fixedByTurnId: null,
 		id: cutText(`code:${record.fingerprint}`, FINDING_ID_MAX),
 		location:
 			sink === undefined
@@ -315,6 +321,41 @@ export function securityScanCountsOf(
 		}
 	}
 	return counts;
+}
+
+/**
+ * Marks open findings whose ids match `findingIds` as fixed by `turnId` at
+ * `fixedAt`. Already-fixed findings stay untouched, so a repeat call is a
+ * no-op (`updated: false`).
+ */
+export function markReportFindingsFixed(
+	report: SecurityScanReport,
+	input: {
+		/** Finding ids from `report.findings[*].id` targeted by the fix turn. */
+		findingIds: readonly string[];
+		/** Builder turn id that completed the fix. */
+		turnId: string;
+		/** ISO 8601 timestamp when the fix turn succeeded. */
+		fixedAt: string;
+	},
+): { report: SecurityScanReport; updated: boolean } {
+	const targetIds = new Set(input.findingIds);
+	let updated = false;
+	const findings = report.findings.map((finding) => {
+		if (!targetIds.has(finding.id) || finding.fixedAt !== null) {
+			return finding;
+		}
+		updated = true;
+		return {
+			...finding,
+			fixedAt: input.fixedAt,
+			fixedByTurnId: input.turnId,
+		};
+	});
+	return {
+		report: updated ? { ...report, findings } : report,
+		updated,
+	};
 }
 
 /** 0 for `critical` up to 4 for `info`; a `needs_review` finding (no severity) sorts last. */

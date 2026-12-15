@@ -118,6 +118,7 @@ function renderView(
 				onSelectCodeFile: vi.fn(),
 				isTurnRunning: false,
 				canSendTurn: false,
+				fixingSecurityScan: null,
 				onRunSecurityScan: () => {},
 				onAskSecurityFix: () => {},
 				githubUpdate: { isUpdating: false, onUpdate: () => {} },

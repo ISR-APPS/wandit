@@ -17,6 +17,7 @@ import {
 	type ComposerMetadata,
 	type FileRef,
 	type PreviewTarget,
+	type SecurityFixTarget,
 	type TurnQuestionAnswer,
 	turnApprovalDataPartSchema,
 	turnPlanDataPartSchema,
@@ -104,6 +105,8 @@ export type BuilderTurnSpec = {
 	thinking: BuilderThinking;
 	/** The @-tag of the sources menu. The runtime forces that action. Absent without a tag. */
 	action?: BuilderTurnAction;
+	/** Security findings targeted by a fix turn from the Security panel. Absent on normal turns. */
+	securityFix?: SecurityFixTarget;
 };
 
 /** Mutable columns `transition` may patch besides `status` itself. */

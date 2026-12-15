@@ -431,8 +431,8 @@ export function useBuilderThread(
 					historyQuery.error ?? undefined,
 					t,
 				),
-		send: ({ text, files, mode, action }, targets) =>
-			sendTurn({ text, files, targets, mode, action }),
+		send: ({ text, files, mode, action, securityFix }, targets) =>
+			sendTurn({ text, files, targets, mode, action, securityFix }),
 		// No mode, so a build turn: only a build turn pauses on an approval.
 		decideApproval: (approvalId, approved) =>
 			void chat.send({

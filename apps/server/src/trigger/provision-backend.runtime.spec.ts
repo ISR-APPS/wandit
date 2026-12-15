@@ -235,6 +235,9 @@ function createClientFake(statuses: SupabaseProjectStatus[]) {
 				authCalls.push({ scope, input });
 			},
 		),
+		enableLeakedPasswordProtection: vi.fn(
+			async (_scope: BackendRef) => undefined,
+		),
 	};
 }
 
@@ -992,6 +995,24 @@ describe("runProvisionBackend sign-up code email", () => {
 			`Supabase answered the auth config call with HTTP ${status}`,
 		);
 		expect(textThatLeavesTheRun(fixture)).not.toContain(RESEND_KEY);
+	});
+
+	it("keeps the backend active when leaked-password protection is refused with HTTP 402", async () => {
+		const fixture = setup(backendRow(), {
+			statuses: ["ACTIVE_HEALTHY"],
+		});
+		fixture.client.enableLeakedPasswordProtection.mockRejectedValueOnce(
+			new SupabaseManagementError("plan gated", 402, "req-hibp", "Pro plan"),
+		);
+
+		const result = await runProvisionBackend(fixture.deps, INPUT);
+
+		expect(result.outcome).toBe("active");
+		expect(fixture.logs).toContainEqual({
+			level: "warn",
+			message: "supabase.provisioning.leaked-password-protection-refused",
+			fields: { projectId: PROJECT_ID, ref: REF, status: "402" },
+		});
 	});
 });
 

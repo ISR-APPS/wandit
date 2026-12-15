@@ -2,8 +2,8 @@
 // The login page and its code step parse their FormData with them before they call a mutation.
 import { z } from "zod";
 
-/** Supabase Auth refuses a password shorter than 6 characters by default. */
-export const MIN_PASSWORD_LENGTH = 6;
+/** Minimum password length. Matches the Supabase Auth config of the app. */
+export const MIN_PASSWORD_LENGTH = 8;
 
 /** Sign-in fields. Any non-empty password passes; only sign-up applies the minimum length. */
 export const signInSchema = z.object({

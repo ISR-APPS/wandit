@@ -72,6 +72,10 @@ export const securityScanFindingSchema = z.object({
 	fix: z.string().max(SECURITY_FINDING_TEXT_MAX),
 	// A docs or advisory link. Null when the check gives none.
 	url: z.url().nullable(),
+	// ISO timestamp set when a fix turn from the Security panel succeeds. Null while open.
+	fixedAt: isoDateTimeSchema.nullable().default(null),
+	// Turn id that fixed this finding. Null while open.
+	fixedByTurnId: uuidSchema.nullable().default(null),
 });
 
 /** One finding; see `securityScanFindingSchema`. */
@@ -103,6 +107,24 @@ export const securityScanReportSchema = z.object({
 
 /** One scan report; see `securityScanReportSchema`. */
 export type SecurityScanReport = z.infer<typeof securityScanReportSchema>;
+
+/**
+ * Security findings that a build turn was started to fix from the Security panel.
+ * Carried on `CreateTurnRequest` and `builder_turns.spec`; when the turn
+ * succeeds, the runtime marks these finding ids fixed on the scan row.
+ */
+export const securityFixTargetSchema = z.object({
+	/** `security_scans.id` of the report that holds these findings. */
+	scanId: uuidSchema,
+	/** Finding ids from `report.findings[*].id` to mark fixed on success. */
+	findingIds: z
+		.array(z.string().min(1).max(300))
+		.min(1)
+		.max(SECURITY_SCAN_MAX_FINDINGS),
+});
+
+/** Security findings targeted by a fix turn; see `securityFixTargetSchema`. */
+export type SecurityFixTarget = z.infer<typeof securityFixTargetSchema>;
 
 /**
  * Count of findings per severity, plus `needsReview` for the findings with no

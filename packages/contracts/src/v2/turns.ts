@@ -18,6 +18,7 @@ import {
 } from "./host-tools";
 import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
 import {
+	securityFixTargetSchema,
 	type TurnSecurityReportData,
 	turnSecurityReportDataPartSchema,
 } from "./security-scan";
@@ -200,6 +201,8 @@ export const createTurnRequestSchema = z
 			.optional(),
 		// The @-tag of the sources menu. Absent: no forced action.
 		action: builderTurnActionSchema.optional(),
+		// Security findings started from the Security panel Fix button. Marked fixed on turn success.
+		securityFix: securityFixTargetSchema.optional(),
 	})
 	.refine(
 		(body) =>
@@ -218,7 +221,17 @@ export const createTurnRequestSchema = z
 	.refine((body) => isActionAllowedInMode(body.action, body.mode), {
 		message: "clone_site needs a build turn",
 		path: ["action"],
-	});
+	})
+	.refine(
+		(body) =>
+			body.securityFix === undefined ||
+			body.mode === undefined ||
+			body.mode === "build",
+		{
+			message: "securityFix needs a build turn",
+			path: ["securityFix"],
+		},
+	);
 
 /** TypeScript create-turn body. */
 export type CreateTurnRequest = z.infer<typeof createTurnRequestSchema>;
