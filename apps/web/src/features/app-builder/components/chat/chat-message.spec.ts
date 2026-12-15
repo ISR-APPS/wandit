@@ -363,12 +363,13 @@ describe("ChatMessageView", () => {
 		});
 		const alert = screen.getByRole("alert");
 		expect(alert.textContent).toContain(
-			"Anthropic did not accept this request.",
+			"The AI provider did not accept this request.",
 		);
+		expect(alert.textContent).not.toContain("Anthropic");
 		expect(alert.textContent).not.toContain("Server sentence in English.");
 	});
 
-	it("renders the receipt line with credits, tokens, and the cache, but no model name", () => {
+	it("renders the receipt line with credits, tokens, and the cache, without any model name", () => {
 		renderMessage({
 			id: "a9",
 			role: "assistant",
@@ -378,7 +379,6 @@ describe("ChatMessageView", () => {
 					id: "r1",
 					data: {
 						credits: 2,
-						modelId: "anthropic/claude-sonnet-5",
 						inputTokens: 1000,
 						outputTokens: 500,
 						cacheReadTokens: 3000,

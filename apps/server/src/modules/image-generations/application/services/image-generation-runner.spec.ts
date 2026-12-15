@@ -750,7 +750,7 @@ describe("runImageGeneration", () => {
 			generateOne: vi.fn().mockResolvedValue({
 				failure: classifiedImageFailure(gatewayError),
 				message:
-					"OpenAI declined this request because of its content rules. Change the prompt and try again.",
+					"The AI provider declined this request because of its content rules. Change the prompt and try again.",
 				status: "failed",
 			}),
 			loadAttempt: vi.fn().mockResolvedValue(queued),
@@ -768,7 +768,7 @@ describe("runImageGeneration", () => {
 			generating,
 			expect.objectContaining({
 				error:
-					"OpenAI declined this request because of its content rules. Change the prompt and try again.",
+					"The AI provider declined this request because of its content rules. Change the prompt and try again.",
 				failure: expect.objectContaining({
 					kind: "content_moderated",
 					provider: "openai",

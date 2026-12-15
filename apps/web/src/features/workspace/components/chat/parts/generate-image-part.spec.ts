@@ -296,6 +296,7 @@ describe("ImageGenerationResult", () => {
 		expect(html).toContain(
 			"1 image was not made: Our AI provider is experiencing high demand. Please try again in a few minutes.",
 		);
-		expect(html).toContain("OpenAI via Vercel AI Gateway");
+		expect(html).not.toContain("OpenAI");
+		expect(html).not.toContain("Vercel AI Gateway");
 	});
 });

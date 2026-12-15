@@ -37,7 +37,7 @@
 		"EXTERNAL_DOMAIN_LIMIT_REACHED": "Tu as atteint la limite de domaines connectés. Retires-en un d’abord.",
 		"FORBIDDEN": "Tu n’as pas l’autorisation de faire ça.",
 		"INSUFFICIENT_CREDITS": "Tu n'as pas assez de crédits pour cette action.",
-		"MOBILE_TEMPLATE_UNAVAILABLE": "Les applications mobiles ne sont pas disponibles pour le moment. Réessaie plus tard.",
+		"MOBILE_TEMPLATE_UNAVAILABLE": "Les apps mobiles arrivent bientôt.",
 		"STARTER_TEMPLATE_NOT_FOUND": "Ce template n'est pas disponible. Choisis un autre template.",
 		"DESKTOP_TEMPLATE_UNAVAILABLE": "Les applications de bureau ne sont pas disponibles pour le moment. Réessaie plus tard.",
 		"GENERATION_PAYMENT_REQUIRED": "Des crédits supplémentaires sont nécessaires pour terminer cette génération.",

@@ -1876,10 +1876,8 @@ export async function runBuilderTurn(
 					: isTimedOut || isTurnLimit || normalized.retryable,
 			...(canContinue ? { canContinue: true } : {}),
 			// The web shows the `errors.ai.<kind>` sentence in the user's language.
-			// A stop, the deadline, and the step limit keep their own text.
-			...(ruleEndText === null
-				? { kind: normalized.kind, providerLabel: normalized.providerLabel }
-				: {}),
+			// Never send providerLabel so AI provider names stay hidden from clients.
+			...(ruleEndText === null ? { kind: normalized.kind } : {}),
 		};
 		// Finish session detach, host tool close, credit settlement, and resume-state
 		// cleanup BEFORE emitting `done` so a waiting turn or client cannot race with Turn 1.
@@ -3547,7 +3545,6 @@ export async function runBuilderTurn(
 							cacheWriteTokens: rows.cacheWriteTokens,
 							credits: rowCredits,
 							inputTokens: rows.inputTokens,
-							modelId: model,
 							outputTokens: rows.outputTokens,
 						},
 						status: outcome.status,

@@ -19,7 +19,6 @@ import { cn } from "@wandit/ui/lib/utils";
 
 import { formatCreditAmount } from "@/features/credits";
 import { formatNumber, useTranslation } from "@/lib/i18n";
-import { getModelLabel } from "@/lib/model-labels";
 import { formatUsdMicros } from "../../lib/helpers";
 
 // The muted 12 px look of the receipt line in chat-message.tsx.
@@ -81,7 +80,7 @@ export function ChatCostLine({
 					{cost.byModel.map((row) => (
 						<li key={row.model}>
 							{t("appBuilder.chat.cost.row", {
-								model: getModelLabel(row.model),
+								model: row.model,
 								usd: formatUsdMicros(row.usdMicros, locale),
 								requests: t("appBuilder.chat.cost.requests", {
 									count: row.requestCount,

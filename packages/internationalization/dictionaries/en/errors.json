@@ -37,7 +37,7 @@
 		"EXTERNAL_DOMAIN_LIMIT_REACHED": "You reached the limit of connected domains. Remove one first.",
 		"FORBIDDEN": "You do not have permission to do that.",
 		"INSUFFICIENT_CREDITS": "Not enough credits for this action.",
-		"MOBILE_TEMPLATE_UNAVAILABLE": "Mobile apps are not available right now. Try again later.",
+		"MOBILE_TEMPLATE_UNAVAILABLE": "Mobile apps are coming soon.",
 		"STARTER_TEMPLATE_NOT_FOUND": "This template is not available. Choose another template.",
 		"DESKTOP_TEMPLATE_UNAVAILABLE": "Desktop apps are not available right now. Try again later.",
 		"GENERATION_PAYMENT_REQUIRED": "More credits are required to finish this generation.",

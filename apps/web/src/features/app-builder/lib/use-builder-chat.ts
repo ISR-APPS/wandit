@@ -289,9 +289,12 @@ export function useBuilderChat(
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.turnEstimate(projectId),
 		});
-		void queryClient.invalidateQueries({
-			queryKey: appBuilderKeys.chatCost(projectId, chatId),
-		});
+		// Product rule: chat cost telemetry runs on staging/dev only.
+		if (!__IS_PRODUCTION_BUILD__) {
+			void queryClient.invalidateQueries({
+				queryKey: appBuilderKeys.chatCost(projectId, chatId),
+			});
+		}
 		// A turn moves its conversation to the top of the list.
 		void queryClient.invalidateQueries({
 			queryKey: appBuilderKeys.chats(projectId),

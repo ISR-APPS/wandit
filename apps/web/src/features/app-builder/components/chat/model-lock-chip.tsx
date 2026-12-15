@@ -17,8 +17,8 @@ import {
 import { useTranslation } from "@/lib/i18n";
 import {
 	builderTierOf,
-	fastModelOf,
 	hasThinkingControl,
+	isFastTierKey,
 } from "../../lib/helpers";
 import type { BuilderModelPick } from "../../lib/use-builder-model-pick";
 import {
@@ -41,7 +41,7 @@ export type ModelLock = {
 
 /** Props of the lock chip. composer.tsx passes them from the chat pane. */
 export type ModelLockChipProps = {
-	/** The model pick of the composer. The chip reads its models and its thinking pick. Nothing renders while `pick.models` is undefined. */
+	/** The model pick of the composer. The chip reads its tiers and its thinking pick. Nothing renders while `pick.tiers` is undefined. */
 	pick: BuilderModelPick;
 	lock: ModelLock;
 	/** Creates an empty conversation and opens it, from the page. Absent for a project viewer: the note then has no button. */
@@ -59,22 +59,19 @@ export function ModelLockChip({
 	onCreateChat,
 }: ModelLockChipProps) {
 	const { t } = useTranslation();
-	const models = pick.models;
-	if (models === undefined) return null;
-	const tier = builderTierOf(models, lock.modelId);
-	// builderTierOf maps a Fast row to its tier, so an id other than the tier model is the Fast row.
-	const isFast = tier !== undefined && lock.modelId !== tier.modelId;
+	const tiers = pick.tiers;
+	if (tiers === undefined) return null;
+	const tier = builderTierOf(tiers, lock.modelId);
+	const isFast = tier !== undefined && isFastTierKey(lock.modelId);
 	// A lock on a Fast row that the list no longer has stays switchable, so the user can turn it off.
-	const canSwitchFast =
-		isFast ||
-		(tier !== undefined && fastModelOf(models, tier.modelId) !== undefined);
+	const canSwitchFast = isFast || tier?.hasFast === true;
 	const tierName =
 		tier === undefined
 			? undefined
 			: t(`appBuilder.chat.model.tiers.${tier.id}.name`);
 	// Product rule: users never see a model name. An id outside the tiers gets a generic label.
 	const chipText = tierName ?? t("appBuilder.chat.model.lock.unknown");
-	const hasThinking = hasThinkingControl(models, lock.modelId);
+	const hasThinking = hasThinkingControl(tiers, lock.modelId);
 	// The chip marks a level other than Balanced, only where the control applies it.
 	const markedThinking =
 		hasThinking && pick.thinking !== "balanced" ? pick.thinking : undefined;

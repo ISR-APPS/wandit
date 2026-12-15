@@ -247,10 +247,7 @@ export const turnEstimateSchema = z.object({
 	// `fixed`: the default hold; `history`: median of the project's
 	// last settled turns.
 	basis: z.enum(["fixed", "history"]),
-	// The model the turn runs on.
-	modelId: z.string().min(1),
-	// Output USD/MTok of `modelId` over the default model's; 1 for the
-	// default.
+	// Output rate of the turn's model over the default model's; 1 for the default.
 	multiplier: z.number().positive(),
 });
 
@@ -494,8 +491,8 @@ export const turnDoneDataSchema = z.object({
 		.object({
 			// Centi-credits settled from the llm_proxy_requests rows.
 			credits: z.int().nonnegative(),
-			// The model the turn ran on.
-			modelId: z.string().min(1),
+			// Optional for older stored rows; new streams and history reads omit it.
+			modelId: z.string().min(1).optional(),
 			// Token counts summed from the proxy rows.
 			inputTokens: z.int().nonnegative(),
 			outputTokens: z.int().nonnegative(),

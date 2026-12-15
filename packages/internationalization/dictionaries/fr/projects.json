@@ -133,6 +133,7 @@
 			"textTooLong": "Ton message peut contenir au plus {max} caractères."
 		},
 		"modeLabel": "Mode",
+		"comingSoon": "Bientôt",
 		"platforms": {
 			"web": {
 				"label": "App web",

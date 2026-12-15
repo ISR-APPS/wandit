@@ -4,7 +4,17 @@
  * reports no cost for it. The turn estimates of `harness-price-table.ts`
  * and the models list also read the table. Pure data and math; no I/O.
  */
-import type { LlmModelPrice } from "@wandit/contracts";
+import {
+	type BuilderModelKey,
+	type BuilderModelsResponse,
+	type BuilderTierId,
+	type BuilderTierOption,
+	isStandardModel,
+	LEGACY_BUILDER_MODEL_KEY,
+	type LlmModelPrice,
+	STANDARD_MODEL_IDS,
+	TYPICAL_TURN_USAGE,
+} from "@wandit/contracts";
 
 import type { LlmTokenUsage } from "./anthropic-sse-usage";
 
@@ -449,4 +459,136 @@ export function priceUsdMicros(
 	const denominator = 4n * TOKENS_PER_MTOK;
 	// Ceiling division: any token fraction rounds up to a whole micro.
 	return Number((numerator + denominator - 1n) / denominator);
+}
+
+/**
+ * Server-only mapping from each public builder tier to its base gateway model.
+ * The browser receives only opaque tier ids and relative cost ratios.
+ */
+export const BUILDER_TIER_MODELS: readonly {
+	id: BuilderTierId;
+	modelId: string;
+}[] = [
+	{ id: "standard", modelId: STANDARD_MODEL_IDS[0] },
+	{ id: "high", modelId: "openai/gpt-6.1-terra" },
+	{ id: "max", modelId: "google/gemini-4-neon" },
+	{ id: "nuclear", modelId: "anthropic/claude-opus-5.5" },
+];
+
+const FAST_SUFFIX = "-fast";
+// Cost ratios show one decimal below 10 and whole numbers from 10.
+const COST_RATIO_WHOLE_FROM = 10;
+
+/**
+ * Maps a raw gateway model id to its opaque public key, or `legacy` for a
+ * retired model stored on an older chat. Never returns a provider or model name.
+ */
+export function toPublicBuilderModelKey(
+	rawModelId: string | null,
+): BuilderModelKey | typeof LEGACY_BUILDER_MODEL_KEY | null {
+	if (rawModelId === null) {
+		return null;
+	}
+	for (const tier of BUILDER_TIER_MODELS) {
+		if (rawModelId === tier.modelId) {
+			return tier.id;
+		}
+		if (rawModelId === `${tier.modelId}${FAST_SUFFIX}`) {
+			return `${tier.id}${FAST_SUFFIX}`;
+		}
+	}
+	return LEGACY_BUILDER_MODEL_KEY;
+}
+
+/**
+ * Resolves an opaque public tier key (`standard`, `nuclear-fast`, etc.) to its
+ * real gateway model id, or null for any unknown or raw provider string.
+ */
+export function resolvePublicBuilderModelId(picked: string): string | null {
+	for (const tier of BUILDER_TIER_MODELS) {
+		if (picked === tier.id) {
+			return tier.modelId;
+		}
+		if (picked === `${tier.id}${FAST_SUFFIX}`) {
+			const fastModelId = `${tier.modelId}${FAST_SUFFIX}`;
+			return llmModelPrice(fastModelId) !== undefined ? fastModelId : null;
+		}
+	}
+	return null;
+}
+
+/** Cost of one typical turn on a price row; used only for tier cost ratios. */
+function typicalTurnCostOf(price: LlmModelPrice): number {
+	const usage = TYPICAL_TURN_USAGE;
+	const promptTokens =
+		usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+	const rates =
+		price.longContext !== undefined &&
+		promptTokens > price.longContext.aboveTokens
+			? price.longContext
+			: price;
+	return (
+		usage.inputTokens * rates.inputUsdPerMTok +
+		usage.outputTokens * rates.outputUsdPerMTok +
+		usage.cacheReadTokens * rates.cacheReadUsdPerMTok +
+		usage.cacheWriteTokens * rates.cacheWriteUsdPerMTok
+	);
+}
+
+/** Rounded typical-turn cost ratio of `price` over `basePrice`. */
+function costRatioOf(
+	price: LlmModelPrice | undefined,
+	basePrice: LlmModelPrice | undefined,
+): number | undefined {
+	if (price === undefined || basePrice === undefined) {
+		return undefined;
+	}
+	const baseCost = typicalTurnCostOf(basePrice);
+	if (baseCost === 0) {
+		return undefined;
+	}
+	const ratio = typicalTurnCostOf(price) / baseCost;
+	const tenths = Math.round(ratio * 10) / 10;
+	return tenths < COST_RATIO_WHOLE_FROM ? tenths : Math.round(ratio);
+}
+
+/**
+ * Builds the public `GET /api/v2/models` payload with opaque tiers and ratios.
+ * Omits tiers that ops disabled in `v2DisabledModels` and never exposes model ids.
+ */
+export function listPublicBuilderTiers(
+	disabledModels: readonly string[],
+	defaultModel: string | null,
+): BuilderModelsResponse {
+	const activeModels = LLM_MODEL_PRICES.filter(
+		(row) => !disabledModels.includes(row.modelId),
+	);
+	const activeById = new Map(activeModels.map((row) => [row.modelId, row]));
+	const visibleTiers = BUILDER_TIER_MODELS.filter((tier) =>
+		activeById.has(tier.modelId),
+	);
+	const baseTier = visibleTiers[0];
+	const basePrice =
+		baseTier === undefined ? undefined : activeById.get(baseTier.modelId);
+	const tiers: BuilderTierOption[] = visibleTiers.map((tier) => {
+		const price = activeById.get(tier.modelId);
+		const fastPrice = activeById.get(`${tier.modelId}${FAST_SUFFIX}`);
+		const costRatio = costRatioOf(price, basePrice);
+		const fastCostRatio = costRatioOf(fastPrice, basePrice);
+		return {
+			...(costRatio === undefined ? {} : { costRatio }),
+			...(fastCostRatio === undefined ? {} : { fastCostRatio }),
+			hasFast: fastPrice !== undefined,
+			// Product rule: Standard has no thinking control.
+			hasThinking: tier.id !== "standard",
+			id: tier.id,
+			isStandard: isStandardModel(tier.modelId),
+		};
+	});
+	const publicDefault = toPublicBuilderModelKey(defaultModel);
+	const defaultTier: BuilderModelKey | null =
+		publicDefault !== null && publicDefault !== LEGACY_BUILDER_MODEL_KEY
+			? publicDefault
+			: null;
+	return { defaultTier, tiers };
 }

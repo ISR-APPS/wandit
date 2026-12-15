@@ -89,8 +89,6 @@ import { WorkingRow } from "./working-row";
 export type ChatPaneProps = {
 	/** Messages of the thread, oldest first. */
 	messages: BuilderMessage[];
-	/** Credits the next turn holds, whole credits. Shown next to the send button; null hides it. */
-	turnEstimateCredits: number | null;
 	/** Elements picked in the preview for the next turn. The composer shows them as chips. */
 	targets: PreviewTarget[];
 	/** True for a project viewer, from `project.access.role` in the page. The pane then sends nothing. */
@@ -206,7 +204,6 @@ export type ChatPaneProps = {
  */
 export function ChatPane({
 	messages,
-	turnEstimateCredits,
 	targets,
 	isReadOnly,
 	payerOutOfCredits,
@@ -653,7 +650,6 @@ export function ChatPane({
 					</p>
 				) : (
 					<Composer
-						turnEstimateCredits={turnEstimateCredits}
 						targets={targets}
 						onRemoveTarget={onRemoveTarget}
 						// The composer also locks while the conversation and its history
@@ -702,8 +698,10 @@ export function ChatPane({
 						}
 					/>
 				)}
-				{/* A chat with no turn has no cost to compare yet. */}
-				{chatCost !== undefined && chatCost.turnCount > 0 ? (
+				{/* Product rule: chat cost telemetry is staging/dev only; production builds strip ChatCostLine. */}
+				{!__IS_PRODUCTION_BUILD__ &&
+				chatCost !== undefined &&
+				chatCost.turnCount > 0 ? (
 					<div className="mt-2 flex justify-center px-1">
 						<ChatCostLine cost={chatCost} />
 					</div>

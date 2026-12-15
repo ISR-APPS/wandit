@@ -365,7 +365,6 @@ export function createGeneratePageTool(
 				// makes each bounded handoff retry refer to that same run.
 				return {
 					attemptId: attempt.id,
-					builderModel,
 					message:
 						"The page build is saved, but Trigger.dev did not confirm the " +
 						"handoff yet. Its Page card will keep checking; do not start a " +
@@ -423,7 +422,6 @@ export function createGeneratePageTool(
 
 			return {
 				attemptId: attempt.id,
-				builderModel,
 				message:
 					`Queued: ${versionNumber ? `version ${versionNumber}` : "the next version"} ` +
 					"is being generated in the background. It will appear in the " +
