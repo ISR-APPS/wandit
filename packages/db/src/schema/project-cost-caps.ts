@@ -31,6 +31,9 @@ export const projectCostCaps = pgTable(
 		// UNIT: centi-credits. Null means APP_AI_DEFAULT_MONTHLY_CAP_CREDITS.
 		// Budget of the app AI gateway (operation app_ai_gateway) in one UTC month.
 		appAiMonthlyCapCredits: integer("app_ai_monthly_cap_credits"),
+		// UNIT: centi-credits. Null means no separate daily limit (monthly budget still applies).
+		// Budget of the app AI gateway (operation app_ai_gateway) in one UTC day.
+		appAiDailyCapCredits: integer("app_ai_daily_cap_credits"),
 		// The user that last changed the caps.
 		updatedByUserId: text("updated_by_user_id").references(() => user.id, {
 			onDelete: "restrict",
@@ -52,6 +55,10 @@ export const projectCostCaps = pgTable(
 		check(
 			"project_cost_caps_app_ai_monthly_cap_nonnegative_ck",
 			sql`${table.appAiMonthlyCapCredits} IS NULL OR ${table.appAiMonthlyCapCredits} >= 0`,
+		),
+		check(
+			"project_cost_caps_app_ai_daily_cap_nonnegative_ck",
+			sql`${table.appAiDailyCapCredits} IS NULL OR ${table.appAiDailyCapCredits} >= 0`,
 		),
 	],
 );

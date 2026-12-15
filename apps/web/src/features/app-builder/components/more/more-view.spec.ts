@@ -13,6 +13,7 @@ import { cloudKeys } from "../../api/cloud.queries";
 import type { AppProject, CodeFile, CodeSnapshot } from "../../api/dto";
 import type { ProjectPanel } from "../../lib/constants";
 import { MoreView } from "./more-view";
+import { canManageCaps } from "./settings-panel";
 
 const PROJECT: AppProject = {
 	id: crypto.randomUUID(),
@@ -113,6 +114,7 @@ function renderView(
 				panel: openPanel,
 				isActive: isViewActive,
 				showBackendGroup: true,
+				onInsertDraft: vi.fn(),
 				onSelectPanel,
 				codeFilePath: undefined,
 				onSelectCodeFile: vi.fn(),
@@ -291,5 +293,25 @@ describe("MoreView", () => {
 		expect(logsQueries(queryClient)).toEqual([
 			expect.objectContaining({ source: "api", search: undefined }),
 		]);
+	});
+});
+
+describe("canManageCaps", () => {
+	it.each([
+		["team", "admin", true],
+		["team", "editor", false],
+		["personal", "admin", false],
+		["personal", "owner", true],
+	] as const)("uses the %s project role of %s even when the workspace role differs", (kind, role, expected) => {
+		expect(
+			canManageCaps(
+				{
+					workspace: { id: "w", name: "Studio", kind },
+					workspaceAccess: "can_edit",
+					role,
+				},
+				!expected,
+			),
+		).toBe(expected);
 	});
 });

@@ -31,6 +31,7 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 	useEffect,
+	useEffectEvent,
 	useRef,
 	useState,
 } from "react";
@@ -83,6 +84,10 @@ export type ComposerSubmitOverride = {
 
 /** Props of the chat prompt box. chat-pane.tsx passes them; most values come from the page. */
 export type ComposerProps = {
+	/** An AI feature request for review. Each click in More has a new id. */
+	pendingDraft?: { id: number; text: string } | null;
+	/** Clears the page request so a chat remount cannot insert it again. */
+	onConsumePendingDraft?: () => void;
 	/** Elements picked in the preview for the next turn, in pick order. Each shows as a chip the user can remove. */
 	targets: PreviewTarget[];
 	/** Removes the target at this index of `targets`. */
@@ -153,6 +158,8 @@ const SEND_CLASS =
  * answer the tray.
  */
 export function Composer({
+	pendingDraft,
+	onConsumePendingDraft,
 	targets,
 	onRemoveTarget,
 	isSending,
@@ -189,6 +196,20 @@ export function Composer({
 	const [files, setFiles] = useState<ComposerFile[]>([]);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	const insertedId = useRef<number | null>(null);
+	const insertDraft = useEffectEvent((text: string) => {
+		const current = draftRef.current;
+		setDraft(current.trim() ? `${current}\n\n${text}` : text);
+		textareaRef.current?.focus();
+		onConsumePendingDraft?.();
+	});
+	useEffect(() => {
+		// React can repeat an effect before the page clears the request.
+		if (!pendingDraft || pendingDraft.id === insertedId.current) return;
+		insertedId.current = pendingDraft.id;
+		insertDraft(pendingDraft.text);
+	}, [pendingDraft]);
+
 	const sources = usePromptSources({
 		draft,
 		setDraft,

@@ -37,7 +37,7 @@ import {
 	upstreamErrorMessage,
 } from "../../domain/app-ai-request";
 import { LLM_PROXY_ENV, type LlmProxyEnv } from "../../domain/llm-upstream";
-import { monthStartUtc } from "../../domain/turn-caps";
+import { dayStartUtc, monthStartUtc } from "../../domain/turn-caps";
 import { AppPublishRepository } from "../../infrastructure/persistence/app-publish.repository";
 import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import {
@@ -375,10 +375,12 @@ export class AppAiAdmission {
 			return null;
 		}
 		// Security and money: a public visitor of the app must not empty the wallet of the owner.
-		// The reserve refuses a hold above the monthly budget. A failed caps read throws, so the call fails closed.
+		// The reserve refuses a hold above the monthly or daily budget. A failed caps read throws, so the call fails closed.
+		const now = new Date();
 		const caps = await this.caps.findByProjectId(project.projectId);
 		const capCredits =
 			caps?.appAiMonthlyCapCredits ?? APP_AI_DEFAULT_MONTHLY_CAP_CREDITS;
+		const dayCapCredits = caps?.appAiDailyCapCredits ?? null;
 		// LIMIT: each call takes the payer lock twice (reserve, settle).
 		// Concurrent calls can overdraw; the reserve stacking floor and the
 		// rate window bound it. Upgrade: one hold per app and minute.
@@ -395,17 +397,21 @@ export class AppAiAdmission {
 					estimatedCostUsdMicros: input.estimatedCostUsdMicros,
 					idempotencyKey: `app-ai:${trace.requestId}`,
 					model: input.model,
+					projectDailySpendCap:
+						dayCapCredits === null
+							? null
+							: { capCredits: dayCapCredits, sinceUtc: dayStartUtc(now) },
 					projectId: project.projectId,
-					projectSpendCap: { capCredits, sinceUtc: monthStartUtc(new Date()) },
+					projectSpendCap: { capCredits, sinceUtc: monthStartUtc(now) },
 				},
 			)
 			.catch((error: unknown) => {
 				if (error instanceof ProjectSpendCapError) {
+					const periodLabel = error.window === "day" ? "daily" : "monthly";
 					throw new AppAiRefusal({
 						status: 402,
 						code: "insufficient_credits",
-						message:
-							"The project reached its monthly AI budget. The owner can raise it in Wandit.",
+						message: `The project reached its ${periodLabel} AI budget. The owner can raise it in Wandit.`,
 					});
 				}
 				// The org member limit is also "no credits" for the app.

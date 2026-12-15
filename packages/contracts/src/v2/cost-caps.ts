@@ -17,7 +17,7 @@ export const APP_AI_DEFAULT_MONTHLY_CAP_CREDITS = 10_000;
 
 /**
  * The caps of one project, in centi-credits (1 credit = 100 cc).
- * A null monthly cap means no monthly limit; a null turn cap or app AI cap uses the default.
+ * A null monthly cap or daily AI cap means no limit; a null turn cap or monthly AI cap uses the default.
  */
 export const projectCostCapsSchema = z.object({
 	// Monthly spend cap in centi-credits; null means no monthly limit.
@@ -31,13 +31,25 @@ export const projectCostCapsSchema = z.object({
 		.positive()
 		.max(POSTGRES_INTEGER_MAX)
 		.nullable(),
+	// Daily budget of the app AI gateway in centi-credits; null means no daily limit.
+	appAiDailyCapCredits: z.int().positive().max(POSTGRES_INTEGER_MAX).nullable(),
 });
 
 /** The `project_cost_caps` row the GET route answers. */
 export type ProjectCostCaps = z.infer<typeof projectCostCapsSchema>;
 
-/** Body of `PUT /api/v2/projects/:id/cost-caps`; same shape as the stored row. */
-export const updateProjectCostCapsRequestSchema = projectCostCapsSchema;
+/**
+ * Body of `PUT /api/v2/projects/:id/cost-caps`. `appAiDailyCapCredits`
+ * defaults to null so an older client omitting it still validates cleanly.
+ */
+export const updateProjectCostCapsRequestSchema = projectCostCapsSchema.extend({
+	appAiDailyCapCredits: z
+		.int()
+		.positive()
+		.max(POSTGRES_INTEGER_MAX)
+		.nullable()
+		.default(null),
+});
 
 /** The body the PUT route stores in `project_cost_caps`. */
 export type UpdateProjectCostCapsRequest = z.infer<

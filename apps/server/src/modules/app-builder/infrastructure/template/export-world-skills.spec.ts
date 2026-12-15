@@ -170,14 +170,17 @@ describe("exportSkills", () => {
 		}
 	});
 
-	it("preserves hand-written skills including darijadz during stale-folder cleanup", () => {
+	it("preserves hand-written skills including darijadz and ai-sdk during stale-folder cleanup", () => {
 		const dir = makeTempDir();
 		mkdirSync(join(dir, "darijadz"), { recursive: true });
 		writeFileSync(join(dir, "darijadz", "SKILL.md"), "# DarijaDZ\n");
+		mkdirSync(join(dir, "ai-sdk"), { recursive: true });
+		writeFileSync(join(dir, "ai-sdk", "SKILL.md"), "# AI SDK\n");
 
 		exportSkills(dir);
 
 		expect(existsSync(join(dir, "darijadz", "SKILL.md"))).toBe(true);
+		expect(existsSync(join(dir, "ai-sdk", "SKILL.md"))).toBe(true);
 	});
 
 	it("writes one SKILL.md per world with name and description front matter", () => {

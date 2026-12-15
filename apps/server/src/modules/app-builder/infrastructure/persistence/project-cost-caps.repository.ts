@@ -22,6 +22,8 @@ export type ProjectCostCapsRow = {
 	perTurnCapCredits: number | null;
 	/** Monthly app AI gateway budget in centi-credits; null means APP_AI_DEFAULT_MONTHLY_CAP_CREDITS. */
 	appAiMonthlyCapCredits: number | null;
+	/** Daily app AI gateway budget in centi-credits; null means no daily limit. */
+	appAiDailyCapCredits: number | null;
 };
 
 @Injectable()
@@ -35,6 +37,7 @@ export class ProjectCostCapsRepository {
 				monthlyCapCredits: projectCostCaps.monthlyCapCredits,
 				perTurnCapCredits: projectCostCaps.perTurnCapCredits,
 				appAiMonthlyCapCredits: projectCostCaps.appAiMonthlyCapCredits,
+				appAiDailyCapCredits: projectCostCaps.appAiDailyCapCredits,
 			})
 			.from(projectCostCaps)
 			.where(eq(projectCostCaps.projectId, projectId))
@@ -44,7 +47,7 @@ export class ProjectCostCapsRepository {
 	}
 
 	/**
-	 * Writes the three cap columns of one project; creates the row when the
+	 * Writes the four cap columns of one project; creates the row when the
 	 * project has none. `updatedByUserId` is the acting user from the
 	 * request. Throws when Postgres returns no row.
 	 */
@@ -60,6 +63,7 @@ export class ProjectCostCapsRepository {
 				monthlyCapCredits: caps.monthlyCapCredits,
 				perTurnCapCredits: caps.perTurnCapCredits,
 				appAiMonthlyCapCredits: caps.appAiMonthlyCapCredits,
+				appAiDailyCapCredits: caps.appAiDailyCapCredits,
 				updatedByUserId,
 			})
 			.onConflictDoUpdate({
@@ -68,6 +72,7 @@ export class ProjectCostCapsRepository {
 					monthlyCapCredits: caps.monthlyCapCredits,
 					perTurnCapCredits: caps.perTurnCapCredits,
 					appAiMonthlyCapCredits: caps.appAiMonthlyCapCredits,
+					appAiDailyCapCredits: caps.appAiDailyCapCredits,
 					updatedByUserId,
 					updatedAt: new Date(),
 				},
@@ -76,6 +81,7 @@ export class ProjectCostCapsRepository {
 				monthlyCapCredits: projectCostCaps.monthlyCapCredits,
 				perTurnCapCredits: projectCostCaps.perTurnCapCredits,
 				appAiMonthlyCapCredits: projectCostCaps.appAiMonthlyCapCredits,
+				appAiDailyCapCredits: projectCostCaps.appAiDailyCapCredits,
 			});
 		if (row === undefined) {
 			throw new Error("project_cost_caps upsert returned no row");

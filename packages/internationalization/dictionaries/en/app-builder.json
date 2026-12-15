@@ -217,8 +217,8 @@
 			"description": "How your users sign in to your app."
 		},
 		"ai": {
-			"title": "AI",
-			"description": "Give your app its own AI features, billed to your credits."
+			"title": "AI features",
+			"description": "Add AI to your app and control how many credits it can use."
 		},
 		"payments": {
 			"title": "Payments",
@@ -289,23 +289,22 @@
 		"gateway": "AI gateway",
 		"on": "On",
 		"off": "Off",
-		"howItWorks": "When your app needs AI, the agent turns on the gateway after you approve. A server function of your app then calls AI models. Each call uses your credits.",
+		"howItWorks": "Each time someone uses AI in your app, it draws from this project’s credits.",
 		"keySafety": "Wandit keeps the key in the secrets of your backend. The key never goes into the app code.",
 		"noCredits": "When your credits run out, the AI calls of your app stop until you add credits.",
-		"monthCredits": "Credits this month",
-		"monthRequests": "AI calls this month",
-		"monthBudget": "Budget this month",
-		"budgetHint": "The AI calls of your app stop at this budget. Change it in Settings, Spending limits.",
+		"monthCredits": "Used this month",
+		"monthRequests": "Calls this month",
 		"keyUpdated": "Key updated {date}",
-		"models": "Models",
-		"modelsHint": "The agent picks one of these models for each AI feature.",
+		"models": "Supported models",
+		"modelsHint": "Wandit picks a model for each feature you add.",
 		"defaultModel": "Default",
 		"modelGroups": {
 			"chat": "Chat",
 			"image": "Images",
 			"video": "Video",
 			"speech": "Voice",
-			"transcription": "Transcription"
+			"transcription": "Transcription",
+			"all": "All"
 		},
 		"actions": {
 			"enable": "Turn on",
@@ -329,7 +328,111 @@
 				"description": "Wandit deletes the key. The AI features of your app stop working until you turn the gateway on again.",
 				"done": "The AI gateway is off."
 			}
-		}
+		},
+		"title": "AI in your app",
+		"turnOn": "Turn on AI",
+		"lastUsed": "Last used {date}",
+		"paused": "AI is paused because the app reached a spending limit. Calls resume when the limit resets or you raise it.",
+		"blocked": "A spending limit is set to zero. Raise it to resume AI calls.",
+		"tabs": {
+			"overview": "Overview",
+			"features": "Features",
+			"spending": "Spending",
+			"settings": "Settings"
+		},
+		"usedToday": "Used today",
+		"allTime": "All time",
+		"dailyLimit": "Daily limit",
+		"monthlyLimit": "Monthly limit",
+		"edit": "Edit limits",
+		"unlimited": "No daily limit",
+		"spent": "{used} of {cap} credits",
+		"remaining": "{amount} credits left",
+		"resets": "Resets {date} UTC",
+		"suggested": "Suggested features",
+		"browseAll": "Browse all features",
+		"add": "Add to app",
+		"addNamed": "Add to app · {feature}",
+		"review": "Choose a feature to draft a request in chat. You can edit it before sending.",
+		"features": {
+			"assistant": {
+				"title": "AI assistant",
+				"description": "Answer visitor questions, summarize content and guide people through your app.",
+				"prompt": "Add a Wandit AI chat assistant to my app. Let visitors ask questions about the app, get concise answers from its content and find the right page. If the answer is missing, say so."
+			},
+			"images": {
+				"title": "Generate images",
+				"description": "Create product visuals, illustrations and original artwork from text.",
+				"prompt": "Add image generation with Wandit AI. Let people describe an image, generate it on demand, preview the result and download it. Show progress and let them retry if generation fails."
+			},
+			"photos": {
+				"title": "Understand photos",
+				"description": "Find details in uploaded photos, receipts and document images.",
+				"prompt": "Use Wandit AI to analyze an uploaded photo, receipt or document image. Show a preview before analysis, extract the key details and let the user correct them before saving."
+			},
+			"videos": {
+				"title": "Generate videos",
+				"description": "Turn a short description into a video clip.",
+				"prompt": "Add a Wandit AI video creator. Let users describe a scene and start a short video. Show progress while it is being made, then let them play and download the clip. Offer a retry if it fails."
+			},
+			"speech": {
+				"title": "Read text aloud",
+				"description": "Turn articles, messages and instructions into natural speech.",
+				"prompt": "Add a Listen button with Wandit AI to read the app’s text aloud. Generate audio only on request. Include play, pause and restart controls, and keep the text visible."
+			},
+			"audio": {
+				"title": "Transcribe audio",
+				"description": "Turn voice notes and recordings into searchable text.",
+				"prompt": "Add audio transcription with Wandit AI. Let users upload a voice note, request a transcript, then search, edit and copy the text. Explain how to retry if the recording cannot be read."
+			}
+		},
+		"billing": {
+			"usage": "Billed by usage",
+			"image": "Billed per image",
+			"video": "Billed per video second",
+			"text": "Billed by text length",
+			"audio": "Billed per audio second"
+		},
+		"browseModels": "Browse models",
+		"search": "Search by model or provider",
+		"noMatches": "No models match. Try another name or category.",
+		"topUp": "Top-up required",
+		"standard": "This project can use standard models. The project owner can unlock the other models by adding credits.",
+		"summary": {
+			"photos": "Answer questions about photos and documents.",
+			"quick": "Sort messages and write short replies.",
+			"support": "Guide visitors and answer common questions.",
+			"analysis": "Compare documents and explain complex topics.",
+			"writing": "Draft, rewrite and summarize text.",
+			"product": "Create product visuals from descriptions.",
+			"art": "Illustrate stories and create custom artwork.",
+			"productVideo": "Show a product in a short video.",
+			"clip": "Turn a written scene into a short clip.",
+			"read": "Read messages and instructions aloud.",
+			"narrate": "Narrate stories and articles.",
+			"languages": "Read content in several languages.",
+			"recording": "Transcribe interviews and recordings.",
+			"voiceNote": "Turn voice notes into editable text."
+		},
+		"today": "Today",
+		"yesterday": "Yesterday",
+		"month": "This month",
+		"emptyTitle": "No AI spending yet",
+		"empty": "Once your app makes its first AI call, you’ll see the credits it uses here.",
+		"browseFeatures": "Browse AI features",
+		"dailyUsage": "Daily spending",
+		"week": "7 days",
+		"monthWindow": "30 days",
+		"dayDetails": "{date} UTC · {amount} credits · Calls {requests}",
+		"byModel": "Credits by model this month",
+		"noMonth": "Your app hasn’t made any AI calls this month.",
+		"calls": "Calls",
+		"average": "Credits per call",
+		"otherModel": "Previous model",
+		"builderLimits": "Set spending limits for requests you send in builder chat.",
+		"openSettings": "Open project settings",
+		"ownerOnly": "Only the project owner can change these limits.",
+		"managersOnly": "Only project owners and admins can change these limits."
 	},
 	"security": {
 		"title": "Security scan",
@@ -517,9 +620,9 @@
 		"monthlyLimit": "Monthly limit",
 		"monthlyNone": "No limit",
 		"monthlyHelp": "New turns stop when this project uses this number of credits in one month. Empty means no limit.",
-		"appAiMonthlyLimit": "App AI monthly budget",
+		"appAiMonthlyLimit": "Monthly AI limit for your app",
 		"appAiMonthlyDefault": "Default",
-		"appAiMonthlyHelp": "The AI calls of your app stop when they use this number of credits in one month. Empty means the default of 100 credits.",
+		"appAiMonthlyHelp": "Leave this field blank to use the default of 100 credits per month.",
 		"creditsUnit": "credits",
 		"limitsInvalid": "Use a number of credits from 0.01, with 2 decimals at most. The limit per turn is 2,500 credits at most.",
 		"limitsSave": "Save limits",
@@ -531,7 +634,9 @@
 		"deleteConfirmTitle": "Delete {name}?",
 		"deleteConfirmBody": "The app goes offline and the database, versions and chat are removed.",
 		"cancel": "Cancel",
-		"deleted": "Project deleted"
+		"deleted": "Project deleted",
+		"appAiDailyLimit": "Daily AI limit for your app",
+		"appAiDailyHelp": "Clear this field to remove the daily limit. The monthly limit still applies."
 	},
 	"chat": {
 		"title": "Chat",

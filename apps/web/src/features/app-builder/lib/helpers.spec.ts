@@ -532,7 +532,36 @@ describe("toCostCapsBody", () => {
 	])("turns %j, %j, and %j into %j", (perTurnCredits, monthlyCredits, appAiMonthlyCredits, body) => {
 		expect(
 			toCostCapsBody({ perTurnCredits, monthlyCredits, appAiMonthlyCredits }),
-		).toEqual(body);
+		).toEqual(body && { ...body, appAiDailyCapCredits: null });
+	});
+
+	it.each([
+		["", null],
+		["0.01", 1],
+		[" 15.75 ", 1575],
+		["21474836.47", 2147483647],
+		["21474836.48", undefined],
+		["0", undefined],
+		["-1", undefined],
+		["0.005", undefined],
+		["abc", undefined],
+	])("validates the daily AI limit %j without changing the other limits", (appAiDailyCredits, expected) => {
+		const body = toCostCapsBody({
+			perTurnCredits: "2",
+			monthlyCredits: "40",
+			appAiMonthlyCredits: "20",
+			appAiDailyCredits,
+		});
+		expect(body).toEqual(
+			expected === undefined
+				? null
+				: {
+						perTurnCapCredits: 200,
+						monthlyCapCredits: 4000,
+						appAiMonthlyCapCredits: 2000,
+						appAiDailyCapCredits: expected,
+					},
+		);
 	});
 
 	it("reads back a stored part-credit cap as a valid field text", () => {
@@ -548,6 +577,7 @@ describe("toCostCapsBody", () => {
 			perTurnCapCredits: 12_345,
 			monthlyCapCredits: null,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		});
 	});
 });

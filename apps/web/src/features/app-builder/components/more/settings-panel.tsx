@@ -49,7 +49,7 @@ import {
 } from "@/features/projects";
 import { useWorkspace } from "@/features/workspaces";
 import { getApiErrorMessage } from "@/lib/api-client";
-import { useTranslation } from "@/lib/i18n";
+import { formatNumber, useTranslation } from "@/lib/i18n";
 import { useUpdateCostCaps } from "../../api/app-builder.mutations";
 import {
 	appBuilderKeys,
@@ -85,19 +85,25 @@ export type SettingsPanelProps = {
 const INPUT_GROUP_CLASS =
 	"h-9 rounded-full border-night/[0.12] bg-white shadow-none dark:border-white/[0.12] dark:bg-white/[0.04]";
 
+/** A team admin can manage the shared pool. Only its owner can set limits for a personal project. */
+export function canManageCaps(
+	access: AppProject["access"],
+	actorCanManageWorkspace: boolean,
+) {
+	// Older servers omit project access. Only those responses use the workspace role.
+	if (access === undefined) return actorCanManageWorkspace;
+	return hasProjectRole(
+		access,
+		access.workspace.kind === "team" ? "admin" : "owner",
+	);
+}
+
+/** Project settings share the AI spending fields with the More view. */
 export function SettingsPanel({ project, onOpenSecrets }: SettingsPanelProps) {
 	const { t } = useTranslation();
-	// An older API sends no access: the workspace role rule of before applies.
-	// It gives the caps and the delete to owners and admins; a personal workspace counts as owner.
 	const { actorCanManageWorkspace } = useWorkspace();
 	const { access } = project;
-	// Product rule (workspaces-sharing.md 2.2): caps need a team project admin or
-	// the personal project owner, because a personal pool is the owner's money.
-	const capsRole = access?.workspace.kind === "team" ? "admin" : "owner";
-	const canManageCaps =
-		access === undefined
-			? actorCanManageWorkspace
-			: hasProjectRole(access, capsRole);
+	const canEditLimits = canManageCaps(access, actorCanManageWorkspace);
 	const canDelete =
 		access === undefined
 			? actorCanManageWorkspace
@@ -138,13 +144,13 @@ export function SettingsPanel({ project, onOpenSecrets }: SettingsPanelProps) {
 				<h2 className={PANEL_CARD_TITLE_CLASS}>
 					{t("appBuilder.settings.limitsTitle")}
 				</h2>
-				{canManageCaps ? (
+				{canEditLimits ? (
 					<SpendingLimits projectId={project.id} />
 				) : (
 					<p className={cn(PANEL_HINT_CLASS, "mt-0.5")}>
 						{access === undefined
 							? t("appBuilder.settings.limitsManagersOnly")
-							: capsRole === "admin"
+							: access.workspace.kind === "team"
 								? t("sharing.settings.capsAdminsOnly")
 								: t("sharing.settings.capsOwnerOnly")}
 					</p>
@@ -300,184 +306,179 @@ function ProjectSection({
 	);
 }
 
-/** Loads the caps of the project, then shows the form. The caller renders it only for an owner or an admin. */
-function SpendingLimits({ projectId }: { projectId: string }) {
-	const caps = useQuery(projectCostCapsQuery(projectId));
+type SpendingLimitsProps = {
+	projectId: string;
+	/** The AI panel edits only its two limits and closes the editor after a save. */
+	onAiSaved?: () => void;
+};
 
+/** Only owners and team admins can read these caps. Both panels use the same query and mutation. */
+export function SpendingLimits({ projectId, onAiSaved }: SpendingLimitsProps) {
+	const caps = useQuery(projectCostCapsQuery(projectId));
 	if (caps.data === undefined) {
 		return caps.isError ? (
-			<p className="mt-1 font-sans text-[13px] text-destructive">
+			<p role="alert" className="mt-1 font-sans text-[13px] text-destructive">
 				{getApiErrorMessage(caps.error)}
 			</p>
 		) : (
 			<Skeleton className="mt-4 h-24 rounded-[16px]" />
 		);
 	}
-	// A save writes new caps into the query. The new key resets the drafts to the stored values.
+	// A save replaces all four values. Reset the drafts when the stored caps change.
 	return (
 		<SpendingLimitsForm
-			key={`${caps.data.perTurnCapCredits}:${caps.data.monthlyCapCredits}:${caps.data.appAiMonthlyCapCredits}`}
+			key={JSON.stringify(caps.data)}
 			projectId={projectId}
 			caps={caps.data}
+			onAiSaved={onAiSaved}
 		/>
 	);
 }
 
-/** The three cap fields in credits (2 decimals at most), and Save. Save is on only for a valid change. */
+// The AI panel offers common daily budgets in whole credits.
+const DAILY_PRESETS = [10, 25, 50, 100] as const;
+
 function SpendingLimitsForm({
 	projectId,
 	caps,
-}: {
-	projectId: string;
-	/** The stored caps from projectCostCapsQuery, in centi-credits. */
+	onAiSaved,
+}: SpendingLimitsProps & {
+	/** The stored limits in centi-credits. */
 	caps: ProjectCostCaps;
 }) {
-	const { t } = useTranslation();
+	const { t, locale } = useTranslation();
 	const update = useUpdateCostCaps(projectId);
-	const perTurnId = useId();
-	const monthlyId = useId();
-	const appAiMonthlyId = useId();
+	const formId = useId();
 	const errorId = useId();
-	const [perTurnCredits, setPerTurnCredits] = useState(() =>
-		costCapToDraft(caps.perTurnCapCredits),
-	);
-	const [monthlyCredits, setMonthlyCredits] = useState(() =>
-		costCapToDraft(caps.monthlyCapCredits),
-	);
-	const [appAiMonthlyCredits, setAppAiMonthlyCredits] = useState(() =>
-		costCapToDraft(caps.appAiMonthlyCapCredits),
-	);
-	const body = toCostCapsBody({
-		perTurnCredits,
-		monthlyCredits,
-		appAiMonthlyCredits,
-	});
-	// Each field alone, with "" in the other ones, so only the wrong field is marked invalid.
-	const isPerTurnValid =
-		toCostCapsBody({
-			perTurnCredits,
-			monthlyCredits: "",
-			appAiMonthlyCredits: "",
-		}) !== null;
-	const isMonthlyValid =
-		toCostCapsBody({
-			perTurnCredits: "",
-			monthlyCredits,
-			appAiMonthlyCredits: "",
-		}) !== null;
-	const isAppAiMonthlyValid =
-		toCostCapsBody({
-			perTurnCredits: "",
-			monthlyCredits: "",
-			appAiMonthlyCredits,
-		}) !== null;
+	// The API replaces every limit. Keep the builder values even when the AI panel hides their fields.
+	const [draft, setDraft] = useState(() => ({
+		perTurnCredits: costCapToDraft(caps.perTurnCapCredits),
+		monthlyCredits: costCapToDraft(caps.monthlyCapCredits),
+		appAiDailyCredits: costCapToDraft(caps.appAiDailyCapCredits),
+		appAiMonthlyCredits: costCapToDraft(caps.appAiMonthlyCapCredits),
+	}));
+	const body = toCostCapsBody(draft);
 	const isChanged =
 		body !== null &&
 		(body.perTurnCapCredits !== caps.perTurnCapCredits ||
 			body.monthlyCapCredits !== caps.monthlyCapCredits ||
+			body.appAiDailyCapCredits !== caps.appAiDailyCapCredits ||
 			body.appAiMonthlyCapCredits !== caps.appAiMonthlyCapCredits);
+	const fields = [
+		{
+			key: "perTurnCredits",
+			label: "perTurnLimit",
+			placeholder: "perTurnDefault",
+			help: "perTurnHelp",
+		},
+		{
+			key: "monthlyCredits",
+			label: "monthlyLimit",
+			placeholder: "monthlyNone",
+			help: "monthlyHelp",
+		},
+		{
+			key: "appAiDailyCredits",
+			label: "appAiDailyLimit",
+			placeholder: "monthlyNone",
+			help: "appAiDailyHelp",
+		},
+		{
+			key: "appAiMonthlyCredits",
+			label: "appAiMonthlyLimit",
+			placeholder: "appAiMonthlyDefault",
+			help: "appAiMonthlyHelp",
+		},
+	] as const;
 
 	return (
 		<form
 			className="mt-4 flex flex-col gap-4"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (!body || !isChanged) return;
+				if (!body || !isChanged || update.isPending) return;
 				update.mutate(body, {
-					onSuccess: () => toast.success(t("appBuilder.settings.limitsSaved")),
+					onSuccess: () => {
+						toast.success(t("appBuilder.settings.limitsSaved"));
+						onAiSaved?.();
+					},
 				});
 			}}
 		>
-			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-				<Field className="gap-2">
-					<FieldLabel htmlFor={perTurnId} className={PANEL_FIELD_LABEL_CLASS}>
-						{t("appBuilder.settings.perTurnLimit")}
-					</FieldLabel>
-					<InputGroup className={INPUT_GROUP_CLASS}>
-						<InputGroupInput
-							id={perTurnId}
-							type="number"
-							inputMode="decimal"
-							min={0.01}
-							step={0.01}
-							value={perTurnCredits}
-							placeholder={t("appBuilder.settings.perTurnDefault")}
-							aria-invalid={!isPerTurnValid}
-							aria-describedby={isPerTurnValid ? undefined : errorId}
-							className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
-							onChange={(event) => setPerTurnCredits(event.target.value)}
-						/>
-						<InputGroupAddon align="inline-end" className="pe-4">
-							<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
-								{t("appBuilder.settings.creditsUnit")}
-							</InputGroupText>
-						</InputGroupAddon>
-					</InputGroup>
-					<FieldDescription className={PANEL_HINT_CLASS}>
-						{t("appBuilder.settings.perTurnHelp")}
-					</FieldDescription>
-				</Field>
-				<Field className="gap-2">
-					<FieldLabel htmlFor={monthlyId} className={PANEL_FIELD_LABEL_CLASS}>
-						{t("appBuilder.settings.monthlyLimit")}
-					</FieldLabel>
-					<InputGroup className={INPUT_GROUP_CLASS}>
-						<InputGroupInput
-							id={monthlyId}
-							type="number"
-							inputMode="decimal"
-							min={0.01}
-							step={0.01}
-							value={monthlyCredits}
-							placeholder={t("appBuilder.settings.monthlyNone")}
-							aria-invalid={!isMonthlyValid}
-							aria-describedby={isMonthlyValid ? undefined : errorId}
-							className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
-							onChange={(event) => setMonthlyCredits(event.target.value)}
-						/>
-						<InputGroupAddon align="inline-end" className="pe-4">
-							<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
-								{t("appBuilder.settings.creditsUnit")}
-							</InputGroupText>
-						</InputGroupAddon>
-					</InputGroup>
-					<FieldDescription className={PANEL_HINT_CLASS}>
-						{t("appBuilder.settings.monthlyHelp")}
-					</FieldDescription>
-				</Field>
-				<Field className="gap-2">
-					<FieldLabel
-						htmlFor={appAiMonthlyId}
-						className={PANEL_FIELD_LABEL_CLASS}
-					>
-						{t("appBuilder.settings.appAiMonthlyLimit")}
-					</FieldLabel>
-					<InputGroup className={INPUT_GROUP_CLASS}>
-						<InputGroupInput
-							id={appAiMonthlyId}
-							type="number"
-							inputMode="decimal"
-							min={0.01}
-							step={0.01}
-							value={appAiMonthlyCredits}
-							placeholder={t("appBuilder.settings.appAiMonthlyDefault")}
-							aria-invalid={!isAppAiMonthlyValid}
-							aria-describedby={isAppAiMonthlyValid ? undefined : errorId}
-							className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
-							onChange={(event) => setAppAiMonthlyCredits(event.target.value)}
-						/>
-						<InputGroupAddon align="inline-end" className="pe-4">
-							<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
-								{t("appBuilder.settings.creditsUnit")}
-							</InputGroupText>
-						</InputGroupAddon>
-					</InputGroup>
-					<FieldDescription className={PANEL_HINT_CLASS}>
-						{t("appBuilder.settings.appAiMonthlyHelp")}
-					</FieldDescription>
-				</Field>
+			<div className="grid @min-[580px]/more:grid-cols-2 grid-cols-1 gap-4">
+				{fields.map(({ key, label, placeholder, help }) => {
+					// The AI panel cannot edit builder limits.
+					if (
+						onAiSaved &&
+						(key === "perTurnCredits" || key === "monthlyCredits")
+					)
+						return null;
+					const id = `${formId}-${key}`;
+					// Check each field alone so a mistake marks only that field.
+					const invalid =
+						body === null &&
+						toCostCapsBody({
+							perTurnCredits: "",
+							monthlyCredits: "",
+							appAiMonthlyCredits: "",
+							[key]: draft[key],
+						}) === null;
+					return (
+						<Field key={key} className="gap-2">
+							<FieldLabel htmlFor={id} className={PANEL_FIELD_LABEL_CLASS}>
+								{t(`appBuilder.settings.${label}`)}
+							</FieldLabel>
+							<InputGroup className={INPUT_GROUP_CLASS}>
+								<InputGroupInput
+									id={id}
+									type="number"
+									inputMode="decimal"
+									// The contract accepts amounts starting at one centi-credit.
+									min={0.01}
+									step={0.01}
+									value={draft[key]}
+									placeholder={t(`appBuilder.settings.${placeholder}`)}
+									aria-invalid={invalid}
+									aria-describedby={invalid ? errorId : undefined}
+									className="ps-4 tabular-nums placeholder:text-night/40 dark:placeholder:text-foreground/40"
+									onChange={(event) =>
+										setDraft({ ...draft, [key]: event.target.value })
+									}
+								/>
+								<InputGroupAddon align="inline-end" className="pe-4">
+									<InputGroupText className="font-grotesk text-[12.5px] text-night/45 dark:text-foreground/45">
+										{t("appBuilder.settings.creditsUnit")}
+									</InputGroupText>
+								</InputGroupAddon>
+							</InputGroup>
+							{onAiSaved && key === "appAiDailyCredits" ? (
+								<div className="flex flex-wrap gap-1.5">
+									{DAILY_PRESETS.map((credits) => (
+										<button
+											type="button"
+											key={credits}
+											aria-pressed={Number(draft.appAiDailyCredits) === credits}
+											onClick={() =>
+												setDraft({
+													...draft,
+													appAiDailyCredits: String(credits),
+												})
+											}
+											className="rounded-full border px-3 py-1 font-grotesk text-xs tabular-nums hover:bg-muted aria-pressed:border-primary/30 aria-pressed:bg-primary/10 aria-pressed:text-ember-text"
+										>
+											{formatNumber(credits, locale)}
+										</button>
+									))}
+								</div>
+							) : null}
+							<FieldDescription className={PANEL_HINT_CLASS}>
+								{t(`appBuilder.settings.${help}`)}
+							</FieldDescription>
+						</Field>
+					);
+				})}
 			</div>
-			<div className="flex items-center justify-between gap-3">
+			<div className="flex flex-wrap items-center justify-between gap-3">
 				<p
 					id={errorId}
 					role="alert"

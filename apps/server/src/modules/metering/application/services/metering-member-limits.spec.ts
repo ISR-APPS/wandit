@@ -428,7 +428,7 @@ describe("project spend cap", () => {
 
 		if (outcome === "refuses") {
 			await expect(reserve).rejects.toEqual(
-				new ProjectSpendCapError(PROJECT_ID, 10_000, 9_001),
+				new ProjectSpendCapError(PROJECT_ID, 10_000, 9_001, "month"),
 			);
 			// The throw rolls the debit back with the transaction; no event exists.
 			expect(insertedEvents).toHaveLength(0);
@@ -442,6 +442,28 @@ describe("project spend cap", () => {
 			await expect(reserve).resolves.toMatchObject({ replayed: false });
 			expect(insertedEvents).toHaveLength(1);
 		}
+	});
+
+	it("refuses with window 'day' when daily spend plus hold exceeds the daily cap", async () => {
+		const { insertedEvents, service } = buildService({ projectSpent: 1_500 });
+
+		const reserve = service.reserveWithReplay(
+			"app_ai_gateway",
+			{ actorUserId: ACTOR },
+			{
+				...capEstimate,
+				credits: 600,
+				projectDailySpendCap: {
+					capCredits: 2_000,
+					sinceUtc: new Date("2026-11-12T00:00:00.000Z"),
+				},
+			},
+		);
+
+		await expect(reserve).rejects.toEqual(
+			new ProjectSpendCapError(PROJECT_ID, 2_000, 1_500, "day"),
+		);
+		expect(insertedEvents).toHaveLength(0);
 	});
 });
 

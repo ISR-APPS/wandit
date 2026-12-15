@@ -26,42 +26,52 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
 	const onSend = vi.fn<ComposerProps["onSend"]>(async () => true);
 	// I18nProvider requires children in its props type for createElement calls.
 	// The dictation hook refreshes the credits, so it needs a query client.
-	const providerProps: ComponentProps<typeof I18nProvider> = {
-		locale: "en",
-		dictionary: fallbackDictionary,
-		setLocale: () => {},
-		children: createElement(
-			QueryClientProvider,
-			{ client: new QueryClient() },
-			createElement(
-				TooltipProvider,
-				null,
-				createElement(Composer, {
-					targets: [],
-					onRemoveTarget: vi.fn(),
-					isSending: false,
-					onSend,
-					placeholder: "Ask Wandit…",
-					isPlanMode: false,
-					onPlanModeChange: vi.fn(),
-					// No tier list: the menu hides, as while the list loads.
-					modelPick: {
-						tiers: undefined,
-						modelId: undefined,
-						setModelId: vi.fn(),
-						thinking: "balanced",
-						setThinking: vi.fn(),
-					},
-					modelLock: null,
-					canCloneSite: false,
-					contextUsage: null,
-					...props,
-				}),
+	const client = new QueryClient();
+	const tree = (pendingDraft: ComposerProps["pendingDraft"]) => {
+		const providerProps: ComponentProps<typeof I18nProvider> = {
+			locale: "en",
+			dictionary: fallbackDictionary,
+			setLocale: () => {},
+			children: createElement(
+				QueryClientProvider,
+				{ client },
+				createElement(
+					TooltipProvider,
+					null,
+					createElement(Composer, {
+						targets: [],
+						onRemoveTarget: vi.fn(),
+						isSending: false,
+						onSend,
+						placeholder: "Ask Wandit…",
+						isPlanMode: false,
+						onPlanModeChange: vi.fn(),
+						// No tier list: the menu hides, as while the list loads.
+						modelPick: {
+							tiers: undefined,
+							modelId: undefined,
+							setModelId: vi.fn(),
+							thinking: "balanced",
+							setThinking: vi.fn(),
+						},
+						modelLock: null,
+						canCloneSite: false,
+						contextUsage: null,
+						...props,
+						pendingDraft,
+					}),
+				),
 			),
-		),
+		};
+		return createElement(I18nProvider, providerProps);
 	};
-	render(createElement(I18nProvider, providerProps));
-	return { onSend, textarea: screen.getByRole<HTMLTextAreaElement>("textbox") };
+	const { rerender } = render(tree(props.pendingDraft));
+	return {
+		onSend,
+		insert: (pendingDraft: ComposerProps["pendingDraft"]) =>
+			rerender(tree(pendingDraft)),
+		textarea: screen.getByRole<HTMLTextAreaElement>("textbox"),
+	};
 }
 
 function typeAndEnter(textarea: HTMLTextAreaElement, value: string) {
@@ -150,6 +160,23 @@ describe("Composer", () => {
 			await screen.findByRole("button", { name: "Launch Nuclear" }),
 		);
 		expect(setModelId).toHaveBeenCalledExactlyOnceWith("nuclear-fast");
+	});
+
+	it("appends each feature request once and leaves it in focus for review", () => {
+		const consumed = vi.fn();
+		const { insert, onSend, textarea } = renderComposer({
+			onConsumePendingDraft: consumed,
+		});
+		fireEvent.change(textarea, { target: { value: "Keep this" } });
+		insert({ id: 1, text: "Add a chat" });
+		insert({ id: 1, text: "Add a chat" });
+		expect(textarea.value).toBe("Keep this\n\nAdd a chat");
+		expect(document.activeElement).toBe(textarea);
+		expect(consumed).toHaveBeenCalledTimes(1);
+		fireEvent.change(textarea, { target: { value: "  " } });
+		insert({ id: 2, text: "Add a chat" });
+		expect(textarea.value).toBe("Add a chat");
+		expect(onSend).not.toHaveBeenCalled();
 	});
 
 	it("sends the trimmed draft on Enter and clears it", () => {
