@@ -256,6 +256,10 @@ function EmailCodeView({
 	const failure = verifyCode.error ?? resendCode.error;
 	// Supabase accepts a code one time. After a right code, the code check must not run again.
 	const isCodeAccepted = verifyCode.isSuccess;
+	// Rare: the sign-up accepts a leaked password when the leak check of Supabase does not answer. The save then refuses it.
+	const isPasswordRefused =
+		finishSignUp.error !== null &&
+		authErrorKey(finishSignUp.error) === "auth.errors.weakPassword";
 	// One call at a time: a reset of a call that runs loses its success callback.
 	const isCallRunning =
 		verifyCode.isPending || finishSignUp.isPending || resendCode.isPending;
@@ -334,7 +338,11 @@ function EmailCodeView({
 			{/* The code was right, but the password save or the session failed. "Confirm" runs that step again. */}
 			{finishSignUp.isError ? (
 				<AppText className="text-danger" variant="caption">
-					{t("auth.errors.signUpNotFinished")}
+					{t(
+						isPasswordRefused
+							? "auth.errors.weakPassword"
+							: "auth.errors.signUpNotFinished",
+					)}
 				</AppText>
 			) : null}
 			{resendCode.isSuccess ? (
@@ -360,9 +368,9 @@ function EmailCodeView({
 			>
 				{t("auth.resendCode")}
 			</AppButton>
-			{/* Off while a call runs: the view must stay until the password is saved. */}
+			{/* Off while a call runs: the view must stay until the password is saved. A failed last step turns it on as the way out. */}
 			<AppButton
-				isDisabled={isCallRunning || isCodeAccepted}
+				isDisabled={isCallRunning || (isCodeAccepted && !finishSignUp.isError)}
 				onPress={onUseAnotherEmail}
 				variant="ghost"
 			>

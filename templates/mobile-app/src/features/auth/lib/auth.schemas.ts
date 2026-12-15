@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 
-// 8 characters: stricter than the Supabase minimum of 6, and short enough to type on a phone.
+// 8 characters: the minimum that the host sets on the backend. Supabase refuses a shorter password.
 const PASSWORD_MIN_LENGTH = 8;
 
 /** 6 digits: the code length that the host sets on the backend for the sign-up email. */

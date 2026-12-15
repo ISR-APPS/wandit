@@ -373,6 +373,10 @@ The phone preview is the store Expo Go app. It holds a fixed set of native modul
   Keep the neutral hint line of the code view, and the neutral line after "Send a new code".
 - On a backend that sends no email, a sign-up with a used address gives the `emailTaken` text.
   Keep that text.
+- Supabase refuses a weak password: fewer than 8 characters, or a password from a public leak list.
+  The user must see `auth.errors.weakPassword`. Never replace it with one general text.
+  Show a failed sign-in, sign-up, code check, or "Send a new code" with `t(authErrorKey(error))`.
+  The password save after the code shows `weakPassword` too. Its other failures show `signUpNotFinished`.
 - The email holds a code, not a link. Do not build a confirmation link or a deep link.
   Do not build a "check your email" step that waits for a link. Expo Go cannot receive a link.
 - Do not build OAuth sign-in (Google, Apple, or another provider), magic link sign-in,
