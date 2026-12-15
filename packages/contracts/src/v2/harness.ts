@@ -10,6 +10,7 @@ import { fileRefSchema } from "../v1/attachments";
 import { composerMetadataSchema } from "../v1/chats";
 import { presentPlanHostToolInputSchema } from "./host-tools";
 import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
+import { securityFixTargetSchema } from "./security-scan";
 import {
 	builderThinkingSchema,
 	builderTurnActionSchema,
@@ -181,6 +182,8 @@ export const builderTurnSpecSchema = z.object({
 	thinking: builderThinkingSchema.default("balanced"),
 	// The @-tag of the sources menu. Specs saved before the menu have none.
 	action: builderTurnActionSchema.optional(),
+	// Findings started from the Security panel Fix button. Absent on normal turns.
+	securityFix: securityFixTargetSchema.optional(),
 });
 
 /** Parsed `builder_turns.spec`; `message` may be empty when attachments carry the turn. */

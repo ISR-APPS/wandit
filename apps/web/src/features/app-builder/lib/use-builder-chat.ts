@@ -25,6 +25,7 @@ import {
 	type BuilderTurnStatus,
 	createTurnResponseSchema,
 	type PreviewTarget,
+	type SecurityFixTarget,
 	type TurnApprovalAnswer,
 	type TurnEstimate,
 	type TurnQuestionAnswer,
@@ -77,6 +78,8 @@ export type BuilderChatSend = {
 	targets?: PreviewTarget[];
 	/** The @-tag of the sources menu. It goes in the turn body and on the user message as a `data-action` part. */
 	action?: BuilderTurnAction;
+	/** Security scan findings started from the Security panel Fix button. Marked fixed on turn success. */
+	securityFix?: SecurityFixTarget;
 };
 
 /**
@@ -507,6 +510,9 @@ export function useBuilderChat(
 						...(sendInput.mode ? { mode: sendInput.mode } : {}),
 						...(sendInput.thinking ? { thinking: sendInput.thinking } : {}),
 						...(sendInput.action ? { action: sendInput.action } : {}),
+						...(sendInput.securityFix
+							? { securityFix: sendInput.securityFix }
+							: {}),
 					},
 				},
 			);

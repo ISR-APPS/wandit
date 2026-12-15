@@ -822,6 +822,8 @@ export type BuilderTurnDeps = {
 		readAdvisors: ((backend: BackendRef) => Promise<GateFinding[]>) | null;
 		/** Stores the report row; a repeated insert for one turn is a no-op. */
 		insert: SecurityScansRepository["insert"];
+		/** Marks targeted findings fixed on one scan row when a security-fix build turn succeeds. */
+		markFindingsFixed: SecurityScansRepository["markFindingsFixed"];
 	};
 };
 
@@ -3325,6 +3327,34 @@ export async function runBuilderTurn(
 				);
 				await writeEvent({ data: securityPart, type: "part" });
 				securityParts.push(securityPart);
+			}
+			// Mark Security panel findings fixed before the `done` event, so the
+			// browser's post-turn refetch sees the updated scan right away.
+			if (
+				spec.mode === "build" &&
+				spec.securityFix !== undefined &&
+				outcome.status === "succeeded"
+			) {
+				try {
+					await deps.securityScan.markFindingsFixed({
+						findingIds: spec.securityFix.findingIds,
+						fixedAt: new Date(deps.now()).toISOString(),
+						projectId,
+						scanId: spec.securityFix.scanId,
+						turnId,
+					});
+				} catch (error) {
+					// A failed scan-row update must not fail a completed build turn.
+					logger.error("security-scan.mark-fixed-failed", {
+						message: messageOf(error),
+						projectId,
+						scanId: spec.securityFix.scanId,
+						turnId,
+					});
+					Sentry.captureException(error, {
+						tags: { projectId, turnId },
+					});
+				}
 			}
 
 			// One stream part and one message part per card the user must

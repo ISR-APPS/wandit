@@ -43,6 +43,7 @@ import {
 	APP_AUTH_EMAILS_PER_HOUR,
 	APP_AUTH_NO_LINK_HTML,
 	APP_AUTH_NO_LINK_SUBJECT,
+	APP_AUTH_PASSWORD_MIN_LENGTH,
 	APP_AUTH_SMTP_HOST,
 	APP_AUTH_SMTP_PORT,
 	APP_AUTH_SMTP_USER,
@@ -777,7 +778,14 @@ export class SupabaseManagementClient {
 					// The API takes one comma-separated string, not an array.
 					uri_allow_list: input.uriAllowList?.join(","),
 					external_email_enabled: input.externalEmailEnabled,
+					// Security check: lock down auth defaults on every provisioned backend.
+					external_anonymous_users_enabled: false,
 					mailer_autoconfirm: sender === null,
+					mailer_otp_exp: APP_AUTH_CODE_TTL_SEC,
+					mailer_secure_email_change_enabled: true,
+					password_min_length: APP_AUTH_PASSWORD_MIN_LENGTH,
+					refresh_token_rotation_enabled: true,
+					security_manual_linking_enabled: false,
 					...(sender === null
 						? {}
 						: {
@@ -800,7 +808,6 @@ export class SupabaseManagementClient {
 								mailer_subjects_email_change: APP_AUTH_NO_LINK_SUBJECT,
 								mailer_templates_email_change_content: APP_AUTH_NO_LINK_HTML,
 								rate_limit_email_sent: APP_AUTH_EMAILS_PER_HOUR,
-								mailer_otp_exp: APP_AUTH_CODE_TTL_SEC,
 								mailer_otp_length: APP_AUTH_CODE_LENGTH,
 							}),
 				},
@@ -890,6 +897,21 @@ export class SupabaseManagementClient {
 				smtp_sender_name: input.senderName,
 				mailer_templates_confirmation_content: input.confirmationHtml,
 			},
+		});
+	}
+
+	/**
+	 * Turns on HaveIBeenPwned leaked-password checks for the project.
+	 * Provisioning calls it separately because Supabase gates HIBP to Pro+ plans.
+	 */
+	async enableLeakedPasswordProtection(scope: BackendRef): Promise<void> {
+		await this.requireOwnedRef(scope);
+		await this.request<void>({
+			method: "PATCH",
+			path: `/projects/${scope.ref}/config/auth`,
+			bucket: supabaseRateLimitKeys.project(scope.ref),
+			limitPerMinute: SUPABASE_REQUESTS_PER_MINUTE,
+			body: { password_hibp_enabled: true },
 		});
 	}
 

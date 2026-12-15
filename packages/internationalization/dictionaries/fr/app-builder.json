@@ -383,6 +383,14 @@
 		"fixLabel": "Comment corriger",
 		"learnMore": "En savoir plus",
 		"fix": "Corriger",
+		"fixing": "Correction…",
+		"fixed": "Corrigé",
+		"fixedAt": "Mis à jour le {date}",
+		"fixedCount": {
+			"one": "{count} corrigé",
+			"other": "{count} corrigés"
+		},
+		"allFixedHint": "Tous les problèmes de cette analyse ont été corrigés. Lance une nouvelle analyse pour vérifier.",
 		"fixAll": {
 			"one": "Corriger le problème critique ou élevé",
 			"other": "Corriger les {count} problèmes critiques et élevés"

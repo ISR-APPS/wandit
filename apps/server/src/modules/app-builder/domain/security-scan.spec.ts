@@ -10,6 +10,7 @@ import {
 	codeFindingsOf,
 	databaseFindingsOf,
 	dependencyFindingsOf,
+	markReportFindingsFixed,
 	securityScanReportOf,
 } from "./security-scan";
 
@@ -41,6 +42,8 @@ function finding(
 	return {
 		detail: "",
 		fix: "",
+		fixedAt: null,
+		fixedByTurnId: null,
 		id,
 		location: null,
 		severity,
@@ -85,6 +88,8 @@ describe("dependencyFindingsOf", () => {
 			{
 				detail: "Vulnerable versions: <2.0.0. Dependency path: .>next>pkg-1.",
 				fix: "Upgrade pkg-1 to >=2.0.0.",
+				fixedAt: null,
+				fixedByTurnId: null,
 				id: "dependency:1",
 				location: "pkg-1@1.2.0",
 				severity: "critical",
@@ -163,6 +168,8 @@ describe("codeFindingsOf", () => {
 					// U+0000 goes: Postgres jsonb refuses it.
 					detail: "Any user reads every order.",
 					fix: "Filter by the user id.",
+					fixedAt: null,
+					fixedByTurnId: null,
 					id: "code:fp-1",
 					location: "src/lib/db.ts:42",
 					severity: "info",
@@ -174,6 +181,8 @@ describe("codeFindingsOf", () => {
 				{
 					detail: "The token may reach the bundle.",
 					fix: "To check: run the app; read the policy",
+					fixedAt: null,
+					fixedByTurnId: null,
 					id: "code:fp-2",
 					location: "src/lib/db.ts:42",
 					severity: null,
@@ -248,5 +257,42 @@ describe("securityScanReportOf", () => {
 
 		expect(report.findings).toHaveLength(SECURITY_SCAN_MAX_FINDINGS);
 		expect(report.findings[0]?.id).toBe("critical");
+	});
+});
+
+describe("markReportFindingsFixed", () => {
+	it("marks matching open findings fixed and keeps already-fixed findings untouched", () => {
+		const alreadyFixed = {
+			...finding("f-1", "critical"),
+			fixedAt: "2026-12-01T10:00:00.000Z",
+			fixedByTurnId: "00000000-0000-4000-8000-000000000001",
+		};
+		const report = securityScanReportOf({
+			checks: ALL_OK,
+			findings: [alreadyFixed, finding("f-2", "high"), finding("f-3", "low")],
+		});
+
+		const first = markReportFindingsFixed(report, {
+			findingIds: ["f-1", "f-2", "missing"],
+			fixedAt: "2026-12-02T12:00:00.000Z",
+			turnId: "00000000-0000-4000-8000-000000000002",
+		});
+		expect(first.updated).toBe(true);
+		expect(first.report.findings[0]).toEqual(alreadyFixed);
+		expect(first.report.findings[1]).toMatchObject({
+			fixedAt: "2026-12-02T12:00:00.000Z",
+			fixedByTurnId: "00000000-0000-4000-8000-000000000002",
+			id: "f-2",
+		});
+		expect(first.report.findings[2]?.fixedAt).toBeNull();
+
+		// A repeat call for already-fixed findings is a no-op.
+		const second = markReportFindingsFixed(first.report, {
+			findingIds: ["f-2"],
+			fixedAt: "2026-12-03T12:00:00.000Z",
+			turnId: "00000000-0000-4000-8000-000000000003",
+		});
+		expect(second.updated).toBe(false);
+		expect(second.report).toBe(first.report);
 	});
 });
