@@ -25,8 +25,9 @@ desktop-shell-electron/
     src/paths.js                  the data folders
     src/app-origin.js             the app origin, the CSP, the path guard, the request rule
     src/window.js                 the app:// protocol, the session locks, the main window
-    src/preload.js                the bridge window.wanditDesktop (4 functions)
-    src/commands.js               the 4 IPC commands: sender check, input check, queue
+    src/preload.js                the bridge window.wanditDesktop (5 functions)
+    src/commands.js               the 5 IPC commands: sender check, input check, queue, file export
+    src/files.js                  safe file export through a native Save dialog (allow list, magic bytes, 25 MiB cap)
     src/input.js                  the type checks of the command arguments
     src/menu.js                   the native menu, Back up now, Export data, Import data
     src/dialogs.js                the native message dialogs
@@ -78,7 +79,7 @@ doc). The packaging config packs `../dist` as `dist/` and `../migrations` as
   home route. The root path and each unknown path answer `index.html`. A path guard refuses each path outside the packed `dist` folder. Every
   answer has the CSP of `src/app-origin.js`. The shell does not freeze prototypes.
 - **Window.** Context isolation and the sandbox are on. Node integration, the webview tag,
-  and the developer tools of a packed app are off. The preload script gives the page 4
+  and the developer tools of a packed app are off. The preload script gives the page 5
   functions and nothing else.
 - **Commands.** Each IPC handler accepts only the top frame of the main window on the
   app origin. `input.js` checks the types. `database.js` checks the limits of section 4.
