@@ -1,3 +1,8 @@
+/**
+ * Stores user feedback reports, mirrors them to Linear, and scores Langfuse traces.
+ * `FeedbackController.create` calls `create` for every signed-in submission.
+ * Verifies reported reply ownership via `ProjectAccessService` before linking turns.
+ */
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { AuthUser } from "@wandit/auth";
@@ -9,12 +14,14 @@ import type {
 import { env } from "@wandit/env/server";
 import { Sentry } from "@wandit/observability/nestjs";
 
+import { ProjectAccessService } from "../../../projects";
 import { projectIdFromPageUrl } from "../../domain/feedback-page-url";
 import { feedbackTitle } from "../../domain/feedback-title";
 import {
 	FEEDBACK_LABEL_NAME,
 	SENTRY_RECENT_ERROR_MS,
 } from "../../feedback.constants";
+import { FeedbackLangfuseClient } from "../../infrastructure/langfuse/feedback-langfuse.client";
 import { LinearClient } from "../../infrastructure/linear/linear.client";
 import { FeedbackRepository } from "../../infrastructure/persistence/feedback.repository";
 import { FeedbackScreenshotStore } from "../../infrastructure/storage/feedback-screenshot.store";
@@ -90,6 +97,13 @@ export class FeedbackService {
 		private readonly repository: FeedbackRepository,
 		@Inject(FeedbackScreenshotStore)
 		private readonly screenshotStore: FeedbackScreenshotStore,
+		@Inject(ProjectAccessService)
+		private readonly projectAccess: Pick<ProjectAccessService, "resolve">,
+		@Inject(FeedbackLangfuseClient)
+		private readonly langfuseClient: Pick<
+			FeedbackLangfuseClient,
+			"recordUserReport"
+		>,
 	) {}
 
 	async create(
@@ -101,23 +115,31 @@ export class FeedbackService {
 		const submittedAt = new Date();
 		const teamId = env.LINEAR_FEEDBACK_TEAM_ID;
 		const linearReady = Boolean(env.LINEAR_API_KEY && teamId);
-		const [screenshotUrl, linearAssetUrl] = await Promise.all([
-			request.screenshot
-				? this.screenshotStore.store(feedbackId, request.screenshot.dataUrl)
-				: null,
-			linearReady && request.screenshot
-				? this.linearClient.uploadScreenshot(request.screenshot.dataUrl)
-				: null,
-		]);
+		const [screenshotUrl, linearAssetUrl, replyAttribution] = await Promise.all(
+			[
+				request.screenshot
+					? this.screenshotStore.store(feedbackId, request.screenshot.dataUrl)
+					: null,
+				linearReady && request.screenshot
+					? this.linearClient.uploadScreenshot(request.screenshot.dataUrl)
+					: null,
+				this.resolveReplyAttribution(user.id, request),
+			],
+		);
+		const resolvedChatId = replyAttribution.chatId ?? request.chatId ?? null;
+		const resolvedProjectId =
+			replyAttribution.projectId ?? projectIdFromPageUrl(request.pageUrl);
 
 		await this.repository.insert({
 			id: feedbackId,
 			userId: user.id,
-			chatId: request.chatId ?? null,
+			chatId: resolvedChatId,
+			messageId: replyAttribution.messageId,
+			turnId: replyAttribution.turnId,
 			authSessionId,
 			reporterName: user.name || "Unknown",
 			reporterEmail: user.email,
-			projectId: projectIdFromPageUrl(request.pageUrl),
+			projectId: resolvedProjectId,
 			category: request.category ?? null,
 			message: request.message,
 			pageUrl: request.pageUrl,
@@ -138,19 +160,69 @@ export class FeedbackService {
 			kind: "received",
 		});
 
-		const issueId =
+		const [issueId] = await Promise.all([
 			linearReady && teamId
-				? await this.mirrorToLinear(
+				? this.mirrorToLinear(
 						feedbackId,
 						teamId,
 						user,
 						request,
 						submittedAt,
 						linearAssetUrl,
+						replyAttribution,
 					)
-				: null;
+				: null,
+			replyAttribution.turnId
+				? this.langfuseClient.recordUserReport({
+						feedbackId,
+						turnId: replyAttribution.turnId,
+						message: request.message,
+						category: request.category ?? null,
+					})
+				: null,
+		]);
 
 		return { feedbackId, issueId };
+	}
+
+	/**
+	 * Verifies that the caller can access the project owning a reported reply.
+	 * Drops unverified ids so a caller cannot attach Langfuse scores to foreign turns.
+	 */
+	private async resolveReplyAttribution(
+		userId: string,
+		request: CreateFeedbackRequest,
+	): Promise<{
+		projectId: string | null;
+		chatId: string | null;
+		messageId: string | null;
+		turnId: string | null;
+	}> {
+		if (!request.messageId && !request.turnId) {
+			return { projectId: null, chatId: null, messageId: null, turnId: null };
+		}
+
+		const target = await this.repository.findReplyTarget({
+			chatId: request.chatId,
+			messageId: request.messageId,
+			turnId: request.turnId,
+		});
+		if (!target) {
+			return { projectId: null, chatId: null, messageId: null, turnId: null };
+		}
+
+		// Security: check live project access before storing reply ids or scoring Langfuse.
+		const access = await this.projectAccess.resolve(userId, target.projectId);
+		if (!access) {
+			return { projectId: null, chatId: null, messageId: null, turnId: null };
+		}
+
+		return {
+			projectId: target.projectId,
+			chatId: target.chatId,
+			messageId: target.messageId,
+			turnId: target.turnId,
+		};
 	}
 
 	private buildTitle(message: string, category?: FeedbackCategory): string {
@@ -167,6 +239,7 @@ export class FeedbackService {
 		request: CreateFeedbackRequest,
 		submittedAt: Date,
 		assetUrl: string | null,
+		replyAttribution: { messageId: string | null; turnId: string | null },
 	): Promise<string | null> {
 		try {
 			const labelId = await this.linearClient.findOrCreateLabel(
@@ -180,6 +253,7 @@ export class FeedbackService {
 					submittedAt,
 					assetUrl,
 					feedbackId,
+					replyAttribution,
 				),
 				labelIds: [labelId],
 				teamId,
@@ -212,6 +286,7 @@ export class FeedbackService {
 		submittedAt: Date,
 		assetUrl: string | null,
 		feedbackId: string,
+		replyAttribution: { messageId: string | null; turnId: string | null },
 	): string {
 		const lines: string[] = [];
 
@@ -236,6 +311,14 @@ export class FeedbackService {
 		lines.push(`**Page URL:** ${renderUrl(request.pageUrl)}`);
 		lines.push(`**Submitted at:** ${submittedAt.toISOString()}`);
 		lines.push(`**Feedback id:** ${codeSpan(feedbackId)}`);
+
+		if (replyAttribution.messageId) {
+			lines.push(`**Message id:** ${codeSpan(replyAttribution.messageId)}`);
+		}
+
+		if (replyAttribution.turnId) {
+			lines.push(`**Turn id:** ${codeSpan(replyAttribution.turnId)}`);
+		}
 
 		if (request.replayUrl) {
 			lines.push(`**Session replay:** ${renderUrl(request.replayUrl)}`);

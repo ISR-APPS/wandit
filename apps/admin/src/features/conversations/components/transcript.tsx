@@ -1,3 +1,8 @@
+/**
+ * Paginated admin chat transcript with failure navigation and message deep-link focus.
+ * Rendered by `ChatDetailPage` inside the Transcript tab.
+ * Groups rows into turns via `groupConversationTurns` and renders each `MessageRow`.
+ */
 import {
 	ArrowDownToLineIcon,
 	ChevronLeftIcon,
@@ -43,6 +48,8 @@ type TranscriptProps = {
 	onPageChange: (page: number) => void;
 	isFetching?: boolean;
 	failureJumpRequest?: number;
+	/** Optional `messages.id` to scroll into view and highlight once loaded. */
+	targetMessageId?: string;
 };
 
 export function Transcript({
@@ -55,10 +62,12 @@ export function Transcript({
 	onPageChange,
 	isFetching = false,
 	failureJumpRequest = 0,
+	targetMessageId,
 }: TranscriptProps) {
 	const transcriptRef = useRef<HTMLDivElement>(null);
 	const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const handledJumpRequestRef = useRef(0);
+	const focusedTargetIdRef = useRef<string | null>(null);
 	const [failureCursor, setFailureCursor] = useState(-1);
 	const [highlightedMessageId, setHighlightedMessageId] = useState<
 		string | null
@@ -132,6 +141,20 @@ export function Transcript({
 		handledJumpRequestRef.current = failureJumpRequest;
 		jumpToFailure("first");
 	}, [failureJumpRequest, isFetching, jumpToFailure]);
+
+	useEffect(() => {
+		if (
+			!targetMessageId ||
+			isFetching ||
+			focusedTargetIdRef.current === targetMessageId ||
+			!messages.some((message) => message.id === targetMessageId)
+		) {
+			return;
+		}
+
+		focusedTargetIdRef.current = targetMessageId;
+		highlightFailure(targetMessageId);
+	}, [highlightFailure, isFetching, messages, targetMessageId]);
 
 	useEffect(
 		() => () => {

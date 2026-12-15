@@ -13,7 +13,7 @@
  * the cache counts only outside production. The developer view (local dev
  * only) renders every part in stream order, with the thinking text. A footer
  * ends a reply: the Copy action when it has a final answer, the web sources
- * button, then the receipt. In the answer, a link to a source site shows as
+ * button, the receipt, and the trailing Report a problem button. In the answer, a link to a source site shows as
  * a chip (message-sources.tsx). The last finished reply can end with its
  * follow-up ideas (follow-up-list.tsx). An applied starter template note
  * gets fixed ideas from the templates dictionary. Rendered by
@@ -54,7 +54,7 @@ import { isActivityPart } from "../../lib/turn-parts";
 import { ChangedFiles, summaryOf, WorkSummaryLabel } from "./activity-panel";
 import { ApprovalCard } from "./approval-card";
 import { FollowUpList } from "./follow-up-list";
-import { MessageActions } from "./message-actions";
+import { MessageActions, ReportProblemAction } from "./message-actions";
 import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
 import {
 	MessageSourcesContext,
@@ -156,6 +156,15 @@ export type ChatMessageViewProps = {
 	 * reply when it ended and the user can send; absent hides the ideas.
 	 */
 	onSendFollowUp?: (text: string) => void;
+	/**
+	 * Opens the per-reply "Report a problem" modal for this assistant reply.
+	 * Absent on user messages and on a live streaming reply.
+	 */
+	onReportProblem?: (target: {
+		messageId: string;
+		turnId?: string;
+		createdAt?: string;
+	}) => void;
 };
 
 /** One thread message: the user bubble, or the byline and the parts of a reply, in the production or the developer view. */
@@ -171,6 +180,7 @@ export function ChatMessageView({
 	isContinueRetry,
 	onOpenSecrets,
 	onSendFollowUp,
+	onReportProblem,
 }: ChatMessageViewProps) {
 	const { t } = useTranslation();
 	if (message.role === "user") {
@@ -297,13 +307,29 @@ export function ChatMessageView({
 			)}
 			{finalText.trim() !== "" ||
 			sources.length > 0 ||
-			receipt !== undefined ? (
+			receipt !== undefined ||
+			onReportProblem !== undefined ? (
 				// min-h-7 is the height of the Copy button, so a footer with only the receipt keeps the same line.
 				<div className="-mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
 					{finalText.trim() !== "" ? <MessageActions text={finalText} /> : null}
 					{sources.length > 0 ? <SourcesButton sources={sources} /> : null}
 					{receipt !== undefined ? (
 						<ReceiptLine receipt={receipt.data} />
+					) : null}
+					{onReportProblem !== undefined ? (
+						<ReportProblemAction
+							onReport={() =>
+								onReportProblem({
+									messageId: message.id,
+									...(message.metadata?.turnId !== undefined
+										? { turnId: message.metadata.turnId }
+										: {}),
+									...(message.metadata?.createdAt !== undefined
+										? { createdAt: message.metadata.createdAt }
+										: {}),
+								})
+							}
+						/>
 					) : null}
 				</div>
 			) : null}

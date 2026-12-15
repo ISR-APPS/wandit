@@ -379,6 +379,13 @@ export function hydrateTurnMessages(
 				});
 			}
 		}
-		return [{ id: row.id, role: row.role, parts }];
+		return [
+			{
+				id: row.id,
+				role: row.role,
+				parts,
+				metadata: { createdAt: row.createdAt },
+			},
+		];
 	});
 }

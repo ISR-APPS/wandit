@@ -28,6 +28,23 @@
 		"submit": "Envoyer",
 		"submitting": "Envoi…",
 		"success": "Merci. Nous avons bien reçu ton retour.",
-		"error": "Impossible d’envoyer ton retour. Réessaie."
+		"error": "Impossible d’envoyer ton retour. Réessaie.",
+		"replyReport": {
+			"open": "Signaler un problème",
+			"title": "Signaler un problème",
+			"contextWithTime": "Signalement de cette réponse IA · {time}. Les détails techniques sont joints automatiquement.",
+			"context": "Signalement de cette réponse IA. Les détails techniques sont joints automatiquement.",
+			"question": "Que s’est-il passé ?",
+			"placeholder": "ex. Le formulaire de contact indique envoyé mais je ne reçois jamais le message…",
+			"uploadPrompt": "Glissez une capture ici, collez ou cliquez pour importer",
+			"removeScreenshot": "Retirer la capture",
+			"invalidScreenshot": "Importez une image PNG, JPEG ou WebP de moins de 10 Mo.",
+			"cancel": "Annuler",
+			"submit": "Envoyer le signalement",
+			"submitting": "Envoi…",
+			"success": "Signalement envoyé. Merci de nous aider à améliorer Wandit.",
+			"todayAt": "Aujourd’hui {time}",
+			"yesterdayAt": "Hier {time}"
+		}
 	}
 }

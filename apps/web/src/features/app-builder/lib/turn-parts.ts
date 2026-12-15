@@ -1265,6 +1265,26 @@ export function toBuilderMessages(
 		// A reply that holds only the created frame drops: a Stop whose
 		// cancel answer did not come. The stored history drops such rows too.
 		if (parts.length === 0) return [];
-		return [{ id: message.id, role: "assistant", parts }];
+		const createdTurnId = message.parts.find(
+			(part): part is Extract<TurnMessagePart, { type: "data-turn-created" }> =>
+				part.type === "data-turn-created",
+		)?.data.turnId;
+		const turnId = createdTurnId ?? message.metadata?.turnId;
+		const createdAt = message.metadata?.createdAt;
+		const metadata =
+			createdAt !== undefined || turnId !== undefined
+				? {
+						...(createdAt !== undefined ? { createdAt } : {}),
+						...(turnId !== undefined ? { turnId } : {}),
+					}
+				: undefined;
+		return [
+			{
+				id: message.id,
+				role: "assistant",
+				parts,
+				...(metadata !== undefined ? { metadata } : {}),
+			},
+		];
 	});
 }
