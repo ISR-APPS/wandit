@@ -1,8 +1,8 @@
 /**
  * The preload script of the main window. Electron runs it in the sandbox before the page.
- * It gives the page the 4 functions of `window.wanditDesktop` and nothing else
- * (docs/v2/desktop-apps.md, section 4). `src/lib/db.ts` of the template calls them, and
- * commands.js of the main process answers them.
+ * It gives the page the 5 functions of `window.wanditDesktop` and nothing else
+ * (docs/v2/desktop-apps.md, sections 4 and 13). `src/lib/db.ts` of the template calls them,
+ * and commands.js of the main process answers them.
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -13,6 +13,7 @@ const CHANNELS = {
 	dbExecute: "wandit:db-execute",
 	dbBatch: "wandit:db-batch",
 	appInfo: "wandit:app-info",
+	fileSave: "wandit:file-save",
 };
 
 // Sends one command to the main process. A failed command rejects with an Error whose
@@ -30,4 +31,5 @@ contextBridge.exposeInMainWorld("wanditDesktop", {
 	dbExecute: (args) => callCommand(CHANNELS.dbExecute, args),
 	dbBatch: (args) => callCommand(CHANNELS.dbBatch, args),
 	appInfo: () => callCommand(CHANNELS.appInfo, {}),
+	fileSave: (args) => callCommand(CHANNELS.fileSave, args),
 });

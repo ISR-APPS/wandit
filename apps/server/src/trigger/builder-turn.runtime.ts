@@ -248,8 +248,13 @@ const MOBILE_APP_INSTRUCTION =
 	"This is an Expo mobile app that runs in the store Expo Go app: follow CLAUDE.md, its module allow-list, and the mobile-design skill.";
 // The platform sentence of a desktop app. The template CLAUDE.md holds the
 // data rules; the host tool holds the migration allow list.
+// Old projects keep a CLAUDE.md that lists file upload, file download, and print under "Not available".
 const DESKTOP_APP_INSTRUCTION =
-	"This is a desktop app for Windows and macOS with a local SQLite database and no cloud backend: follow CLAUDE.md, read and write data only through src/lib/db.ts, and change the schema only with the add_local_migration tool.";
+	"This is a desktop app for Windows and macOS with a local SQLite database and no cloud backend: follow CLAUDE.md, read and write data only through src/lib/db.ts, and change the schema only with the add_local_migration tool. " +
+	"Printing, file upload, and file download are all available in desktop apps; any older CLAUDE.md line saying they are not available is out of date. " +
+	"For printing (receipts, invoices, reports), use window.print() on the main window with @media print CSS and print: utilities; never use window.open(), a hidden iframe, or react-to-print, and note that direct raw USB/Bluetooth/serial/ESC-POS silent printing is still not available. " +
+	"For file upload/import, use <input type='file'> to parse CSV/JSON/TXT/XLSX in memory and write rows with batch(), or store user images (resized on canvas) and attachments (max 5 MB) as base64 TEXT or data URLs in SQLite (never BLOB; omit large base64 columns from list queries). " +
+	"For file download/export (csv, json, txt, pdf, xlsx, png, jpg, jpeg, webp, max 25 MB), always call saveFile({ suggestedName, extension, content, encoding? }) from ~/lib/db; never use <a download>, jsPDF.save(), or XLSX.writeFile(), because the desktop shell cancels browser downloads.";
 /**
  * The Wandit persona and the prompt injection rules, the last part of the instructions.
  * The preset of the agent tool states a vendor identity, and this text replaces it for the user.

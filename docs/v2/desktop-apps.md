@@ -1484,7 +1484,8 @@ desktop-shell-electron/
     src/main.js                       start, network switches, single instance, self-test
     src/config.js                     reads and checks wandit.desktop.json
     src/app-origin.js, window.js      the app:// protocol, the CSP, the locks, the window
-    src/preload.js, commands.js       the bridge and the 4 IPC commands
+    src/preload.js, commands.js       the bridge and the 5 IPC commands
+    src/files.js                      safe file export (`file_save`) through a native Save dialog
     src/menu.js, dialogs.js           the native menu and dialogs
     src/updater.js, update-files.js, update-install.js   the updater
     src/db/                           the database process, the runner, the backups
@@ -1565,7 +1566,7 @@ migrations/                 one folder entry, then the checked SQL text
 - Navigation lock: `will-navigate`, `will-frame-navigate`, and
   `will-redirect` refuse each URL outside `app://app`. Every `window.open`
   is denied. Every webview is refused.
-- Downloads: the session cancels each download.
+- Downloads: the session cancels every browser download (`will-download`). Safe file exports use the `wandit:file-save` IPC command through a native Save dialog (`files.js`), with a strict extension allow list (`csv`, `json`, `txt`, `pdf`, `xlsx`, `png`, `jpg`, `jpeg`, `webp`), magic-byte or UTF-8 validation, a 25 MiB cap, and base-name-only return.
 - Permissions: the session denies each permission request, each
   permission check, and each device.
 - Network lock: `webRequest.onBeforeRequest` cancels each request whose
@@ -1595,14 +1596,15 @@ migrations/                 one folder entry, then the checked SQL text
 ### Bridge of the page
 
 The preload script sets `window.wanditDesktop` with `contextBridge`. It has
-4 functions and nothing else:
+5 functions and nothing else:
 
-| Function | Command of section 4 |
+| Function | Command |
 |---|---|
-| `dbSelect(args)` | `db_select` |
-| `dbExecute(args)` | `db_execute` |
-| `dbBatch(args)` | `db_batch` |
-| `appInfo()` | `app_info` |
+| `dbSelect(args)` | `db_select` (section 4) |
+| `dbExecute(args)` | `db_execute` (section 4) |
+| `dbBatch(args)` | `db_batch` (section 4) |
+| `appInfo()` | `app_info` (section 4) |
+| `fileSave(args)` | `wandit:file-save` (native Save dialog, allowed extensions only, 25 MiB cap) |
 
 - The arguments and the answers are the objects of section 4.
 - A failed command rejects with an `Error`. Its `message` is the JSON text
@@ -1616,7 +1618,7 @@ The preload script sets `window.wanditDesktop` with `contextBridge`. It has
 - `isDesktopShell` of `db.ts` is true in both shells. `root-layout.tsx`
   reads it to load `/wandit-fonts/theme.css`.
 - The IPC channels are `wandit:db-select`, `wandit:db-execute`,
-  `wandit:db-batch`, and `wandit:app-info`. A handler answers
+  `wandit:db-batch`, `wandit:app-info`, and `wandit:file-save`. A handler answers
   `{ ok, value }` or `{ ok: false, error }`, and the preload script makes
   the `Error`.
 

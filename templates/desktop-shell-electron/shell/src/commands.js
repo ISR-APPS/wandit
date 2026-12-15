@@ -1,12 +1,15 @@
 /**
- * The 4 commands of the page in the main process (docs/v2/desktop-apps.md, section 4).
+ * The 5 commands of the page in the main process (docs/v2/desktop-apps.md, sections 4 and 13).
  * main.js calls `registerCommands` once. preload.js sends each call. This file checks the
- * sender and the arguments, then gives the command to the queue of db/client.js.
+ * sender and the arguments, sends database calls to db/client.js, and runs file exports
+ * through files.js with a native OS Save dialog.
  */
 
-const { ipcMain } = require("electron");
+const fs = require("node:fs");
+const { dialog, ipcMain } = require("electron");
 const { isAppUrl } = require("./app-origin.js");
 const { toDbError } = require("./db/db-error.js");
+const { FileSaveError, saveFile, toFileSaveError } = require("./files.js");
 const { parseBatchInput, parseStatementInput } = require("./input.js");
 
 /**
@@ -55,6 +58,38 @@ function registerCommands({ client, getMainWindow }) {
 		...parseBatchInput(args),
 	}));
 	handle("wandit:app-info", () => ({ type: "app_info" }));
+
+	// Only one OS Save dialog at a time so a buggy loop in the page cannot flood dialogs.
+	let isSaveDialogOpen = false;
+	ipcMain.handle("wandit:file-save", async (event, args) => {
+		if (!isTrustedSender(event)) {
+			throw new Error("This sender may not call the commands of the app.");
+		}
+		if (isSaveDialogOpen) {
+			const { code, message } = new FileSaveError(
+				"invalid_input",
+				"A save dialog is already open.",
+			);
+			return { ok: false, error: { code, message } };
+		}
+		isSaveDialogOpen = true;
+		try {
+			const mainWindow = getMainWindow();
+			const value = await saveFile(args, {
+				showSaveDialog: (options) =>
+					mainWindow && !mainWindow.isDestroyed()
+						? dialog.showSaveDialog(mainWindow, options)
+						: dialog.showSaveDialog(options),
+				writeFile: (filePath, bytes) => fs.promises.writeFile(filePath, bytes),
+			});
+			return { ok: true, value };
+		} catch (error) {
+			const { code, message } = toFileSaveError(error);
+			return { ok: false, error: { code, message } };
+		} finally {
+			isSaveDialogOpen = false;
+		}
+	});
 }
 
 module.exports = { registerCommands };

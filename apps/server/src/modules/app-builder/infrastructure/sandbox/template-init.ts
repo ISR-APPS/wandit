@@ -199,6 +199,19 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 		// The user-facing README needs no extra template files.
 		pinnedArchiveOnly: false,
 	},
+	{
+		// Older desktop db.ts copies lack the saveFile export helper (and 1.0.0 lacks Electron).
+		path: "src/lib/db.ts",
+		frameworks: [TEMPLATE_PROFILES.desktop.framework],
+		oldSha256: [
+			// desktop-app@1.0.0 at commit 40548c00e.
+			"f48b775b6cd9e7973180a5011027827ae3513d69fa87a1f620eb98166979017e",
+			// desktop-app@1.1.0 at commit 7e754084c.
+			"7e0941e8b36ecfa5676ed74033cecdc0e316c78cab3cde9ba307c81d469302c4",
+		],
+		// Uses only existing template deps (@tauri-apps/api, zod, preview-db.ts).
+		pinnedArchiveOnly: false,
+	},
 ];
 
 /**
