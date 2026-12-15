@@ -271,6 +271,34 @@ export const enableAiToolOutputSchema = z.discriminatedUnion("status", [
 /** Parsed `enable_ai` output. */
 export type EnableAiToolOutput = z.infer<typeof enableAiToolOutputSchema>;
 
+/** One UTC day bucket of billed app AI gateway usage for the Spending chart. */
+export const appAiDailyUsagePointSchema = z.object({
+	/** Calendar date in UTC (`YYYY-MM-DD`). */
+	date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+	/** Billed gateway credits on this UTC day, in centi-credits. */
+	credits: z.int().nonnegative(),
+	/** Number of billed gateway calls on this UTC day. */
+	requests: z.int().nonnegative(),
+});
+
+/** Parsed daily usage point. */
+export type AppAiDailyUsagePoint = z.infer<typeof appAiDailyUsagePointSchema>;
+
+/** Billed app AI gateway usage grouped by model id for the Spending breakdown. */
+export const appAiModelUsageSchema = z.object({
+	/** Gateway model id stored on `ai_usage_events.model`. */
+	model: z.string().min(1),
+	/** Billed credits since UTC midnight for this model, in centi-credits. */
+	todayCredits: z.int().nonnegative(),
+	/** Billed credits since UTC month start for this model, in centi-credits. */
+	monthCredits: z.int().nonnegative(),
+	/** Billed requests since UTC month start for this model. */
+	requests: z.int().nonnegative(),
+});
+
+/** Parsed per-model usage row. */
+export type AppAiModelUsage = z.infer<typeof appAiModelUsageSchema>;
+
 /**
  * Body of `GET /api/v2/projects/:id/ai` and of the key writes. The panel
  * shows it; it never carries the key.
@@ -287,6 +315,30 @@ export const appAiStatusSchema = z.object({
 	// Budget of this UTC month in centi-credits: the owner value, or the default.
 	// Nonnegative: the database check accepts 0, which stops every call.
 	monthCapCredits: z.int().nonnegative(),
+	// Credits the gateway charged since UTC midnight, in centi-credits.
+	todayCredits: z.int().nonnegative(),
+	// Billed gateway calls since UTC midnight.
+	todayRequests: z.int().nonnegative(),
+	// Credits the gateway charged on the previous UTC day, in centi-credits.
+	yesterdayCredits: z.int().nonnegative(),
+	// All-time billed gateway credits for this project, in centi-credits.
+	allTimeCredits: z.int().nonnegative(),
+	// All-time billed gateway calls for this project.
+	allTimeRequests: z.int().nonnegative(),
+	// Budget of one UTC day in centi-credits; null means no separate daily limit.
+	dayCapCredits: z.int().nonnegative().nullable(),
+	// Next UTC midnight when the daily spend window resets.
+	dayResetsAt: isoDateTimeSchema,
+	// Next UTC month start when the monthly spend window resets.
+	monthResetsAt: isoDateTimeSchema,
+	// Timestamp of the most recent billed gateway call; null when never used.
+	lastUsedAt: isoDateTimeSchema.nullable(),
+	// True when the project payer has a subscription or top-up unlocking non-standard models.
+	isPaidOwner: z.boolean(),
+	// Daily billed usage for the last 30 UTC days, oldest first (only days with usage or full window).
+	dailyUsage: z.array(appAiDailyUsagePointSchema),
+	// Billed usage of this UTC month grouped by model id, highest spend first.
+	modelUsage: z.array(appAiModelUsageSchema),
 	defaultModel: appAiModelSchema,
 	models: z.array(appAiModelSchema),
 	// Media models of each kind; the first id of each list is the default.

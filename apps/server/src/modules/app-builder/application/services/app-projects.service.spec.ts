@@ -1018,6 +1018,7 @@ describe("AppProjectsService.getCostCaps", () => {
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: 500,
 		});
 
 		const caps = await service.getCostCaps(SCOPE, "project-1");
@@ -1026,6 +1027,7 @@ describe("AppProjectsService.getCostCaps", () => {
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 2_500,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: 500,
 		});
 		expect(costCaps.findByProjectId).toHaveBeenCalledWith("project-1");
 	});
@@ -1039,6 +1041,7 @@ describe("AppProjectsService.getCostCaps", () => {
 			monthlyCapCredits: null,
 			perTurnCapCredits: DEFAULT_PER_TURN_CAP_CREDITS,
 			appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
+			appAiDailyCapCredits: null,
 		});
 	});
 
@@ -1069,6 +1072,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: 1_500,
 		};
 
 		const caps = await service.updateCostCaps(SCOPE, "project-1", body);
@@ -1078,6 +1082,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 			monthlyCapCredits: 20_000,
 			perTurnCapCredits: null,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: 1_500,
 		});
 	});
 
@@ -1090,6 +1095,7 @@ describe("AppProjectsService.updateCostCaps", () => {
 				monthlyCapCredits: 1,
 				perTurnCapCredits: 1,
 				appAiMonthlyCapCredits: null,
+				appAiDailyCapCredits: null,
 			}),
 		).rejects.toBeInstanceOf(NotFoundException);
 		expect(costCaps.upsert).not.toHaveBeenCalled();

@@ -78,7 +78,7 @@ import { IconAction, TOOLBAR_ICON_BUTTON_CLASS } from "../shell/top-bar";
 import { ChatCostLine } from "./chat-cost-line";
 import { ChatMessageView } from "./chat-message";
 import { ChatSwitcher } from "./chat-switcher";
-import { Composer } from "./composer";
+import { Composer, type ComposerProps } from "./composer";
 import { GithubUpdateBanner } from "./github-update-banner";
 import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
 import type { ModelLock } from "./model-lock-chip";
@@ -87,7 +87,10 @@ import { TrayReveal } from "./request-tray/tray-reveal";
 import { WorkingRow } from "./working-row";
 
 /** Props from pages/app-builder-page.tsx; most values come from useBuilderThread. */
-export type ChatPaneProps = {
+export type ChatPaneProps = Pick<
+	ComposerProps,
+	"pendingDraft" | "onConsumePendingDraft"
+> & {
 	/** Messages of the thread, oldest first. */
 	messages: BuilderMessage[];
 	/** Elements picked in the preview for the next turn. The composer shows them as chips. */
@@ -204,6 +207,8 @@ export type ChatPaneProps = {
  * for a refused send or a lost stream (with Reconnect), and composer.
  */
 export function ChatPane({
+	pendingDraft,
+	onConsumePendingDraft,
 	messages,
 	targets,
 	isReadOnly,
@@ -665,6 +670,8 @@ export function ChatPane({
 					</p>
 				) : (
 					<Composer
+						pendingDraft={pendingDraft}
+						onConsumePendingDraft={onConsumePendingDraft}
 						targets={targets}
 						onRemoveTarget={onRemoveTarget}
 						// The composer also locks while the conversation and its history

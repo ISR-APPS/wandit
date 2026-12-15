@@ -581,7 +581,9 @@ grant execute on function public.submit_order(text, text, int, text) to anon, au
 - Only an Edge Function calls the gateway. Never put the key in the code, the chat, `.env`,
   or an `EXPO_PUBLIC_` name.
 - The gateway uses the OpenAI chat format: `POST <WANDIT_AI_GATEWAY_URL>/chat/completions`.
-  Use `fetch`. Do not install an AI package.
+  Use `fetch` for simple chat or single-turn completions. Load the `ai-sdk` skill
+  (`.claude/skills/ai-sdk/SKILL.md`) ONLY when an Edge Function needs AI SDK patterns
+  (structured output, tool calling, or multi-step agents).
 - When the feature is behind sign-in, the function first checks the user with `supabase.auth.getUser()`.
   No user: it answers 401. Without this check, any visitor can spend the credits.
 - The function sets the system message and the model. The client sends only the chat turns.

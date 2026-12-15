@@ -217,8 +217,8 @@
 			"description": "Comment tes utilisateurs se connectent à ton app."
 		},
 		"ai": {
-			"title": "IA",
-			"description": "Donne à ton app ses propres fonctions IA, facturées sur tes crédits."
+			"title": "Fonctionnalités IA",
+			"description": "Ajoute de l’IA à ton app et fixe le nombre de crédits qu’elle peut utiliser."
 		},
 		"payments": {
 			"title": "Paiements",
@@ -289,23 +289,22 @@
 		"gateway": "Passerelle IA",
 		"on": "Activée",
 		"off": "Désactivée",
-		"howItWorks": "Quand ton app a besoin d'IA, l'agent active la passerelle après ton accord. Une fonction serveur de ton app appelle alors les modèles d'IA. Chaque appel utilise tes crédits.",
+		"howItWorks": "Chaque utilisation de l’IA dans ton app consomme des crédits de ce projet.",
 		"keySafety": "Wandit garde la clé dans les secrets de ton backend. La clé n'entre jamais dans le code de l'app.",
 		"noCredits": "Quand tes crédits sont épuisés, les appels IA de ton app s'arrêtent jusqu'à ce que tu ajoutes des crédits.",
-		"monthCredits": "Crédits ce mois-ci",
-		"monthRequests": "Appels IA ce mois-ci",
-		"monthBudget": "Budget ce mois-ci",
-		"budgetHint": "Les appels IA de ton app s'arrêtent à ce budget. Modifie-le dans Paramètres, Limites de dépenses.",
+		"monthCredits": "Utilisés ce mois-ci",
+		"monthRequests": "Appels ce mois-ci",
 		"keyUpdated": "Clé mise à jour le {date}",
-		"models": "Modèles",
-		"modelsHint": "L'agent choisit un de ces modèles pour chaque fonction IA.",
+		"models": "Modèles disponibles",
+		"modelsHint": "Wandit choisit un modèle pour chaque fonctionnalité que tu ajoutes.",
 		"defaultModel": "Par défaut",
 		"modelGroups": {
 			"chat": "Chat",
 			"image": "Images",
 			"video": "Vidéo",
 			"speech": "Voix",
-			"transcription": "Transcription"
+			"transcription": "Transcription",
+			"all": "Tous"
 		},
 		"actions": {
 			"enable": "Activer",
@@ -329,7 +328,111 @@
 				"description": "Wandit supprime la clé. Les fonctions IA de ton app ne marchent plus jusqu'à ce que tu réactives la passerelle.",
 				"done": "La passerelle IA est désactivée."
 			}
-		}
+		},
+		"title": "L’IA dans ton app",
+		"turnOn": "Activer l’IA",
+		"lastUsed": "Dernière utilisation le {date}",
+		"paused": "L’IA est en pause car ton app a atteint une limite de dépenses. Les appels reprendront à la remise à zéro du compteur ou si tu augmentes la limite.",
+		"blocked": "Une limite de dépenses est à zéro. Augmente-la pour rétablir les appels IA.",
+		"tabs": {
+			"overview": "Aperçu",
+			"features": "Fonctionnalités",
+			"spending": "Dépenses",
+			"settings": "Paramètres"
+		},
+		"usedToday": "Utilisés aujourd’hui",
+		"allTime": "Depuis le début",
+		"dailyLimit": "Limite quotidienne",
+		"monthlyLimit": "Limite mensuelle",
+		"edit": "Modifier les limites",
+		"unlimited": "Aucune limite quotidienne",
+		"spent": "{used} sur {cap} crédits",
+		"remaining": "{amount} crédits restants",
+		"resets": "Remise à zéro le {date} UTC",
+		"suggested": "Fonctionnalités suggérées",
+		"browseAll": "Voir toutes les fonctionnalités",
+		"add": "Ajouter à l’app",
+		"addNamed": "Ajouter à l’app · {feature}",
+		"review": "Choisis une fonctionnalité pour préparer ta demande dans le chat. Tu peux la modifier avant l’envoi.",
+		"features": {
+			"assistant": {
+				"title": "Assistant IA",
+				"description": "Réponds aux visiteurs, résume du contenu et guide les utilisateurs dans ton app.",
+				"prompt": "Ajoute un assistant de chat avec Wandit AI à mon app. Aide les visiteurs à trouver la bonne page et réponds brièvement à leurs questions à partir du contenu de l’app. Indique quand la réponse manque."
+			},
+			"images": {
+				"title": "Générer des images",
+				"description": "Crée des visuels de produits, des illustrations et des œuvres à partir d’un texte.",
+				"prompt": "Ajoute la génération d’images avec Wandit AI. Permets de décrire une image, de lancer sa création, de voir le résultat et de le télécharger. Affiche la progression et propose de réessayer en cas d’échec."
+			},
+			"photos": {
+				"title": "Analyser des photos",
+				"description": "Repère les détails dans les photos, les reçus et les documents photographiés.",
+				"prompt": "Utilise Wandit AI pour analyser une photo, un reçu ou un document en image. Affiche un aperçu avant l’analyse, extrais les informations clés et permets de les corriger avant de les enregistrer."
+			},
+			"videos": {
+				"title": "Générer des vidéos",
+				"description": "Transforme une courte description en clip vidéo.",
+				"prompt": "Ajoute un outil de création vidéo avec Wandit AI. Permets de décrire une scène et de lancer la création d’un clip. Affiche la progression, puis propose de lire et de télécharger le clip ou de réessayer en cas d’échec."
+			},
+			"speech": {
+				"title": "Lire à voix haute",
+				"description": "Fais lire tes articles, messages et consignes d’une voix naturelle.",
+				"prompt": "Ajoute un bouton Écouter avec Wandit AI pour lire le texte de l’app à voix haute. Génère le son uniquement sur demande. Permets de lancer, mettre en pause et reprendre depuis le début, en gardant le texte visible."
+			},
+			"audio": {
+				"title": "Transcrire un enregistrement",
+				"description": "Convertis tes enregistrements en texte pour y retrouver un mot ou une phrase.",
+				"prompt": "Ajoute la transcription audio avec Wandit AI. Permets d’importer une note vocale, de lancer la transcription, puis de chercher dans le texte, de le modifier et de le copier. Explique comment réessayer si la lecture échoue."
+			}
+		},
+		"billing": {
+			"usage": "Selon l’utilisation",
+			"image": "Par image",
+			"video": "Par seconde de vidéo",
+			"text": "Selon la longueur du texte",
+			"audio": "Par seconde d’audio"
+		},
+		"browseModels": "Voir les modèles",
+		"search": "Rechercher un modèle ou un fournisseur",
+		"noMatches": "Aucun résultat. Essaie un autre nom ou une autre catégorie.",
+		"topUp": "Recharge requise",
+		"standard": "Ce projet peut utiliser les modèles standard. Son propriétaire peut débloquer les autres en ajoutant des crédits.",
+		"summary": {
+			"photos": "Répondre aux questions sur des photos et des documents.",
+			"quick": "Classer les messages et rédiger des réponses courtes.",
+			"support": "Guider les visiteurs et répondre aux questions fréquentes.",
+			"analysis": "Comparer des documents et expliquer des sujets complexes.",
+			"writing": "Rédiger, reformuler et résumer des textes.",
+			"product": "Créer des visuels de produits à partir de descriptions.",
+			"art": "Illustrer des histoires et créer des visuels sur mesure.",
+			"productVideo": "Présenter un produit dans une courte vidéo.",
+			"clip": "Transformer une scène écrite en clip vidéo.",
+			"read": "Lire des messages et des consignes à voix haute.",
+			"narrate": "Raconter des histoires et lire des articles.",
+			"languages": "Lire du contenu dans plusieurs langues.",
+			"recording": "Transcrire des entretiens et des enregistrements.",
+			"voiceNote": "Convertir des notes vocales en texte modifiable."
+		},
+		"today": "Aujourd’hui",
+		"yesterday": "Hier",
+		"month": "Ce mois-ci",
+		"emptyTitle": "Aucune dépense IA pour le moment",
+		"empty": "Dès le premier appel IA de ton app, tu verras ici les crédits utilisés.",
+		"browseFeatures": "Voir les fonctionnalités IA",
+		"dailyUsage": "Dépenses par jour",
+		"week": "7 jours",
+		"monthWindow": "30 jours",
+		"dayDetails": "{date} UTC · {amount} crédits · Appels {requests}",
+		"byModel": "Crédits par modèle ce mois-ci",
+		"noMonth": "Ton app n’a encore fait aucun appel IA ce mois-ci.",
+		"calls": "Appels",
+		"average": "Crédits par appel",
+		"otherModel": "Ancien modèle",
+		"builderLimits": "Fixe les limites de dépenses de tes demandes dans le chat de création.",
+		"openSettings": "Paramètres du projet",
+		"ownerOnly": "Seul le propriétaire du projet peut modifier ces limites.",
+		"managersOnly": "Seuls les propriétaires et les admins du projet peuvent modifier ces limites."
 	},
 	"security": {
 		"title": "Analyse de sécurité",
@@ -517,9 +620,9 @@
 		"monthlyLimit": "Limite mensuelle",
 		"monthlyNone": "Aucune limite",
 		"monthlyHelp": "Les nouvelles opérations s'arrêtent quand ce projet utilise ce nombre de crédits dans le mois. Vide : aucune limite.",
-		"appAiMonthlyLimit": "Budget IA mensuel de l'app",
+		"appAiMonthlyLimit": "Limite mensuelle de l’IA de ton app",
 		"appAiMonthlyDefault": "Par défaut",
-		"appAiMonthlyHelp": "Les appels IA de ton app s'arrêtent quand ils utilisent ce nombre de crédits dans le mois. Vide : la valeur par défaut de 100 crédits.",
+		"appAiMonthlyHelp": "Laisse ce champ vide pour garder la limite par défaut de 100 crédits par mois.",
 		"creditsUnit": "crédits",
 		"limitsInvalid": "Utilise un nombre de crédits à partir de 0,01, avec 2 décimales au maximum. La limite par opération est de 2 500 crédits au maximum.",
 		"limitsSave": "Enregistrer les limites",
@@ -531,7 +634,9 @@
 		"deleteConfirmTitle": "Supprimer {name} ?",
 		"deleteConfirmBody": "L'app passe hors ligne et la base de données, les versions et le chat sont supprimés.",
 		"cancel": "Annuler",
-		"deleted": "Projet supprimé"
+		"deleted": "Projet supprimé",
+		"appAiDailyLimit": "Limite quotidienne de l’IA de ton app",
+		"appAiDailyHelp": "Laisse ce champ vide pour retirer la limite quotidienne. La limite mensuelle reste en vigueur."
 	},
 	"chat": {
 		"title": "Chat",
