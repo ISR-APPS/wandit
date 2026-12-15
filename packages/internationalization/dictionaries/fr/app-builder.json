@@ -333,7 +333,7 @@
 	},
 	"security": {
 		"title": "Analyse de sécurité",
-		"checks": "L'analyse vérifie les règles d'accès de ta base de données, les paquets de ton app (failles connues) et ton code. L'audit du code utilise le skill open source security-audit de Cloudflare.",
+		"checks": "L'analyse vérifie les règles d'accès de ta base de données, les paquets de ton app (failles connues) et ton code.",
 		"credits": "Une analyse utilise des crédits, comme un message normal.",
 		"noProof": "Une analyse trouve les problèmes courants. Aucune analyse ne peut prouver qu'une app est totalement sûre.",
 		"run": "Lancer l'analyse de sécurité",
