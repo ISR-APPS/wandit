@@ -22,6 +22,8 @@
 
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
 import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
+import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
+import { KeyIcon } from "@phosphor-icons/react/Key";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
 import { PaperclipIcon } from "@phosphor-icons/react/Paperclip";
 import { TimerIcon } from "@phosphor-icons/react/Timer";
@@ -64,6 +66,7 @@ import {
 import { PlanCard } from "./plan-card";
 import { ActionTag } from "./prompt-sources-menu";
 import { QuestionReceipt } from "./question-receipt";
+import { TrayPointerChip } from "./request-tray/tray-signals";
 import { SecurityReportCard } from "./security-report-card";
 import { StepRow } from "./step-row";
 import { TargetChip } from "./target-chip";
@@ -234,6 +237,7 @@ export function ChatMessageView({
 			part={part}
 			onDecideApproval={onDecideApproval}
 			onBuildPlan={onBuildPlan}
+			onOpenSecrets={onOpenSecrets}
 			onOpenSecurityReport={onOpenSecurityReport}
 			trayQuestionKey={trayQuestionKey}
 			onRetry={onRetry}
@@ -417,6 +421,7 @@ function MessagePartView({
 	part,
 	onDecideApproval,
 	onBuildPlan,
+	onOpenSecrets,
 	onOpenSecurityReport,
 	trayQuestionKey,
 	onRetry,
@@ -426,6 +431,7 @@ function MessagePartView({
 	ChatMessageViewProps,
 	| "onDecideApproval"
 	| "onBuildPlan"
+	| "onOpenSecrets"
 	| "onOpenSecurityReport"
 	| "trayQuestionKey"
 	| "onRetry"
@@ -490,6 +496,53 @@ function MessagePartView({
 					isOpen={part.data.isOpen}
 					onBuild={onBuildPlan}
 				/>
+			);
+		case "data-secret-request":
+			return (
+				<div className="flex flex-wrap items-center gap-2 font-grotesk text-[13px] text-night/70 dark:text-foreground/70">
+					{part.data.isAnswered ? (
+						<CheckCircleIcon
+							weight="fill"
+							className="size-4 shrink-0 text-success"
+							aria-hidden
+						/>
+					) : (
+						<KeyIcon
+							weight="duotone"
+							className="size-4 shrink-0 text-ember-text"
+							aria-hidden
+						/>
+					)}
+					<span>
+						{t(
+							part.data.secrets.length > 1
+								? "appBuilder.chat.secretTray.receiptPlural"
+								: "appBuilder.chat.secretTray.receipt",
+						)}
+					</span>
+					{part.data.secrets.map((secret) => (
+						<span
+							key={secret.name}
+							dir="ltr"
+							className="rounded-md bg-night/[0.06] px-1.5 py-0.5 font-mono text-[12px] text-night dark:bg-white/[0.08] dark:text-foreground"
+						>
+							{secret.name}
+						</span>
+					))}
+					{part.data.isOpen ? (
+						<TrayPointerChip
+							label={t("appBuilder.chat.secretTray.enterBelow")}
+						/>
+					) : onOpenSecrets ? (
+						<button
+							type="button"
+							onClick={onOpenSecrets}
+							className="rounded-md font-grotesk font-medium text-[12px] text-ember-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ember/30"
+						>
+							{t("appBuilder.chat.secretTray.viewSecrets")}
+						</button>
+					) : null}
+				</div>
 			);
 		case "data-security-report":
 			return (

@@ -32,8 +32,9 @@ export function createSetSecretTool(
 			"Make ONE secret available to the app's Supabase Edge Functions as an " +
 			"environment variable. Never put a secret value in the chat, the code, " +
 			"or a tool input. `source: project_secret` sends the value the user " +
-			"saved in the Cloud tab; `missing` means the user must add it there " +
-			"first, so tell the user the secret name. `source: generate` creates a " +
+			"saved in the Cloud tab; `missing` means the secret is not saved yet, " +
+			"so explain where to get it and call `request_secret` to open the " +
+			"encrypted inline secret form. `source: generate` creates a " +
 			"random 32-byte value (for example a signing key) when none exists and " +
 			"keeps an existing one. `name` uses A-Z, 0-9, and _, and starts with a " +
 			"letter. Names that start with `SUPABASE_` or `WANDIT_` are reserved.",

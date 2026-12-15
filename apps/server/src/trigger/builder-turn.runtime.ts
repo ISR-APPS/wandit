@@ -16,6 +16,7 @@ import type {
 	GateFinding,
 	HarnessPendingInteraction,
 	HarnessResumeEnvelope,
+	RequestSecretHostToolOutput,
 	SecurityScanFinding,
 	SupabaseProjectStatus,
 	TargetPlatform,
@@ -26,6 +27,7 @@ import type {
 	TurnErrorData,
 	TurnPlanData,
 	TurnQuestionData,
+	TurnSecretRequestData,
 	TurnSecurityReportData,
 	TurnStreamPhase,
 	TurnSummaryData,
@@ -744,6 +746,17 @@ export type BuilderTurnDeps = {
 	readBalance: (subject: MeteringSubject) => Promise<number>;
 	/** True when the payer holds a subscription or $10+ net top-up; false omits paid web tools. */
 	readIsPaidOwner?: (subject: MeteringSubject) => Promise<boolean>;
+	/**
+	 * Verifies a user secret exists in `project_secrets` and pushes it to
+	 * Supabase Edge Functions when a backend is active. Never returns plaintext.
+	 */
+	syncUserSecret?: (input: {
+		actorUserId: string;
+		backend: AppBackendRow | null;
+		name: string;
+		organizationId: string | null;
+		projectId: string;
+	}) => Promise<{ exists: boolean; synced: boolean }>;
 	/**
 	 * `product_settings.v2BuilderEnabled`; the task binds
 	 * `ProductSettingsService.get`, which caches 30 s.
@@ -2675,6 +2688,50 @@ export async function runBuilderTurn(
 						tool: "present_plan",
 						toolCallId: interaction.toolCallId,
 					});
+				} else if (interaction.kind === "secret_request") {
+					// Security: verify each requested secret in project_secrets server-side
+					// and push saved keys to Edge Functions; never read or forward values.
+					const secretAnswer =
+						spec.secretAnswer?.toolCallId === interaction.toolCallId
+							? spec.secretAnswer
+							: undefined;
+					const secretsOutput: RequestSecretHostToolOutput["secrets"] = [];
+					for (const item of interaction.secrets) {
+						if (secretAnswer?.skipped.includes(item.name)) {
+							secretsOutput.push({
+								name: item.name,
+								status: "skipped",
+								synced: false,
+							});
+							continue;
+						}
+						if (deps.syncUserSecret !== undefined) {
+							const synced = await deps.syncUserSecret({
+								actorUserId: input.actorUserId,
+								backend,
+								name: item.name,
+								organizationId: input.organizationId,
+								projectId,
+							});
+							secretsOutput.push({
+								name: item.name,
+								status: synced.exists ? "saved" : "skipped",
+								synced: synced.synced,
+							});
+							continue;
+						}
+						const isSaved = secretAnswer?.saved.includes(item.name) ?? false;
+						secretsOutput.push({
+							name: item.name,
+							status: isSaved ? "saved" : "skipped",
+							synced: false,
+						});
+					}
+					toolResults.push({
+						output: { secrets: secretsOutput },
+						tool: "request_secret",
+						toolCallId: interaction.toolCallId,
+					});
 				} else if (interaction.kind === "question") {
 					// A chat paused on the built-in tool before `ask_user` existed:
 					// the tray answers each card, a plain message the first one.
@@ -2753,7 +2810,9 @@ export async function runBuilderTurn(
 				: answerLines;
 			const hasQuestionOrPlanAnswer = toolResults.some(
 				(result) =>
-					result.tool === "ask_user" || result.tool === "present_plan",
+					result.tool === "ask_user" ||
+					result.tool === "present_plan" ||
+					result.tool === "request_secret",
 			);
 			// Guarantee a non-empty fallback prompt for ask_user/present_plan continuations
 			// so a lost bridge or fresh session never sends an empty prompt to the model.
@@ -2782,7 +2841,9 @@ export async function runBuilderTurn(
 				continuationFallbackPrompt !== null &&
 				continuation?.toolResults.some(
 					(result) =>
-						result.tool === "ask_user" || result.tool === "present_plan",
+						result.tool === "ask_user" ||
+						result.tool === "present_plan" ||
+						result.tool === "request_secret",
 				) === true);
 
 		// A scan turn runs its host checks once, before the agent starts. It never
@@ -2926,6 +2987,9 @@ export async function runBuilderTurn(
 				"For the user's real product, place, or people, ask for the user's photos first, and offer generated images as the other choice. " +
 				"When the user picks generated images or asks for placeholders, make them, and say in one line that real photos can replace them later. An older rule against invented product images does not stop them. " +
 				"Online payment (Stripe, PayPal, a card checkout) is not available. Never build it. When the user asks for it, tell the user in one sentence that it is not available. A button that opens an order form is fine. " +
+				(hasCloudBackend
+					? "When an integration needs an API key or secret from the user, explain how to get it and call request_secret so the user can enter it in Wandit's encrypted form. Never ask the user to paste a secret in chat. "
+					: "") +
 				// Wandit is an Algerian company. A Morocco option can hurt it, because of the political tension between the two countries.
 				"Most wandit users are in Algeria. When a question, an option, or sample data needs a country, a city, a currency, or a phone format, use Algeria first: its wilayas and cities, DZD, and +213. " +
 				"Never propose Morocco, a Moroccan city, the dirham, or +212 in a question, an option, an example, or sample data. Use them only when the user names Morocco first. " +
@@ -3432,6 +3496,22 @@ export async function runBuilderTurn(
 						} satisfies TurnPlanData,
 						id: `plan-${interaction.toolCallId}`,
 						type: "data-plan",
+					};
+					await writeEvent({ data: part, type: "part" });
+					cardParts.push(part);
+				} else if (interaction.kind === "secret_request") {
+					// The secret-request card opens an encrypted inline tray above the
+					// composer. Values go straight to the Secrets API, never into chat.
+					const part: UIMessage["parts"][number] = {
+						data: {
+							secrets: interaction.secrets,
+							...(interaction.title === undefined
+								? {}
+								: { title: interaction.title }),
+							toolCallId: interaction.toolCallId,
+						} satisfies TurnSecretRequestData,
+						id: `secret-${interaction.toolCallId}`,
+						type: "data-secret-request",
 					};
 					await writeEvent({ data: part, type: "part" });
 					cardParts.push(part);

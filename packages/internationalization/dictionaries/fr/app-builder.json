@@ -817,6 +817,27 @@
 			"answered": "Répondu",
 			"untitled": "Wandit a besoin de ta réponse"
 		},
+		"secretTray": {
+			"addTitle": "Ajouter un secret",
+			"addTitlePlural": "Ajouter des secrets",
+			"updateTitle": "Mettre à jour le secret",
+			"updateTitlePlural": "Mettre à jour les secrets",
+			"placeholder": "Colle ta clé ici",
+			"skip": "Passer",
+			"submit": "Enregistrer",
+			"alreadySaved": "Enregistré",
+			"showValue": "Afficher la valeur",
+			"hideValue": "Masquer la valeur",
+			"viewSecrets": "Secrets",
+			"enterBelow": "Saisis ci-dessous",
+			"receipt": "Secret demandé",
+			"receiptPlural": "Secrets demandés",
+			"securityHelpLabel": "Comment les secrets sont protégés",
+			"securityHelp": "Chiffré en AES-256-GCM avant stockage. Jamais envoyé dans le chat ni à l'IA, et géré dans Cloud → Secrets à droite.",
+			"savedToast": "{names} chiffré et enregistré dans Secrets.",
+			"savedMessage": "Secret enregistré : {names}",
+			"skippedMessage": "Configuration du secret ignorée : {names}"
+		},
 		"plan": {
 			"toggle": {
 				"label": "Plan",

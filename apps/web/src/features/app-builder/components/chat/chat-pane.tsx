@@ -50,6 +50,7 @@ import {
 	type ProjectChat,
 	TURN_LIMIT_ERROR_CODE,
 	type TurnQuestionAnswer,
+	type TurnSecretAnswer,
 	type TurnStreamPhase,
 } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
@@ -83,6 +84,7 @@ import { GithubUpdateBanner } from "./github-update-banner";
 import { CARD_SECONDARY_BUTTON_CLASS } from "./message-card";
 import type { ModelLock } from "./model-lock-chip";
 import { RequestTray } from "./request-tray/request-tray";
+import { SecretRequestTray } from "./request-tray/secret-request-tray";
 import { TrayReveal } from "./request-tray/tray-reveal";
 import { WorkingRow } from "./working-row";
 
@@ -91,6 +93,8 @@ export type ChatPaneProps = Pick<
 	ComposerProps,
 	"pendingDraft" | "onConsumePendingDraft"
 > & {
+	/** V2 project id, used by the inline encrypted secret tray. Optional in isolated pane specs. */
+	projectId?: string;
 	/** Messages of the thread, oldest first. */
 	messages: BuilderMessage[];
 	/** Elements picked in the preview for the next turn. The composer shows them as chips. */
@@ -180,6 +184,11 @@ export type ChatPaneProps = Pick<
 	onCollapse: () => void;
 	/** Opens the Secrets panel from a step row. Absent while the Cloud panels are off. */
 	onOpenSecrets?: () => void;
+	/** Resumes a paused `request_secret` call after the inline tray encrypts and saves values. */
+	onAnswerSecretRequest?: (input: {
+		message: string;
+		secretAnswer: TurnSecretAnswer;
+	}) => Promise<boolean>;
 	/** Opens the Security panel from the card of a `security_scan` turn. */
 	onOpenSecurityReport: () => void;
 	/** True while the stored chat has an older page. Shows the "Load earlier messages" button. From useBuilderThread. */
@@ -207,6 +216,7 @@ export type ChatPaneProps = Pick<
  * for a refused send or a lost stream (with Reconnect), and composer.
  */
 export function ChatPane({
+	projectId,
 	pendingDraft,
 	onConsumePendingDraft,
 	messages,
@@ -245,6 +255,7 @@ export function ChatPane({
 	onReconnect,
 	onCollapse,
 	onOpenSecrets,
+	onAnswerSecretRequest,
 	onOpenSecurityReport,
 	hasOlderMessages,
 	isLoadingOlderMessages,
@@ -310,6 +321,19 @@ export function ChatPane({
 		draft,
 		onSubmit: onAnswerQuestions,
 	});
+	const openSecretRequest =
+		lastReply?.parts.find(
+			(
+				part,
+			): part is Extract<
+				BuilderMessage["parts"][number],
+				{ type: "data-secret-request" }
+			> => part.type === "data-secret-request" && part.data.isOpen,
+		)?.data ?? null;
+	const showSecretTray =
+		openSecretRequest !== null &&
+		projectId !== undefined &&
+		onAnswerSecretRequest !== undefined;
 	const hasOpenPlan =
 		lastReply?.parts.some(
 			(part) => part.type === "data-plan" && part.data.isOpen,
@@ -705,7 +729,17 @@ export function ChatPane({
 						topSlot={
 							<MotionConfig reducedMotion="user">
 								<AnimatePresence initial={false}>
-									{tray.state !== null ? (
+									{showSecretTray ? (
+										<TrayReveal key={`secret-${openSecretRequest.toolCallId}`}>
+											<SecretRequestTray
+												projectId={projectId}
+												request={openSecretRequest}
+												isDisabled={!canSend}
+												onOpenSecrets={onOpenSecrets}
+												onAnswer={onAnswerSecretRequest}
+											/>
+										</TrayReveal>
+									) : tray.state !== null ? (
 										<TrayReveal key={tray.roundKey}>
 											<RequestTray
 												state={tray.state}
@@ -755,7 +789,8 @@ function isSettledReply(message: BuilderMessage): boolean {
 				part.type === "data-stopped" ||
 				((part.type === "data-question" ||
 					part.type === "data-approval" ||
-					part.type === "data-plan") &&
+					part.type === "data-plan" ||
+					part.type === "data-secret-request") &&
 					part.data.isOpen),
 		)
 	);

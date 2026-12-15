@@ -19,6 +19,7 @@ import type {
 	PreviewTarget,
 	TurnEstimate,
 	TurnQuestionAnswer,
+	TurnSecretAnswer,
 	TurnStreamPhase,
 } from "@wandit/contracts";
 import type { FileUIPart } from "ai";
@@ -83,6 +84,14 @@ export type BuilderThreadState = {
 		files?: FileUIPart[];
 		/** The @-tag of that typed message. */
 		action?: BuilderTurnAction;
+	}) => Promise<boolean>;
+	/**
+	 * Resumes a paused `request_secret` call after the tray encrypted and saved
+	 * values directly via the Secrets API. Carries secret names only, never values.
+	 */
+	answerSecretRequest: (input: {
+		message: string;
+		secretAnswer: TurnSecretAnswer;
 	}) => Promise<boolean>;
 	/** Aborts the stream, then posts the turn cancel. Rejects with ApiClientError. */
 	cancel: () => Promise<void>;
@@ -370,7 +379,9 @@ export function useBuilderThread(
 			.findLast((message) => message.role === "assistant")
 			?.parts.some(
 				(part) =>
-					(part.type === "data-question" || part.type === "data-approval") &&
+					(part.type === "data-question" ||
+						part.type === "data-approval" ||
+						part.type === "data-secret-request") &&
 					part.data.isOpen,
 			) ?? false;
 	// The API resumes a waiting card on the model of that turn.
@@ -443,6 +454,9 @@ export function useBuilderThread(
 			}),
 		answerQuestions: ({ message, answers, files, action }) =>
 			sendTurn({ text: message, answers, files, action }),
+		// Secret requests only pause build turns, so always resume as a build turn.
+		answerSecretRequest: ({ message, secretAnswer }) =>
+			sendTurn({ text: message, secretAnswer, mode: "build" }),
 		cancel: chat.cancel,
 		reconnect,
 		isReady: chatId !== undefined && isHistorySettled,
