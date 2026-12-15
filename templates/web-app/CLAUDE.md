@@ -450,7 +450,9 @@ Run these before you say that the work is done:
 - Only an Edge Function calls the gateway. Never put the key in the code, the chat, `.env`,
   or a `VITE_` name.
 - The gateway uses the OpenAI chat format: `POST <WANDIT_AI_GATEWAY_URL>/chat/completions`.
-  Use `fetch`. Do not install an AI package.
+  Use `fetch` for simple chat or single-turn completions. Load the `ai-sdk` skill
+  (`.claude/skills/ai-sdk/SKILL.md`) ONLY when the feature needs AI SDK patterns
+  (structured output, tool calling, multi-step agents, or `useChat`).
 - When the feature is behind sign-in, the function first checks the user with `supabase.auth.getUser()`.
   No user: it answers 401. Without this check, any visitor can spend the credits.
 - Then the function reads the caller's row of `app_access`. A status that is not `approved`: it answers 403.

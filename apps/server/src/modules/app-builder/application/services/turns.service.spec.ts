@@ -556,6 +556,7 @@ describe("TurnsService.create", () => {
 			monthlyCapCredits: null,
 			perTurnCapCredits: 5_000,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		});
 		metering.medianSettledCredits.mockResolvedValue(9_000);
 
@@ -843,6 +844,7 @@ describe("TurnsService.create", () => {
 			monthlyCapCredits: 4_000,
 			perTurnCapCredits: null,
 			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		});
 		metering.monthlySpendCredits.mockResolvedValue(4_500);
 

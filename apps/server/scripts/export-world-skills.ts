@@ -52,12 +52,14 @@ const INDEX_DESCRIPTION_LIMIT_BYTES = 8 * 1024;
 // and its stale-folder cleanup keeps them. frontend-design is Anthropic's skill
 // (Apache-2.0, LICENSE.txt in its folder). app-dashboard is the Wandit skill for
 // the area behind login; its subfolders stay with it. ai-media holds the media
-// routes of the app AI gateway. darijadz is the Algerian Darija skill (MIT,
+// routes of the app AI gateway. ai-sdk holds on-demand Vercel AI SDK patterns
+// routed through the Wandit AI gateway. darijadz is the Algerian Darija skill (MIT,
 // LICENSE.txt in its folder), loaded only when the user writes in Arabic/Darija.
 const HAND_WRITTEN_SKILLS = [
 	"frontend-design",
 	"app-dashboard",
 	"ai-media",
+	"ai-sdk",
 	"darijadz",
 ];
 

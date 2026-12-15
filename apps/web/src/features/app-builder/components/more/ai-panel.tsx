@@ -1,16 +1,11 @@
 /**
- * AI panel of the More view: the app AI gateway of the project. It shows the
- * On or Off state, the credits and the calls of this month, the monthly
- * budget, and the models by kind. The owner changes the budget in the Settings panel.
- * It turns the gateway on, rotates the key, or turns it off, each after a
- * confirm dialog. The panel never shows the key. Rendered by more-view.tsx
- * inside PanelShell. Reads appAiStatusQuery; writes through useChangeAppAiKey.
+ * MoreView mounts this panel inside PanelShell for project editors.
+ * It reads the AI status, confirms key changes and opens chat drafts for review.
  */
 
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import { useQuery } from "@tanstack/react-query";
-import { centiCreditsToCredits } from "@wandit/contracts";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -23,57 +18,64 @@ import {
 } from "@wandit/ui/components/alert-dialog";
 import { Button } from "@wandit/ui/components/button";
 import { Skeleton } from "@wandit/ui/components/skeleton";
+import {
+	Tabs,
+	TabsContent,
+	TabsList,
+	TabsTrigger,
+} from "@wandit/ui/components/tabs";
 import { cn } from "@wandit/ui/lib/utils";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { formatCreditAmount } from "@/features/credits";
 import { getApiErrorMessage } from "@/lib/api-client";
-import { formatDate, formatNumber, useTranslation } from "@/lib/i18n";
+import { formatDate, useTranslation } from "@/lib/i18n";
 import {
 	type AppAiKeyAction,
 	useChangeAppAiKey,
 } from "../../api/app-ai.mutations";
 import { appAiStatusQuery } from "../../api/app-ai.queries";
+import type { AppProject } from "../../api/dto";
 import { CLOUD_DATE_TIME_FORMAT } from "../../lib/constants";
+import { AiFeatures, AiModelBrowser } from "./ai-panel-features";
+import { AiLimits, AiSpending, AiTotals } from "./ai-panel-spending";
 import {
 	PANEL_CARD_CLASS,
-	PANEL_FIELD_LABEL_CLASS,
+	PANEL_CARD_ROW_CLASS,
+	PANEL_CARD_TITLE_CLASS,
+	PANEL_HINT_CLASS,
 	PANEL_PRIMARY_BUTTON_CLASS,
 	PANEL_SECONDARY_BUTTON_CLASS,
+	PANEL_TABS_LIST_CLASS,
+	PANEL_TABS_TRIGGER_CLASS,
 	PanelChip,
 	PanelMessage,
 } from "./panel-shell";
 
-/** Muted body text of the panel cards. */
-const MUTED_TEXT_CLASS =
-	"font-sans text-[14px] text-night/60 leading-relaxed dark:text-foreground/60";
+const TABS = ["overview", "features", "spending", "settings"] as const;
 
-/** Media kinds of `mediaModels`, in the order of the model card. */
-const MEDIA_KINDS = ["image", "video", "speech", "transcription"] as const;
-
-/** One titled chip list of the model card. */
-type ModelGroup = {
-	/** Key of the group title under `appBuilder.ai.modelGroups`. */
-	kind: "chat" | (typeof MEDIA_KINDS)[number];
-	/** Model ids of the gateway route for this kind. */
-	models: readonly string[];
-	/** Id that gets the Default chip. Undefined when the list is empty. */
-	defaultModel: string | undefined;
-};
-
-/** Props of AiPanel. more-view.tsx passes them. */
+/** MoreView keeps the current panel mounted when the preview covers it. */
 export type AiPanelProps = {
-	projectId: string;
-	/** True while this panel is on screen: the More view is open and the code screen does not cover it. The status read waits for it. */
+	project: AppProject;
+	/** Fetch status only while the panel is visible. */
 	isActive: boolean;
+	/** Open the chat without sending the request. */
+	onInsertDraft: (text: string) => void;
+	onOpenSettings: () => void;
 };
 
-/** The gateway card with its actions, then the model card with one chip list for each kind. */
-export function AiPanel({ projectId, isActive }: AiPanelProps) {
-	const { t, locale } = useTranslation();
-	const status = useQuery(appAiStatusQuery(projectId, isActive));
-	const change = useChangeAppAiKey(projectId);
+/** Key changes require confirmation in both the status card and Settings. */
+export function AiPanel({
+	project,
+	isActive,
+	onInsertDraft,
+	onOpenSettings,
+}: AiPanelProps) {
+	const { t, locale, dir } = useTranslation();
+	const status = useQuery(appAiStatusQuery(project.id, isActive));
+	const change = useChangeAppAiKey(project.id);
+	const [tab, setTab] = useState("overview");
+	const browse = () => setTab("features");
 	// The dialog keeps the last action while it closes, so its text does not
 	// go blank during the close animation.
 	const [confirmAction, setConfirmAction] = useState<AppAiKeyAction>("enable");
@@ -94,45 +96,27 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 	const {
 		enabled,
 		keyUpdatedAt,
+		lastUsedAt,
+		todayCredits,
+		dayCapCredits,
 		monthCredits,
-		monthRequests,
 		monthCapCredits,
-		defaultModel,
-		models,
-		mediaModels,
 	} = status.data;
-	// The API puts the default media model of each kind first in its list.
-	const modelGroups: ModelGroup[] = [
-		{ kind: "chat", models, defaultModel },
-		...MEDIA_KINDS.map((kind) => ({
-			kind,
-			models: mediaModels[kind],
-			defaultModel: mediaModels[kind][0],
-		})),
-	];
-	// The API counts centi-credits; the credit formatters take whole credits.
-	const credits = centiCreditsToCredits(monthCredits);
-	const usage = [
-		{
-			label: t("appBuilder.ai.monthCredits"),
-			value: formatCreditAmount(credits, locale),
-		},
-		{
-			label: t("appBuilder.ai.monthRequests"),
-			value: formatNumber(monthRequests, locale),
-		},
-		{
-			label: t("appBuilder.ai.monthBudget"),
-			value: formatCreditAmount(centiCreditsToCredits(monthCapCredits), locale),
-		},
-	];
+	// Either limit stops calls. A zero limit keeps calls paused after the reset.
+	const paused =
+		(dayCapCredits !== null && todayCredits >= dayCapCredits) ||
+		monthCredits >= monthCapCredits;
+	const blocked = dayCapCredits === 0 || monthCapCredits === 0;
 
 	function askConfirm(action: AppAiKeyAction) {
 		setConfirmAction(action);
 		setIsConfirmOpen(true);
 	}
 
-	function actionButton(action: AppAiKeyAction) {
+	function actionButton(
+		action: AppAiKeyAction,
+		label = t(`appBuilder.ai.actions.${action}`),
+	) {
 		return (
 			<Button
 				variant={action === "enable" ? "default" : "outline"}
@@ -147,91 +131,139 @@ export function AiPanel({ projectId, isActive }: AiPanelProps) {
 				{change.isPending && change.variables === action ? (
 					<CircleNotchIcon aria-hidden weight="bold" className="animate-spin" />
 				) : null}
-				{t(`appBuilder.ai.actions.${action}`)}
+				{label}
 			</Button>
 		);
 	}
 
 	return (
 		<>
-			<section className={cn(PANEL_CARD_CLASS, "flex flex-col gap-4 p-5")}>
+			<section className={cn(PANEL_CARD_CLASS, "space-y-3 p-5")}>
 				<div className="flex flex-wrap items-center justify-between gap-3">
-					<h2 className="font-grotesk font-semibold text-[15px] text-night dark:text-foreground">
-						{t("appBuilder.ai.gateway")}
-					</h2>
-					<PanelChip tone={enabled ? "success" : "neutral"}>
-						{enabled ? t("appBuilder.ai.on") : t("appBuilder.ai.off")}
-					</PanelChip>
-				</div>
-				<div className="flex flex-col gap-2">
-					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.howItWorks")}</p>
-					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.keySafety")}</p>
-					<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.noCredits")}</p>
-				</div>
-				<dl className="grid gap-3 sm:grid-cols-3">
-					{usage.map((item) => (
-						<div
-							key={item.label}
-							className="rounded-[14px] bg-night/[0.03] px-4 py-3 dark:bg-white/[0.04]"
-						>
-							<dt className="font-sans text-[12px] text-night/55 dark:text-foreground/55">
-								{item.label}
-							</dt>
-							<dd className="mt-0.5 font-grotesk font-medium text-[18px] text-night tabular-nums dark:text-foreground">
-								{item.value}
-							</dd>
+					<div className="min-w-0 flex-[1_1_14rem] space-y-1">
+						<div className="flex flex-wrap items-center gap-2">
+							<h2 className={PANEL_CARD_TITLE_CLASS}>
+								{t("appBuilder.ai.title")}
+							</h2>
+							<PanelChip tone={enabled ? "success" : "neutral"}>
+								{t(enabled ? "appBuilder.ai.on" : "appBuilder.ai.off")}
+							</PanelChip>
 						</div>
-					))}
-				</dl>
-				<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.budgetHint")}</p>
-				{enabled && keyUpdatedAt !== null ? (
-					<p className="font-sans text-[13px] text-night/50 dark:text-foreground/50">
-						{t("appBuilder.ai.keyUpdated", {
-							date: formatDate(keyUpdatedAt, locale, CLOUD_DATE_TIME_FORMAT),
-						})}
+						<p className={PANEL_HINT_CLASS}>{t("appBuilder.ai.howItWorks")}</p>
+						{lastUsedAt ? (
+							<p className={cn(PANEL_HINT_CLASS, "text-xs tabular-nums")}>
+								{t("appBuilder.ai.lastUsed", {
+									date: formatDate(lastUsedAt, locale, CLOUD_DATE_TIME_FORMAT),
+								})}
+							</p>
+						) : null}
+					</div>
+					{!enabled ? actionButton("enable", t("appBuilder.ai.turnOn")) : null}
+				</div>
+				{enabled && paused ? (
+					<p
+						role="status"
+						className="flex items-start gap-2 rounded-lg bg-spark/15 p-3 text-[13px] text-foreground"
+					>
+						<WarningCircleIcon
+							aria-hidden
+							className="size-5 shrink-0 text-ember-text"
+							weight="duotone"
+						/>
+						{t(blocked ? "appBuilder.ai.blocked" : "appBuilder.ai.paused")}
 					</p>
 				) : null}
-				<div className="flex flex-wrap items-center gap-3">
-					{enabled ? (
-						<>
-							{actionButton("rotate")}
-							{actionButton("disable")}
-						</>
-					) : (
-						actionButton("enable")
-					)}
+			</section>
+			<Tabs
+				dir={dir}
+				value={tab}
+				onValueChange={setTab}
+				className="min-w-0 gap-4"
+			>
+				<div className="scroll-warm overflow-x-auto">
+					<TabsList
+						aria-label={t("appBuilder.panels.ai.title")}
+						className={PANEL_TABS_LIST_CLASS}
+					>
+						{TABS.map((name) => (
+							<TabsTrigger
+								key={name}
+								className={PANEL_TABS_TRIGGER_CLASS}
+								value={name}
+							>
+								{t(`appBuilder.ai.tabs.${name}`)}
+							</TabsTrigger>
+						))}
+					</TabsList>
 				</div>
-			</section>
-			<section className={cn(PANEL_CARD_CLASS, "flex flex-col gap-3 p-5")}>
-				<h2 className="font-grotesk font-semibold text-[15px] text-night dark:text-foreground">
-					{t("appBuilder.ai.models")}
-				</h2>
-				<p className={MUTED_TEXT_CLASS}>{t("appBuilder.ai.modelsHint")}</p>
-				{modelGroups.map((group) => (
-					<div key={group.kind} className="flex flex-col gap-2">
-						<h3 className={PANEL_FIELD_LABEL_CLASS}>
-							{t(`appBuilder.ai.modelGroups.${group.kind}`)}
-						</h3>
-						<ul className="flex flex-wrap gap-2">
-							{group.models.map((model) => (
-								<li key={model}>
-									<PanelChip
-										tone={model === group.defaultModel ? "ember" : "neutral"}
-									>
-										{/* A model id reads left to right, also in Arabic. */}
-										<span dir="ltr" className="font-mono">
-											{model}
-										</span>
-										{model === group.defaultModel ? (
-											<span>· {t("appBuilder.ai.defaultModel")}</span>
-										) : null}
-									</PanelChip>
-								</li>
-							))}
-						</ul>
-					</div>
-				))}
-			</section>
+				<TabsContent value="overview" className="space-y-4">
+					<AiTotals status={status.data} overview />
+					<AiLimits status={status.data} project={project} />
+					<AiFeatures onInsertDraft={onInsertDraft} onBrowse={browse} />
+				</TabsContent>
+				<TabsContent value="features" className="space-y-4">
+					<p className={PANEL_HINT_CLASS}>{t("appBuilder.ai.review")}</p>
+					<AiFeatures onInsertDraft={onInsertDraft} />
+					<AiModelBrowser status={status.data} />
+				</TabsContent>
+				<TabsContent value="spending" className="space-y-4">
+					<AiSpending status={status.data} onBrowse={browse} />
+				</TabsContent>
+				<TabsContent value="settings">
+					<section className={cn(PANEL_CARD_CLASS, "space-y-4 p-5")}>
+						<div className="flex items-center gap-2">
+							<h2 className={PANEL_CARD_TITLE_CLASS}>
+								{t("appBuilder.ai.gateway")}
+							</h2>
+							<PanelChip tone={enabled ? "success" : "neutral"}>
+								{t(enabled ? "appBuilder.ai.on" : "appBuilder.ai.off")}
+							</PanelChip>
+						</div>
+						<div className={cn(PANEL_HINT_CLASS, "space-y-1 leading-relaxed")}>
+							<p>{t("appBuilder.ai.keySafety")}</p>
+							<p>{t("appBuilder.ai.noCredits")}</p>
+							{enabled && keyUpdatedAt ? (
+								<p className="tabular-nums">
+									{t("appBuilder.ai.keyUpdated", {
+										date: formatDate(
+											keyUpdatedAt,
+											locale,
+											CLOUD_DATE_TIME_FORMAT,
+										),
+									})}
+								</p>
+							) : null}
+						</div>
+						<div className="flex flex-wrap gap-3">
+							{enabled ? (
+								<>
+									{actionButton("rotate")}
+									{actionButton("disable")}
+								</>
+							) : (
+								actionButton("enable")
+							)}
+						</div>
+						<div
+							className={cn(
+								PANEL_CARD_ROW_CLASS,
+								"flex flex-wrap items-center justify-between gap-3 pt-4",
+							)}
+						>
+							<p className={PANEL_HINT_CLASS}>
+								{t("appBuilder.ai.builderLimits")}
+							</p>
+							<Button
+								variant="outline"
+								className={PANEL_SECONDARY_BUTTON_CLASS}
+								onClick={onOpenSettings}
+							>
+								{t("appBuilder.ai.openSettings")}
+							</Button>
+						</div>
+					</section>
+				</TabsContent>
+			</Tabs>
 			<AlertDialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
 				<AlertDialogContent>
 					<AlertDialogHeader>

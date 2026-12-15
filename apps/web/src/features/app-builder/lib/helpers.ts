@@ -544,11 +544,8 @@ export function costCapToDraft(centiCredits: number | null): string {
 }
 
 /**
- * Turns the three spending-limit fields of Settings into the cost-caps body,
- * in centi-credits. Each field holds credits with at most 2 decimals, and ""
- * sends null: the default for the turn cap, no limit for the monthly cap,
- * the default budget for the app AI cap. null when a field holds another
- * value, or a value outside the contract bounds.
+ * Validates the Settings and AI fields and converts credits to centi-credits.
+ * Blank fields use the API defaults. Invalid fields block the entire save.
  */
 export function toCostCapsBody(draft: {
 	/** Text of the per-turn field. */
@@ -557,14 +554,18 @@ export function toCostCapsBody(draft: {
 	monthlyCredits: string;
 	/** Text of the app AI budget field: the monthly limit of the AI calls of the generated app. */
 	appAiMonthlyCredits: string;
+	/** An empty field removes the daily AI limit. */
+	appAiDailyCredits?: string;
 }): UpdateProjectCostCapsRequest | null {
 	const perTurnCapCredits = creditsTextToCap(draft.perTurnCredits);
 	const monthlyCapCredits = creditsTextToCap(draft.monthlyCredits);
 	const appAiMonthlyCapCredits = creditsTextToCap(draft.appAiMonthlyCredits);
+	const appAiDailyCapCredits = creditsTextToCap(draft.appAiDailyCredits ?? "");
 	if (
 		perTurnCapCredits === undefined ||
 		monthlyCapCredits === undefined ||
-		appAiMonthlyCapCredits === undefined
+		appAiMonthlyCapCredits === undefined ||
+		appAiDailyCapCredits === undefined
 	) {
 		return null;
 	}
@@ -573,6 +574,7 @@ export function toCostCapsBody(draft: {
 		perTurnCapCredits,
 		monthlyCapCredits,
 		appAiMonthlyCapCredits,
+		appAiDailyCapCredits,
 	});
 	return parsed.success ? parsed.data : null;
 }

@@ -32,6 +32,7 @@ import { isRefundedFailureStepUsage } from "../../domain/gateway-metering";
 import {
 	type AiUsageEvent,
 	type AiUsageGenerationRef,
+	type AppAiUsageSummary,
 	bundledReservationCompletedAttemptRef,
 	type CapturedGeneration,
 	capturedGenerationRef,
@@ -318,6 +319,27 @@ export class MeteringService {
 			operation,
 			monthStartUtc,
 		);
+	}
+
+	/**
+	 * Billed usage summary of one project's `operation` across day, yesterday,
+	 * month, all time, daily history, and per-model breakdown. The AI panel reads it.
+	 */
+	async appAiUsageSummary(
+		projectId: string,
+		operation: MeteredOperation,
+		windows: {
+			/** UTC start of today. */
+			dayStartUtc: Date;
+			/** UTC start of yesterday. */
+			yesterdayStartUtc: Date;
+			/** UTC start of the current month. */
+			monthStartUtc: Date;
+			/** Earliest UTC day included in the daily history series. */
+			historyStartUtc: Date;
+		},
+	): Promise<AppAiUsageSummary> {
+		return this.repository.appAiUsageSummary(projectId, operation, windows);
 	}
 
 	/**
@@ -755,6 +777,36 @@ export class MeteringService {
 						estimate.projectId,
 						estimate.projectSpendCap.capCredits,
 						spentCredits,
+						"month",
+					);
+				}
+			}
+
+			// Product rule: an owner may also set a daily cap on the app AI gateway.
+			// Enforced inside the same payer-locked transaction so concurrent calls cannot slip past it.
+			if (estimate.projectDailySpendCap) {
+				if (!estimate.projectId) {
+					throw new Error(
+						`${operation} project daily spend cap needs a project id`,
+					);
+				}
+
+				const spentTodayCredits = await this.repository.operationSpendCredits(
+					estimate.projectId,
+					operation,
+					estimate.projectDailySpendCap.sinceUtc,
+					transaction,
+				);
+
+				if (
+					spentTodayCredits + estimate.credits >
+					estimate.projectDailySpendCap.capCredits
+				) {
+					throw new ProjectSpendCapError(
+						estimate.projectId,
+						estimate.projectDailySpendCap.capCredits,
+						spentTodayCredits,
+						"day",
 					);
 				}
 			}

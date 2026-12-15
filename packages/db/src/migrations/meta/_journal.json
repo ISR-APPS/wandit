@@ -764,6 +764,13 @@
       "when": 1797206291012,
       "tag": "0108_drop-sandbox-sessions-preview-auth-token",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797348000000,
+      "tag": "0109_app-ai-daily-cap",
+      "breakpoints": true
     }
   ]
 }

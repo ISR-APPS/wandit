@@ -566,7 +566,12 @@ function fakeCapsRow(
 	perTurnCapCredits: number | null,
 	monthlyCapCredits: number | null = null,
 ): ProjectCostCapsRow {
-	return { monthlyCapCredits, perTurnCapCredits, appAiMonthlyCapCredits: null };
+	return {
+		monthlyCapCredits,
+		perTurnCapCredits,
+		appAiMonthlyCapCredits: null,
+		appAiDailyCapCredits: null,
+	};
 }
 
 function fakeHoldEvent(

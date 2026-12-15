@@ -3,6 +3,7 @@ import { APP_AI_KEY_SECRET_NAME } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import type { AppAiUsageSummary } from "../../../metering/domain/metering";
 import { projectScopeFrom } from "../../../projects";
 import type { AppBackendRow } from "../../infrastructure/persistence/app-backends.repository";
 import {
@@ -37,6 +38,12 @@ async function setup(options: {
 	keyStoredDuringPush?: string;
 	/** The engine of the project in the caller scope; null means out of scope. Default "v2_app". */
 	engine?: "v2_app" | null;
+	/** Whether the project payer unlocked premium models. Default true. */
+	isPaidOwner?: boolean;
+	/** Daily AI budget in centi-credits; null means no daily limit. */
+	dayCapCredits?: number | null;
+	/** Optional usage summary returned by metering. */
+	usage?: Partial<AppAiUsageSummary>;
 }) {
 	const fixture = await createBackendToolFixture({
 		answers: [jsonResponse(201, ""), jsonResponse(201, "")],
@@ -44,6 +51,19 @@ async function setup(options: {
 	});
 	let storedKey = options.storedKey;
 	const engine = options.engine === undefined ? "v2_app" : options.engine;
+	const usageSummary: AppAiUsageSummary = {
+		allTimeCredits: 0,
+		allTimeRequests: 0,
+		dailyUsage: [],
+		lastUsedAt: null,
+		modelUsage: [],
+		monthCredits: 0,
+		monthRequests: 0,
+		todayCredits: 0,
+		todayRequests: 0,
+		yesterdayCredits: 0,
+		...options.usage,
+	};
 	const service = new AppAiKeysService(
 		{ findEngineByIdForScope: async () => engine },
 		fixture.deps.backends,
@@ -80,8 +100,19 @@ async function setup(options: {
 			},
 		},
 		fixture.deps.audit,
-		{ monthlyBilledUsage: async () => ({ credits: 0, requests: 0 }) },
-		{ findByProjectId: async () => null },
+		{ appAiUsageSummary: async () => usageSummary },
+		{
+			findByProjectId: async () =>
+				options.dayCapCredits === undefined
+					? null
+					: {
+							appAiDailyCapCredits: options.dayCapCredits,
+							appAiMonthlyCapCredits: null,
+							monthlyCapCredits: null,
+							perTurnCapCredits: null,
+						},
+		},
+		{ isPaidOwner: async () => options.isPaidOwner ?? true },
 	);
 	return { fixture, readStoredKey: () => storedKey, service };
 }
@@ -189,5 +220,62 @@ describe("AppAiKeysService.writeKey", () => {
 		).rejects.toMatchObject({ response: { code } });
 		expect(readStoredKey()).toBe(storedKey);
 		expect(fixture.requests).toEqual([]);
+	});
+});
+
+describe("AppAiKeysService.status", () => {
+	it("returns daily, monthly, all-time usage, daily cap, reset bounds, and paid-owner state", async () => {
+		const lastUsed = new Date("2026-11-12T15:30:00.000Z");
+		const { service } = await setup({
+			dayCapCredits: 2_000,
+			isPaidOwner: false,
+			storedKey: "wnd_ai_stored",
+			usage: {
+				allTimeCredits: 9_500,
+				allTimeRequests: 88,
+				dailyUsage: [{ credits: 420, date: "2026-11-12", requests: 4 }],
+				lastUsedAt: lastUsed,
+				modelUsage: [
+					{
+						model: "google/gemini-3-flash",
+						monthCredits: 1_200,
+						requests: 12,
+						todayCredits: 420,
+					},
+				],
+				monthCredits: 3_250,
+				monthRequests: 25,
+				todayCredits: 420,
+				todayRequests: 4,
+				yesterdayCredits: 610,
+			},
+		});
+
+		const status = await service.status(SCOPE, "project-1");
+
+		expect(status).toMatchObject({
+			allTimeCredits: 9_500,
+			allTimeRequests: 88,
+			dailyUsage: [{ credits: 420, date: "2026-11-12", requests: 4 }],
+			dayCapCredits: 2_000,
+			enabled: true,
+			isPaidOwner: false,
+			lastUsedAt: lastUsed.toISOString(),
+			modelUsage: [
+				{
+					model: "google/gemini-3-flash",
+					monthCredits: 1_200,
+					requests: 12,
+					todayCredits: 420,
+				},
+			],
+			monthCredits: 3_250,
+			monthRequests: 25,
+			todayCredits: 420,
+			todayRequests: 4,
+			yesterdayCredits: 610,
+		});
+		expect(Date.parse(status.dayResetsAt)).toBeGreaterThan(Date.now());
+		expect(Date.parse(status.monthResetsAt)).toBeGreaterThan(Date.now());
 	});
 });

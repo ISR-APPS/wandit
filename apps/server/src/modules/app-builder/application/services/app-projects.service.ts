@@ -703,6 +703,7 @@ export class AppProjectsService {
 				monthlyCapCredits: null,
 				perTurnCapCredits: DEFAULT_PER_TURN_CAP_CREDITS,
 				appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
+				appAiDailyCapCredits: null,
 			}
 		);
 	}
