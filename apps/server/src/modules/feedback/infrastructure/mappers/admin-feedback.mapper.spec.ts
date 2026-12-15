@@ -17,6 +17,8 @@ const ROW: AdminFeedbackRow = {
 	id: FEEDBACK_ID,
 	userId: "user-1",
 	chatId: "44444444-4444-4444-8444-444444444444",
+	messageId: "msg-reply-1",
+	turnId: "55555555-5555-4555-8555-555555555555",
 	authSessionId: "session-1",
 	reporterName: "Ada Lovelace",
 	reporterEmail: "ada@example.com",
@@ -78,6 +80,8 @@ describe("admin feedback mapper", () => {
 			},
 			context: {
 				chatId: "44444444-4444-4444-8444-444444444444",
+				messageId: "msg-reply-1",
+				turnId: "55555555-5555-4555-8555-555555555555",
 				authSessionId: "session-1",
 				sentryEventAt: "2026-08-20T09:00:00.000Z",
 				viewport: { width: 1512, height: 982 },

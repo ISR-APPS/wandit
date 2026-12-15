@@ -1,3 +1,8 @@
+/**
+ * Drizzle repository for user feedback reports, activity entries, and reply lookup.
+ * `FeedbackService` and `FeedbackAdminService` call it for all feedback SQL.
+ * Reads `feedback`, `feedback_activities`, `messages`, `chats`, `builder_turns`, `user`, and `projects`.
+ */
 import { Inject, Injectable } from "@nestjs/common";
 import {
 	type AdminFeedbackStats,
@@ -17,6 +22,8 @@ import {
 	sql,
 } from "@wandit/db";
 import { user } from "@wandit/db/schema/auth";
+import { builderTurns } from "@wandit/db/schema/builder-turns";
+import { chats, messages } from "@wandit/db/schema/chats";
 import { feedback, feedbackActivities } from "@wandit/db/schema/feedback";
 import { projects } from "@wandit/db/schema/projects";
 
@@ -50,6 +57,18 @@ export type AdminFeedbackUpdatePatch = {
 	resolvedAt?: Date | null;
 };
 
+/** Resolved chat, message, and turn ownership target for a reported AI reply. */
+export type FeedbackReplyTarget = {
+	/** Project id owning the chat or turn; used for the caller access check. */
+	projectId: string;
+	/** Chat id owning the reply, or null when only the turn exists without a chat. */
+	chatId: string | null;
+	/** Persisted `messages.id`, or null when the live reply row is not stored yet. */
+	messageId: string | null;
+	/** Persisted `builder_turns.id`, or null for non-turn messages. */
+	turnId: string | null;
+};
+
 type FeedbackTransaction = Parameters<
 	Parameters<Database["transaction"]>[0]
 >[0];
@@ -60,6 +79,8 @@ const adminFeedbackColumns = {
 	id: feedback.id,
 	userId: feedback.userId,
 	chatId: feedback.chatId,
+	messageId: feedback.messageId,
+	turnId: feedback.turnId,
 	authSessionId: feedback.authSessionId,
 	reporterName: feedback.reporterName,
 	reporterEmail: feedback.reporterEmail,
@@ -112,6 +133,103 @@ export class FeedbackRepository {
 
 	async insert(values: FeedbackInsert): Promise<void> {
 		await this.db.insert(feedback).values(values);
+	}
+
+	/**
+	 * Looks up the persisted reply and turn target for a per-reply report.
+	 * Checks `messages.id` first, then falls back to `turnId` for live client ids.
+	 */
+	async findReplyTarget(input: {
+		/** Optional chat UUID sent by the client to scope the lookup. */
+		chatId?: string;
+		/** Optional message id (`messages.id` or live client id) sent by the client. */
+		messageId?: string;
+		/** Optional `builder_turns.id` UUID from the live turn stream. */
+		turnId?: string;
+	}): Promise<FeedbackReplyTarget | null> {
+		if (input.messageId) {
+			const [row] = await this.db
+				.select({
+					projectId: chats.projectId,
+					chatId: messages.chatId,
+					messageId: messages.id,
+					turnId: messages.turnId,
+				})
+				.from(messages)
+				.innerJoin(chats, eq(messages.chatId, chats.id))
+				.where(
+					and(
+						eq(messages.id, input.messageId),
+						input.chatId ? eq(messages.chatId, input.chatId) : undefined,
+					),
+				)
+				.limit(1);
+
+			if (row) {
+				return {
+					projectId: row.projectId,
+					chatId: row.chatId,
+					messageId: row.messageId,
+					turnId: row.turnId ?? null,
+				};
+			}
+		}
+
+		if (input.turnId) {
+			const [messageRow] = await this.db
+				.select({
+					projectId: chats.projectId,
+					chatId: messages.chatId,
+					messageId: messages.id,
+					turnId: messages.turnId,
+				})
+				.from(messages)
+				.innerJoin(chats, eq(messages.chatId, chats.id))
+				.where(
+					and(
+						eq(messages.turnId, input.turnId),
+						eq(messages.role, "assistant"),
+						input.chatId ? eq(messages.chatId, input.chatId) : undefined,
+					),
+				)
+				.orderBy(desc(messages.seq))
+				.limit(1);
+
+			if (messageRow) {
+				return {
+					projectId: messageRow.projectId,
+					chatId: messageRow.chatId,
+					messageId: messageRow.messageId,
+					turnId: messageRow.turnId ?? input.turnId,
+				};
+			}
+
+			const [turnRow] = await this.db
+				.select({
+					projectId: builderTurns.projectId,
+					chatId: builderTurns.chatId,
+					turnId: builderTurns.id,
+				})
+				.from(builderTurns)
+				.where(
+					and(
+						eq(builderTurns.id, input.turnId),
+						input.chatId ? eq(builderTurns.chatId, input.chatId) : undefined,
+					),
+				)
+				.limit(1);
+
+			if (turnRow) {
+				return {
+					projectId: turnRow.projectId,
+					chatId: turnRow.chatId,
+					messageId: null,
+					turnId: turnRow.turnId,
+				};
+			}
+		}
+
+		return null;
 	}
 
 	async insertActivity(

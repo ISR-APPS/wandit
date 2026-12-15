@@ -1,3 +1,8 @@
+/**
+ * Shared contract for the admin feedback inbox, detail view, and updates.
+ * `FeedbackAdminController` returns these schemas and `apps/admin` parses them.
+ * Composes pagination, user plan, and feedback category schemas from `@wandit/contracts`.
+ */
 import { z } from "zod";
 import {
 	paginatedResultSchema,
@@ -56,6 +61,10 @@ export type AdminFeedbackReporter = z.infer<typeof adminFeedbackReporterSchema>;
 export const adminFeedbackContextSchema = z.object({
 	pageUrl: z.string(),
 	chatId: uuidSchema.nullable(),
+	// Reported assistant `messages.id`, or null for general feedback.
+	messageId: z.string().nullable(),
+	// Reported V2 `builder_turns.id` (dashless form is the Langfuse trace id), or null.
+	turnId: uuidSchema.nullable(),
 	authSessionId: z.string().nullable(),
 	replayUrl: z.string().nullable(),
 	sentryEventId: z.string().nullable(),

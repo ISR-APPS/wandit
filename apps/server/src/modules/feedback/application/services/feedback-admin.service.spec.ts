@@ -38,6 +38,8 @@ function feedbackRow(
 		id: FEEDBACK_ID,
 		userId: "user_1",
 		chatId: null,
+		messageId: null,
+		turnId: null,
 		authSessionId: "session-1",
 		reporterName: "Amina Doe",
 		reporterEmail: "amina@example.com",

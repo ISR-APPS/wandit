@@ -86,6 +86,10 @@ describe("parseUserAgent", () => {
 describe("pageLabelFromUrl", () => {
 	it.each([
 		["https://wandit.dev/p/f5a198b8-6fba-4f99-848b-56f103849280", "Workspace"],
+		[
+			"https://wandit.dev/app/f5a198b8-6fba-4f99-848b-56f103849280",
+			"App builder",
+		],
 		["https://wandit.dev/dashboard", "Dashboard"],
 		["https://wandit.dev/academy/getting-started", "Academy"],
 		["https://wandit.dev/pricing", "Pricing"],
