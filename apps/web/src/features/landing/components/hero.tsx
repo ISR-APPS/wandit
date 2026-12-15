@@ -131,7 +131,8 @@ export function Hero({ prefill }: HeroProps) {
 
 	const [build, setBuild] = useState<StageBuild>({
 		runKey: 0,
-		stageId: HERO_IDEA_IDS[0],
+		// Product rule: start on a web showcase while mobile app creation is coming soon.
+		stageId: "yoga",
 		logDelayMs: MANUAL_LOG_DELAY_MS,
 		isBuilt: false,
 		isStandIn: false,

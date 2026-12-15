@@ -203,9 +203,15 @@ export default function DashboardPage() {
 	// first render: the autostart below creates with this state, and it can
 	// run before an effect could set it. The title word and the mode menu of
 	// the prompt box both show and set this one state.
-	const [appType, setAppType] = useState<AppTypeChoice>(
-		() => promptStash.peek()?.targetPlatform ?? "web",
-	);
+	const [appType, setAppTypeState] = useState<AppTypeChoice>(() => {
+		const stashed = promptStash.peek()?.targetPlatform;
+		// Product rule: mobile app creation is coming soon, so stashed mobile drafts fall back to web.
+		return stashed === "desktop" ? "desktop" : "web";
+	});
+	// Product rule: prevent selecting mobile until mobile creation launches.
+	const setAppType = (next: AppTypeChoice) => {
+		setAppTypeState(next === "mobile" ? "web" : next);
+	};
 	// The title word shows a platform only. "Desktop app 2" shows as desktop.
 	const { targetPlatform } = toAppTypeTarget(appType);
 	// Product rule: Plan Mode is on by default for a new V2 app. A landing
@@ -221,7 +227,7 @@ export default function DashboardPage() {
 		appType,
 		isPlanMode ? "plan" : "build",
 		modelPick.modelId,
-		sentThinkingOf(modelPick.models, modelPick.modelId, modelPick.thinking),
+		sentThinkingOf(modelPick.tiers, modelPick.modelId, modelPick.thinking),
 	);
 	const { create, isCreating, insufficientOpen, setInsufficientOpen } =
 		v2Enabled ? v2Flow : v1Flow;

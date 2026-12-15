@@ -228,4 +228,60 @@ describe("filterInternalMessageParts", () => {
 			parts[7],
 		]);
 	});
+
+	it("strips modelId from stored data-turn-done receipts and providerLabel from data-turn-error parts", () => {
+		const parts: MessagePart[] = [
+			{
+				data: {
+					receipt: {
+						cacheReadTokens: 10,
+						cacheWriteTokens: 0,
+						credits: 5,
+						inputTokens: 100,
+						modelId: "anthropic/claude-opus-5.5",
+						outputTokens: 50,
+					},
+					status: "succeeded",
+				},
+				id: "turn-done",
+				type: "data-turn-done",
+			},
+			{
+				data: {
+					code: "provider_error",
+					message: "Provider failed",
+					providerLabel: "Anthropic",
+					retryable: true,
+				},
+				id: "turn-error",
+				type: "data-turn-error",
+			},
+		];
+
+		expect(filterInternalMessageParts(parts)).toEqual([
+			{
+				data: {
+					receipt: {
+						cacheReadTokens: 10,
+						cacheWriteTokens: 0,
+						credits: 5,
+						inputTokens: 100,
+						outputTokens: 50,
+					},
+					status: "succeeded",
+				},
+				id: "turn-done",
+				type: "data-turn-done",
+			},
+			{
+				data: {
+					code: "provider_error",
+					message: "Provider failed",
+					retryable: true,
+				},
+				id: "turn-error",
+				type: "data-turn-error",
+			},
+		]);
+	});
 });

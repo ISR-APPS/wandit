@@ -28,7 +28,7 @@ export function QuestionReceipt({
 	isInTray,
 }: QuestionReceiptProps) {
 	const { t } = useTranslation();
-	// The harness sends "" for an ask_user call it cannot read (claude-code.harness.ts).
+	// The harness sends "" for an ask_user call it cannot read.
 	const text =
 		question === "" ? t("appBuilder.chat.askUser.untitled") : question;
 

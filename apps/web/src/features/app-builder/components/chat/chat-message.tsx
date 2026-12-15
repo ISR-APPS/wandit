@@ -70,13 +70,12 @@ import { TargetChip } from "./target-chip";
 import { ThoughtRow } from "./thought-row";
 
 // The cache counts are for the team, so production users never see them.
-// Only a known non-production build shows them. Staging builds set
-// VITE_SENTRY_ENVIRONMENT to "preview". The local Vite dev server sets nothing.
-// Every other build hides them, also a production build without the variable.
+// Production builds strip this branch at compile time.
 const showsCacheTokens =
-	env.VITE_SENTRY_ENVIRONMENT === "preview" ||
-	env.VITE_SENTRY_ENVIRONMENT === "development" ||
-	(env.VITE_SENTRY_ENVIRONMENT === undefined && import.meta.env.DEV);
+	!__IS_PRODUCTION_BUILD__ &&
+	(env.VITE_SENTRY_ENVIRONMENT === "preview" ||
+		env.VITE_SENTRY_ENVIRONMENT === "development" ||
+		(env.VITE_SENTRY_ENVIRONMENT === undefined && import.meta.env.DEV));
 
 // About 24 lines in the bubble. A shorter message shows in full, as before.
 const USER_TEXT_FOLD_MIN_LENGTH = 1_200;
@@ -598,8 +597,10 @@ function MessagePartView({
 						</span>
 						<span>
 							{t("appBuilder.chat.compaction.detail")}
-							{/* Claude Code can omit the counts; the line then shows no numbers. */}
-							{tokensBefore !== undefined && tokensAfter !== undefined
+							{/* Product rule: hide raw token counts in production builds. */}
+							{!__IS_PRODUCTION_BUILD__ &&
+							tokensBefore !== undefined &&
+							tokensAfter !== undefined
 								? ` · ${t("appBuilder.chat.compaction.tokens", {
 										before: formatNumber(tokensBefore, locale),
 										after: formatNumber(tokensAfter, locale),
@@ -663,10 +664,9 @@ function turnErrorText(error: TurnErrorData, t: Translate): string {
 	) {
 		return t("appBuilder.chat.turnError", { message: error.message });
 	}
+	// Security: always use the generic provider label so vendor names never appear in UI copy.
 	return t(`errors.ai.${error.kind}`, {
-		provider:
-			error.providerLabel?.trim() ||
-			t("appBuilder.chat.errors.providerFallback"),
+		provider: t("appBuilder.chat.errors.providerFallback"),
 	});
 }
 

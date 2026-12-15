@@ -37,7 +37,6 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
 				TooltipProvider,
 				null,
 				createElement(Composer, {
-					turnEstimateCredits: 6,
 					targets: [],
 					onRemoveTarget: vi.fn(),
 					isSending: false,
@@ -45,9 +44,9 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
 					placeholder: "Ask Wandit…",
 					isPlanMode: false,
 					onPlanModeChange: vi.fn(),
-					// No model list: the menu hides, as while the list loads.
+					// No tier list: the menu hides, as while the list loads.
 					modelPick: {
-						models: undefined,
+						tiers: undefined,
 						modelId: undefined,
 						setModelId: vi.fn(),
 						thinking: "balanced",
@@ -92,23 +91,28 @@ afterEach(() => {
 });
 
 describe("Composer", () => {
-	const standard = "deepseek/deepseek-v4.1-flash-1017";
-	const nuclear = "anthropic/claude-opus-5.5";
-	// Equal rates per token make the selected Fast price distinct from both normal prices.
-	const price = (modelId: string, rate: number) => ({
-		modelId,
-		provider: "example",
-		inputUsdPerMTok: rate,
-		outputUsdPerMTok: rate,
-		cacheReadUsdPerMTok: rate,
-		cacheWriteUsdPerMTok: rate,
-	});
+	const standardTier = {
+		id: "standard" as const,
+		hasFast: true,
+		hasThinking: false,
+		isStandard: true,
+		costRatio: 1,
+		fastCostRatio: 2,
+	};
+	const nuclearTier = {
+		id: "nuclear" as const,
+		hasFast: true,
+		hasThinking: true,
+		isStandard: false,
+		costRatio: 5,
+		fastCostRatio: 10,
+	};
 
 	it("keeps keyboard focus in the menu when only one tier is available", async () => {
 		renderComposer({
 			modelPick: {
-				models: [price(standard, 1), price(`${standard}-fast`, 2)],
-				modelId: standard,
+				tiers: [standardTier],
+				modelId: "standard",
 				setModelId: vi.fn(),
 				thinking: "balanced",
 				setThinking: vi.fn(),
@@ -123,13 +127,8 @@ describe("Composer", () => {
 		const setModelId = vi.fn();
 		renderComposer({
 			modelPick: {
-				models: [
-					price(standard, 1),
-					price(`${standard}-fast`, 2),
-					price(nuclear, 5),
-					price(`${nuclear}-fast`, 10),
-				],
-				modelId: `${standard}-fast`,
+				tiers: [standardTier, nuclearTier],
+				modelId: "standard-fast",
 				setModelId,
 				thinking: "balanced",
 				setThinking: vi.fn(),
@@ -150,7 +149,7 @@ describe("Composer", () => {
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Launch Nuclear" }),
 		);
-		expect(setModelId).toHaveBeenCalledExactlyOnceWith(`${nuclear}-fast`);
+		expect(setModelId).toHaveBeenCalledExactlyOnceWith("nuclear-fast");
 	});
 
 	it("sends the trimmed draft on Enter and clears it", () => {

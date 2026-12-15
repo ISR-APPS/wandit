@@ -678,7 +678,6 @@ describe("receiptOf", () => {
 		] satisfies TurnMessagePart[];
 		expect(receiptOf(parts)).toEqual({
 			credits: 2,
-			modelId: null,
 			inputTokens: 1200,
 			outputTokens: 300,
 			cacheReadTokens: 0,
@@ -718,7 +717,6 @@ describe("receiptOf", () => {
 		] satisfies TurnMessagePart[];
 		expect(receiptOf(parts)).toEqual({
 			credits: 3,
-			modelId: "anthropic/claude-sonnet-5",
 			inputTokens: 1400,
 			outputTokens: 500,
 			cacheReadTokens: 9000,
@@ -1768,7 +1766,6 @@ describe("liveStatusOf", () => {
 		id: "a1-receipt",
 		data: {
 			credits: 1,
-			modelId: null,
 			inputTokens: 10,
 			outputTokens: 5,
 			cacheReadTokens: 0,

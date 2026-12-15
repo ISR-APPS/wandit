@@ -12,7 +12,8 @@ import {
 	type UpdateProjectCostCapsRequest,
 } from "@wandit/contracts";
 import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
-import { describe, expect, it, vi } from "vitest";
+import { env } from "@wandit/env/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
@@ -35,6 +36,25 @@ import type { TriggerApplyStarterTemplateTaskStarter } from "../../infrastructur
 import { AppProjectsService } from "./app-projects.service";
 
 const SCOPE: ProjectScope = projectScopeFrom(undefined, "user-1");
+const INITIAL_RAILWAY_ENVIRONMENT_NAME = env.RAILWAY_ENVIRONMENT_NAME;
+const INITIAL_NODE_ENV = env.NODE_ENV;
+
+afterEach(() => {
+	// SAFETY: restores the process env values after chatCost environment cases.
+	(
+		env as {
+			NODE_ENV: string;
+			RAILWAY_ENVIRONMENT_NAME?: string;
+		}
+	).NODE_ENV = INITIAL_NODE_ENV;
+	if (INITIAL_RAILWAY_ENVIRONMENT_NAME === undefined) {
+		Reflect.deleteProperty(env, "RAILWAY_ENVIRONMENT_NAME");
+	} else {
+		// SAFETY: restores the value the process had before the suite ran.
+		(env as { RAILWAY_ENVIRONMENT_NAME?: string }).RAILWAY_ENVIRONMENT_NAME =
+			INITIAL_RAILWAY_ENVIRONMENT_NAME;
+	}
+});
 const BODY: CreateAppProjectRequest = {
 	languages: ["fr", "en"],
 	prompt: "Build me a booking app",
@@ -237,33 +257,30 @@ function setup() {
 }
 
 describe("AppProjectsService.create", () => {
-	it("writes the mobile platform, the mobile-app framework, and the mobile version", async () => {
-		const { analytics, projects, service } = setup();
+	it("always blocks mobile app creation with 503 MOBILE_TEMPLATE_UNAVAILABLE and writes nothing", async () => {
+		const { backends, credits, projects, service, templateVersion, turns } =
+			setup();
 
-		await service.create(
-			SCOPE,
-			{ ...BODY, targetPlatform: "mobile" },
-			{ countryCode: "MA" },
-		);
+		const failure = await service
+			.create(
+				SCOPE,
+				{ ...BODY, targetPlatform: "mobile" },
+				{ countryCode: "MA" },
+			)
+			.catch((error: unknown) => error);
 
-		expect(projects.createWithChatAndFirstMessage).toHaveBeenCalledWith(
-			expect.objectContaining({
-				app: expect.objectContaining({
-					framework: "mobile-app",
-					targetPlatform: "mobile",
-					templateVersion: "mobile-app@1.0.0",
-				}),
-			}),
-		);
-		expect(analytics.capture).toHaveBeenCalledWith(
-			"user-1",
-			"v2_project_created",
-			expect.objectContaining({
-				framework: "mobile-app",
-				targetPlatform: "mobile",
-				templateVersion: "mobile-app@1.0.0",
-			}),
-		);
+		expect(failure).toBeInstanceOf(MobileTemplateUnavailableError);
+		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
+		const unavailable = failure as MobileTemplateUnavailableError;
+		expect(unavailable.getStatus()).toBe(503);
+		expect(unavailable.getResponse()).toMatchObject({
+			code: "MOBILE_TEMPLATE_UNAVAILABLE",
+		});
+		expect(templateVersion.versionFor).not.toHaveBeenCalled();
+		expect(credits.getSettledBalance).not.toHaveBeenCalled();
+		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
+		expect(backends.provisionBackend).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
 	});
 
 	// The engine never changes after the create, so the stored value decides
@@ -312,32 +329,23 @@ describe("AppProjectsService.create", () => {
 		);
 	});
 
-	it("answers 503 MOBILE_TEMPLATE_UNAVAILABLE and writes nothing without the mobile template", async () => {
-		const { backends, credits, projects, service, templateVersion, turns } =
-			setup();
-		templateVersion.versionFor.mockImplementation(() => {
-			throw new MobileTemplateUnavailableError();
-		});
+	it("rejects a raw provider model id with 400 V2_MODEL_DENIED and writes nothing", async () => {
+		const { projects, service, turns } = setup();
 
 		const failure = await service
 			.create(
 				SCOPE,
-				{ ...BODY, targetPlatform: "mobile" },
+				{ ...BODY, model: "anthropic/claude-opus-5.5" },
 				{ countryCode: null },
 			)
 			.catch((error: unknown) => error);
 
-		expect(failure).toBeInstanceOf(MobileTemplateUnavailableError);
+		expect(failure).toBeInstanceOf(BadRequestException);
 		// SAFETY: toBeInstanceOf proves the type; getResponse carries the body.
-		const unavailable = failure as MobileTemplateUnavailableError;
-		expect(unavailable.getStatus()).toBe(503);
-		expect(unavailable.getResponse()).toMatchObject({
-			code: "MOBILE_TEMPLATE_UNAVAILABLE",
+		expect((failure as BadRequestException).getResponse()).toMatchObject({
+			code: "V2_MODEL_DENIED",
 		});
-		expect(templateVersion.versionFor).toHaveBeenCalledWith("mobile");
-		expect(credits.getSettledBalance).not.toHaveBeenCalled();
 		expect(projects.createWithChatAndFirstMessage).not.toHaveBeenCalled();
-		expect(backends.provisionBackend).not.toHaveBeenCalled();
 		expect(turns.create).not.toHaveBeenCalled();
 	});
 
@@ -390,11 +398,7 @@ describe("AppProjectsService.create", () => {
 		paidOwners.isPaidOwner.mockResolvedValue(false);
 
 		const failure = await service
-			.create(
-				SCOPE,
-				{ ...BODY, model: "anthropic/claude-opus-5.5" },
-				{ countryCode: null },
-			)
+			.create(SCOPE, { ...BODY, model: "nuclear" }, { countryCode: null })
 			.catch((error: unknown) => error);
 
 		expect(failure).toBeInstanceOf(HttpException);
@@ -880,6 +884,43 @@ describe("AppProjectsService.get", () => {
 	});
 });
 
+describe("AppProjectsService.listChats", () => {
+	it("maps raw chat model ids to opaque tier keys", async () => {
+		const { chats, service } = setup();
+		chats.listProjectChats.mockResolvedValue([
+			{
+				createdAt: new Date("2026-08-02T10:00:00.000Z"),
+				id: "chat-1",
+				lastMessageAt: null,
+				model: "anthropic/claude-opus-5.5",
+				title: "First",
+			},
+			{
+				createdAt: new Date("2026-08-02T11:00:00.000Z"),
+				id: "chat-2",
+				lastMessageAt: null,
+				model: "anthropic/claude-opus-5",
+				title: "Retired",
+			},
+			{
+				createdAt: new Date("2026-08-02T12:00:00.000Z"),
+				id: "chat-3",
+				lastMessageAt: null,
+				model: null,
+				title: "Empty",
+			},
+		]);
+
+		const result = await service.listChats(SCOPE, "project-1");
+
+		expect(result.chats.map((chat) => chat.model)).toEqual([
+			"nuclear",
+			"legacy",
+			null,
+		]);
+	});
+});
+
 describe("AppProjectsService.chatCost", () => {
 	it.each([
 		{ name: "a chat out of scope", chat: null },
@@ -895,6 +936,56 @@ describe("AppProjectsService.chatCost", () => {
 			service.chatCost(SCOPE, "project-1", "chat-1"),
 		).rejects.toBeInstanceOf(NotFoundException);
 		expect(proxyRequests.sumByChat).not.toHaveBeenCalled();
+	});
+
+	it("404s in Railway production before checking project or reading cost", async () => {
+		// SAFETY: env is mutable at runtime; afterEach restores it.
+		(env as { RAILWAY_ENVIRONMENT_NAME?: string }).RAILWAY_ENVIRONMENT_NAME =
+			"production";
+		const { chats, proxyRequests, service } = setup();
+
+		await expect(
+			service.chatCost(SCOPE, "project-1", "chat-1"),
+		).rejects.toBeInstanceOf(NotFoundException);
+		expect(chats.findAccessibleChatById).not.toHaveBeenCalled();
+		expect(proxyRequests.sumByChat).not.toHaveBeenCalled();
+	});
+
+	it("omits byModel outside development so staging does not expose raw model ids", async () => {
+		// SAFETY: env is mutable at runtime; afterEach restores NODE_ENV.
+		(env as { NODE_ENV: string }).NODE_ENV = "production";
+		// SAFETY: env is mutable at runtime; afterEach restores RAILWAY_ENVIRONMENT_NAME.
+		(env as { RAILWAY_ENVIRONMENT_NAME?: string }).RAILWAY_ENVIRONMENT_NAME =
+			"staging";
+		const { chats, proxyRequests, service } = setup();
+		chats.findAccessibleChatById.mockResolvedValue({
+			id: "chat-1",
+			projectId: "project-1",
+			userId: "user-1",
+		});
+		proxyRequests.sumByChat.mockResolvedValue({
+			byModel: [
+				{
+					model: "anthropic/claude-opus-5.5",
+					requestCount: 2,
+					usdMicros: 50_000,
+				},
+			],
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			credits: 200,
+			inputTokens: 0,
+			outputTokens: 0,
+			turnCount: 1,
+			usdMicros: 50_000,
+		});
+
+		const result = await service.chatCost(SCOPE, "project-1", "chat-1");
+
+		expect(result.byModel).toEqual([]);
+		expect(result.credits).toBe(200);
+		expect(result.turnCount).toBe(1);
+		expect(result.usdMicros).toBe(50_000);
 	});
 });
 

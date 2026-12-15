@@ -151,7 +151,6 @@ function renderPane(props: Partial<ChatPaneProps> = {}) {
 					null,
 					createElement(ChatPane, {
 						messages: MESSAGES,
-						turnEstimateCredits: 6,
 						targets: [],
 						isReadOnly: false,
 						payerOutOfCredits: false,
@@ -176,9 +175,9 @@ function renderPane(props: Partial<ChatPaneProps> = {}) {
 						onAnswerQuestions,
 						isPlanMode: false,
 						onPlanModeChange: () => {},
-						// No model list: the menu hides, as while the list loads.
+						// No tier list: the menu hides, as while the list loads.
 						modelPick: {
-							models: undefined,
+							tiers: undefined,
 							modelId: undefined,
 							setModelId: vi.fn(),
 							thinking: "balanced",

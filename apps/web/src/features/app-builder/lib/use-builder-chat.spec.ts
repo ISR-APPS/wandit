@@ -36,7 +36,6 @@ const createdFrame = {
 		estimate: {
 			credits: 3,
 			basis: "fixed",
-			modelId: "model-1",
 			multiplier: 1,
 		},
 	} satisfies CreateTurnResponse,

@@ -707,8 +707,8 @@
 			"notCharged": "لم يتم تحصيل رسوم منك.",
 			"connectorRefunded": "تمت إعادة أرصدة Wandit إليك. تحقّق من رصيدك لدى {connector}.",
 			"attribution": {
-				"viaGateway": "{provider} عبر Vercel AI Gateway",
-				"viaOpenrouter": "{provider} عبر OpenRouter",
+				"viaGateway": "{provider}",
+				"viaOpenrouter": "{provider}",
 				"refusedPrompt": "رفض {provider} هذا الأمر النصي: {text}",
 				"refusedPromptNoText": "رفض {provider} هذا الأمر النصي.",
 				"outputFilter": "أوقف عامل تصفية المحتوى لدى {provider} عملية التوليد هذه.",

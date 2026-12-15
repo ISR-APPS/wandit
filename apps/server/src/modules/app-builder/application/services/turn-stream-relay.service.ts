@@ -261,22 +261,34 @@ export class TurnStreamRelayService {
 							type: "data-turn-usage",
 						});
 					} else if (event.type === "error") {
+						// Security: strip providerLabel so upstream AI vendors never appear in browser SSE logs.
+						const { providerLabel: _providerLabel, ...safeError } = event.data;
 						await this.writeChunk(raw, {
-							data: event.data,
+							data: safeError,
 							id: "turn-error",
 							type: "data-turn-error",
 						});
 						// `useChat` surfaces only an `error` chunk; the data part
 						// keeps code and retryable for the UI.
 						await this.writeChunk(raw, {
-							errorText: event.data.message,
+							errorText: safeError.message,
 							type: "error",
 						});
 					} else {
-						// Security: an external collaborator must not read the pool balance of the owner or the team.
+						// Security: strip modelId from receipts, and hide the whole receipt from external collaborators.
 						const { receipt, ...doneWithoutReceipt } = event.data;
+						const safeDone =
+							canReadPayerBalance && receipt !== undefined
+								? {
+										...doneWithoutReceipt,
+										receipt: (() => {
+											const { modelId: _modelId, ...safeReceipt } = receipt;
+											return safeReceipt;
+										})(),
+									}
+								: doneWithoutReceipt;
 						await this.writeChunk(raw, {
-							data: canReadPayerBalance ? event.data : doneWithoutReceipt,
+							data: safeDone,
 							id: "turn-done",
 							type: "data-turn-done",
 						});

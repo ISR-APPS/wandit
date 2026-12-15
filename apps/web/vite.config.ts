@@ -21,6 +21,10 @@ export default defineConfig(({ mode }) => ({
 		__V2_BUILDER_IN_BUILD__: JSON.stringify(
 			process.env.VERCEL_ENV !== "production",
 		),
+		// Product rule: staging-only cost lines and token counts must not ship to production clients.
+		__IS_PRODUCTION_BUILD__: JSON.stringify(
+			process.env.VERCEL_ENV === "production",
+		),
 	},
 	server: {
 		// Overridable per checkout via PORT in apps/web/.env (untracked), so

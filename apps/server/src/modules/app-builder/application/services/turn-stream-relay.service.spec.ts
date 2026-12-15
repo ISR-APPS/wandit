@@ -337,10 +337,11 @@ describe("TurnStreamRelayService.relay", () => {
 			turnId: "turn-1",
 		});
 
+		const { modelId: _modelId, ...publicReceipt } = receipt;
 		expect(parsedFrames(chunks)).toEqual([
 			{
 				data: canReadPayerBalance
-					? { receipt, status: "succeeded" }
+					? { receipt: publicReceipt, status: "succeeded" }
 					: { status: "succeeded" },
 				id: "turn-done",
 				type: "data-turn-done",
@@ -349,6 +350,43 @@ describe("TurnStreamRelayService.relay", () => {
 		]);
 		// The promotion callback still gets the full event.
 		expect(onDone).toHaveBeenCalledWith({ receipt, status: "succeeded" });
+	});
+
+	it("strips providerLabel from relayed data-turn-error frames", async () => {
+		const stream = new FakeTurnEventStream();
+		await stream.write("run-1", {
+			data: {
+				code: "provider_error",
+				message: "Provider failed",
+				providerLabel: "Anthropic",
+				retryable: true,
+			},
+			type: "error",
+		});
+		await stream.write("run-1", {
+			data: { status: "failed" },
+			type: "done",
+		});
+		const { relay } = setup(stream);
+		const { chunks, reply } = fakeReply();
+
+		await relay.relay({
+			canReadPayerBalance: false,
+			reply,
+			request: fakeRequest(),
+			triggerRunId: "run-1",
+			turnId: "turn-1",
+		});
+
+		expect(parsedFrames(chunks)[0]).toEqual({
+			data: {
+				code: "provider_error",
+				message: "Provider failed",
+				retryable: true,
+			},
+			id: "turn-error",
+			type: "data-turn-error",
+		});
 	});
 
 	it("reopens a quietly-ended read and does not write replayed chunks twice", async () => {

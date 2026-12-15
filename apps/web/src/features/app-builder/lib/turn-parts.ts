@@ -46,9 +46,9 @@ import type {
 	TurnMessagePart,
 } from "../api/dto";
 
-// Harness tool names by row kind. The 8 common built-ins arrive camelCase,
-// every other Claude Code built-in keeps its PascalCase native name, and a
-// host tool arrives with its bare name. A name that is not here is "other".
+// Harness tool names by row kind. Common built-ins arrive camelCase,
+// other built-ins keep PascalCase, and host tools arrive with bare names.
+// A name that is not here is "other".
 const STEP_KIND_BY_TOOL_NAME = new Map<string, BuilderStepKind>([
 	["edit", "edit"],
 	["write", "edit"],
@@ -61,9 +61,9 @@ const STEP_KIND_BY_TOOL_NAME = new Map<string, BuilderStepKind>([
 	["Monitor", "run"],
 	["webSearch", "web"],
 	["WebFetch", "web"],
-	// The Exa search host tool. Its input has `query`, like the native WebSearch.
+	// Web search host tool. Its input has `query`.
 	["web_search", "web"],
-	// The Firecrawl page read host tool. Its input has `url`, like the native WebFetch.
+	// Page read host tool. Its input has `url`.
 	["web_fetch", "web"],
 	// The two host tools of a site clone: the capture of the source page, and the compare of the clone with it.
 	["capture_site", "clone"],
@@ -107,7 +107,7 @@ const HIDDEN_TOOL_NAMES = new Set([
 	"suggest_follow_ups",
 ]);
 
-// Text that the sandbox guard or Claude Code's permission layer writes when it stops a call.
+// Text that the sandbox guard or harness permission layer writes when it stops a call.
 // The call did not run, and the agent tries another way, so the row hides. The stored message keeps the text.
 const GUARD_ERROR_MARKERS: readonly RegExp[] = [
 	/denied by wandit rules:/,
@@ -159,14 +159,13 @@ const CONTEXT_NOTICE_MARGIN_TOKENS = 50_000;
 
 const toolOutputStatusSchema = z.object({ status: z.string() });
 
-// The output fields of a shell call that a run row reads. The Claude Code
-// result has `stdout` and `stderr`; the bridge fallback has `stdout` only.
+// The output fields of a shell call that a run row reads.
 const runToolOutputSchema = z.object({
 	stdout: z.string().optional(),
 	stderr: z.string().optional(),
 });
 
-// The output of a Claude Code Read of an image file. The harness passes the
+// The output of an image read tool call. The harness passes the
 // tool result through, so the image arrives as base64 bytes. Only raster
 // types and plain base64 pass: the details panel puts it in an <img> src.
 const readImageOutputSchema = z.object({
@@ -195,7 +194,7 @@ const EDIT_AREA_RULES: readonly [RegExp, BuilderEditArea][] = [
 	[/(^|\/)src\/(routes|app|pages)\//i, "pages"],
 ];
 
-// The input fields of the Claude Code built-ins that a row reads. During
+// The input fields of built-in tools that a row reads. During
 // `input-streaming` the input is partial, so every field is optional.
 const builtinToolInputSchema = z.object({
 	file_path: z.string().optional(),
@@ -392,7 +391,7 @@ function stripSandboxRoot(text: string): string {
 	return text.replace(SANDBOX_WORKSPACE_PATTERN, "");
 }
 
-/** True when any path, pattern, or command field targets internal `.claude/` or `/tmp/wandit/` files. */
+/** True when any path, pattern, or command field targets internal harness or temporary files. */
 function targetsInternalHarnessPath(input: BuiltinToolInput): boolean {
 	const fields = [
 		input.file_path,
@@ -754,8 +753,7 @@ export function errorOf(
 
 /**
  * The receipt line of one message: the last `data-turn-usage` part, or the
- * settled `data-turn-done` receipt when it exists (it also brings the
- * model id). Null when the message holds neither.
+ * settled `data-turn-done` receipt when it exists. Null when the message holds neither.
  */
 export function receiptOf(
 	parts: readonly TurnMessagePart[],
@@ -774,7 +772,6 @@ export function receiptOf(
 	// The stream counts centi-credits (1 credit = 100); the card shows whole credits.
 	return {
 		credits: Math.ceil(source.credits / 100),
-		modelId: settled?.modelId ?? null,
 		inputTokens: source.inputTokens,
 		outputTokens: source.outputTokens,
 		cacheReadTokens: source.cacheReadTokens,
@@ -835,16 +832,16 @@ export function latestTurnModeOf(
 
 /** How full the model context is after one turn. contextUsageOf makes it; the context ring of the composer shows it. */
 export type ContextUsage = {
-	/** Tokens of the conversation that Claude Code sends on its next model call. */
+	/** Tokens of the conversation sent on the next model call. */
 	tokens: number;
-	/** Token count where Claude Code compacts the conversation by itself. */
+	/** Token count where the harness compacts the conversation automatically. */
 	compactAtTokens: number;
 	/** Whole percent of `compactAtTokens` that `tokens` fills, at most 100. */
 	percent: number;
 };
 
 /**
- * How full the conversation is, against the Claude Code compaction point.
+ * How full the conversation is, against the automatic compaction point.
  * Reads the newest `data-turn-context` part. Null when no turn wrote one,
  * or when a newer reply compacted and wrote no count.
  */
@@ -873,7 +870,7 @@ export function contextUsageOf(
 		return {
 			tokens,
 			compactAtTokens,
-			// Claude Code can count past the point before it compacts, so the percent stops at 100.
+			// The harness can count past the point before it compacts, so the percent stops at 100.
 			percent: Math.min(100, Math.round((tokens / compactAtTokens) * 100)),
 		};
 	}

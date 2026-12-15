@@ -9,7 +9,12 @@ import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClo
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { GaugeIcon } from "@phosphor-icons/react/Gauge";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
-import type { BuilderThinking } from "@wandit/contracts";
+import type {
+	BuilderModelKey,
+	BuilderThinking,
+	BuilderTierId,
+	BuilderTierOption,
+} from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Popover,
@@ -39,15 +44,11 @@ import {
 
 import { Spark } from "@/components/logo";
 import { formatNumber, useTranslation } from "@/lib/i18n";
-import { getModelLabel } from "@/lib/model-labels";
 import {
-	type BuilderTier,
-	type BuilderTierId,
 	builderTierOf,
-	fastModelOf,
 	hasThinkingControl,
-	typicalTurnCostRatio,
-	visibleBuilderTiers,
+	isFastTierKey,
+	tierKeyOf,
 } from "../lib/helpers";
 import type { BuilderModelPick } from "../lib/use-builder-model-pick";
 import { ModeSwitchRow } from "./mode-switch-row";
@@ -56,7 +57,7 @@ import { ThinkingLevelRow, ThinkingMark } from "./thinking-level-row";
 
 /** Props of the model menu. The caller wraps it in a TooltipProvider. */
 export type BuilderModelPickerProps = {
-	/** The menu state from useBuilderModelPick. Nothing renders while `pick.models` is undefined, or when no tier model is listed. */
+	/** The menu state from useBuilderModelPick. Nothing renders while `pick.tiers` is undefined, or when no tier is listed. */
 	pick: BuilderModelPick;
 	/** True while the prompt box cannot send, for example during a send. */
 	disabled?: boolean;
@@ -210,24 +211,20 @@ export function BuilderModelPicker({
 	const snapRef = useRef<AnimationPlaybackControls | null>(null);
 	// A conversation change can unmount the picker during a snap.
 	useEffect(() => () => snapRef.current?.stop(), []);
-	// Model id of a Nuclear pick that waits for the dialog answer. Null when no dialog is open.
-	const [pendingNuclearModelId, setPendingNuclearModelId] = useState<
-		string | null
-	>(null);
-	const models = pick.models;
-	if (models === undefined) return null;
-	const tiers = visibleBuilderTiers(models);
+	// Opaque tier key of a Nuclear pick that waits for the dialog answer. Null when no dialog is open.
+	const [pendingNuclearModelId, setPendingNuclearModelId] =
+		useState<BuilderModelKey | null>(null);
+	const tiers = pick.tiers;
+	if (tiers === undefined) return null;
 	const tier =
-		pick.modelId === undefined
-			? undefined
-			: builderTierOf(models, pick.modelId);
+		pick.modelId === undefined ? undefined : builderTierOf(tiers, pick.modelId);
 	if (tier === undefined) return null;
 	const baseTier = tiers[0] ?? tier;
 	const tierIndex = tiers.indexOf(tier);
 	// One listed tier still needs a track of length 1: Radix divides by max - min.
 	const lastIndex = Math.max(tiers.length - 1, 1);
 	const nuclearIndex = tiers.findIndex((stop) => stop.id === "nuclear");
-	const nuclearModelId = tiers[nuclearIndex]?.modelId ?? tier.modelId;
+	const nuclearModelId: BuilderModelKey = tiers[nuclearIndex]?.id ?? tier.id;
 	// While the dialog is open, the thumb rests on Nuclear, the stop the user picked.
 	const restingIndex =
 		pendingNuclearModelId === null ? tierIndex : nuclearIndex;
@@ -236,12 +233,12 @@ export function BuilderModelPicker({
 	// Show the nearest tier while the user drags. Only a release selects it.
 	const shownTier = tiers[Math.round(position)] ?? tier;
 	const shownIndex = tiers.indexOf(shownTier);
-	const fastModel = fastModelOf(models, tier.modelId);
-	const isFast = fastModel !== undefined && pick.modelId === fastModel.modelId;
+	const isFast =
+		tier.hasFast && pick.modelId !== undefined && isFastTierKey(pick.modelId);
 	const tierName = (id: BuilderTierId) =>
 		t(`appBuilder.chat.model.tiers.${id}.name`);
 	const tierHint = t(`appBuilder.chat.model.tiers.${shownTier.id}.hint`);
-	const hasThinking = hasThinkingControl(models, pick.modelId);
+	const hasThinking = hasThinkingControl(tiers, pick.modelId);
 	// The chip marks a level other than Balanced, only where the control applies it.
 	const markedThinking =
 		hasThinking && pick.thinking !== "balanced" ? pick.thinking : undefined;
@@ -265,10 +262,10 @@ export function BuilderModelPicker({
 	const railInset = `calc(${halfColumn} - ${THUMB_SIZE_PX / 2}px)`;
 	// Product rule: each stop shows its cost against the base tier. With Fast on, a stop with a Fast row shows the Fast cost.
 	const costRatioTexts = tiers.map((stop) => {
-		const stopModelId = isFast
-			? (fastModelOf(models, stop.modelId)?.modelId ?? stop.modelId)
-			: stop.modelId;
-		const ratio = typicalTurnCostRatio(models, stopModelId, baseTier.modelId);
+		const ratio =
+			isFast && stop.hasFast
+				? (stop.fastCostRatio ?? stop.costRatio)
+				: stop.costRatio;
 		return ratio === undefined
 			? undefined
 			: t("appBuilder.chat.model.costRatio", {
@@ -294,13 +291,10 @@ export function BuilderModelPicker({
 		});
 	};
 
-	const pickTier = (next: BuilderTier) => {
+	const pickTier = (next: BuilderTierOption) => {
 		if (next === tier) return;
 		// Product rule: Fast mode stays on across a tier switch when the new tier has a Fast row.
-		const nextFastModel = isFast
-			? fastModelOf(models, next.modelId)
-			: undefined;
-		const nextModelId = nextFastModel?.modelId ?? next.modelId;
+		const nextModelId = tierKeyOf(next.id, isFast && next.hasFast);
 		// Product rule: Nuclear uses limits the fastest, so a switch to it waits for the dialog answer.
 		if (next.id === "nuclear") {
 			setPendingNuclearModelId(nextModelId);
@@ -379,7 +373,7 @@ export function BuilderModelPicker({
 								aria-label={resetLabel}
 								disabled={tier === baseTier && !isFast}
 								onClick={() => {
-									pick.setModelId(baseTier.modelId);
+									pick.setModelId(baseTier.id);
 									snapTo(position, 0);
 								}}
 								className="size-7 rounded-xl bg-white/10 text-paper hover:bg-white/20 hover:text-paper focus-visible:ring-spark dark:hover:bg-white/20"
@@ -395,12 +389,6 @@ export function BuilderModelPicker({
 					</Tooltip>
 				</ModelMenuHeader>
 				<div className="px-3.5 pb-3.5">
-					{/* Product rule: only a local developer can see the model id. */}
-					{import.meta.env.DEV ? (
-						<p className="mt-2 truncate text-center font-mono text-muted-foreground text-xs">
-							{getModelLabel(shownTier.modelId)}
-						</p>
-					) : null}
 					{/* The slider and its labels keep the same left-to-right order in every locale. */}
 					<div dir="ltr" className="relative pt-2">
 						<div
@@ -495,16 +483,16 @@ export function BuilderModelPicker({
 						hint={t("appBuilder.chat.model.fastWarning")}
 						checked={isFast}
 						unavailableHint={
-							fastModel === undefined
+							!tier.hasFast
 								? t("appBuilder.chat.model.fastUnavailable", {
 										tier: tierName(tier.id),
 									})
 								: undefined
 						}
 						onCheckedChange={(nextFast) => {
-							// Only listed Fast rows can accept a message.
-							if (!fastModel) return;
-							pick.setModelId(nextFast ? fastModel.modelId : tier.modelId);
+							// Only tiers with a Fast mode can accept a Fast send.
+							if (!tier.hasFast) return;
+							pick.setModelId(tierKeyOf(tier.id, nextFast));
 						}}
 					/>
 					<ThinkingLevelRow

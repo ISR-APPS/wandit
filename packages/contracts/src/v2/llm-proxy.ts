@@ -138,17 +138,75 @@ export const TYPICAL_TURN_USAGE = {
 } as const;
 
 /**
- * Answer of `GET /api/v2/models`: the models the builder dropdown offers.
- * Every row of the server price table is pickable, except the ids in the
- * admin setting `v2DisabledModels`, which the list leaves out. A turn or
- * project create refuses any other id with 400 `V2_MODEL_DENIED`.
+ * Opaque tier keys the browser shows in the builder model slider, from
+ * lowest to highest effort. Server-only tables map each tier to its model.
+ */
+export const builderTierIds = ["standard", "high", "max", "nuclear"] as const;
+
+/** Zod schema for `builderTierIds`. */
+export const builderTierIdSchema = z.enum(builderTierIds);
+
+/** Opaque tier id; see `builderTierIds`. */
+export type BuilderTierId = z.infer<typeof builderTierIdSchema>;
+
+/**
+ * Opaque model keys accepted by the V2 project and turn routes, and returned
+ * on conversation locks. Every tier has a base key and a `-fast` key.
+ */
+export const builderModelKeys = [
+	"standard",
+	"standard-fast",
+	"high",
+	"high-fast",
+	"max",
+	"max-fast",
+	"nuclear",
+	"nuclear-fast",
+] as const;
+
+/** Zod schema for `builderModelKeys`. */
+export const builderModelKeySchema = z.enum(builderModelKeys);
+
+/** Opaque builder model key; see `builderModelKeys`. */
+export type BuilderModelKey = z.infer<typeof builderModelKeySchema>;
+
+/**
+ * Placeholder lock key returned for a conversation whose stored model is no
+ * longer mapped to an active tier. Keeps the lock visible without exposing raw model ids.
+ */
+export const LEGACY_BUILDER_MODEL_KEY = "legacy";
+
+/**
+ * One active tier row in `GET /api/v2/models`. Carries only UI metadata and
+ * relative cost ratios, never raw provider names, model ids, or USD rates.
+ */
+export const builderTierOptionSchema = z.object({
+	id: builderTierIdSchema,
+	// True when this tier has an active Fast variant.
+	hasFast: z.boolean(),
+	// True when the user can pick a thinking level on this tier.
+	hasThinking: z.boolean(),
+	// True when a pool that is not a paid owner can run this tier.
+	isStandard: z.boolean(),
+	// Typical turn cost divided by the base tier's typical turn cost.
+	costRatio: z.number().positive().optional(),
+	// Typical turn cost of the Fast variant divided by the base tier's cost.
+	fastCostRatio: z.number().positive().optional(),
+});
+
+/** TypeScript tier row of `GET /api/v2/models`. */
+export type BuilderTierOption = z.infer<typeof builderTierOptionSchema>;
+
+/**
+ * Answer of `GET /api/v2/models`: the opaque tiers the builder dropdown offers.
+ * Server-side pricing resolves each tier to a real model and drops tiers that ops
+ * turned off in `v2DisabledModels`.
  */
 export const builderModelsResponseSchema = z.object({
-	// `V2_DEFAULT_MODEL` of the deploy: a turn without a `model` runs on it.
-	// Null when the deploy sets none.
-	defaultModel: z.string().min(1).nullable(),
-	// The price rows, in USD per million tokens, in server table order.
-	models: z.array(llmModelPriceSchema),
+	// Opaque key of the deploy default tier, or null when none is mapped.
+	defaultTier: builderModelKeySchema.nullable(),
+	// Active tiers in slider order, from lowest to highest effort.
+	tiers: z.array(builderTierOptionSchema),
 });
 
 /** TypeScript models-list answer. */

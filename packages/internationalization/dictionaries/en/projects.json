@@ -133,6 +133,7 @@
 			"textTooLong": "Your message can hold at most {max} characters."
 		},
 		"modeLabel": "Mode",
+		"comingSoon": "Coming soon",
 		"platforms": {
 			"web": {
 				"label": "Web app",
