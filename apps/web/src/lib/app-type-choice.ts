@@ -8,20 +8,19 @@
 import type { DesktopEngine, TargetPlatform } from "@wandit/contracts";
 
 /**
- * The rows of the app type menu. "desktop-electron" is the experimental
- * "Desktop app 2". Each target platform is a valid pick.
+ * The rows of the app type menu: web, mobile, and desktop.
  */
-export type AppTypeChoice = TargetPlatform | "desktop-electron";
+export type AppTypeChoice = TargetPlatform;
 
 /**
- * The create body fields of one pick. `desktopEngine` is absent for every
- * pick but "desktop-electron": the server then stores Tauri for a desktop app.
+ * The create body fields of one pick. Every new desktop app selects the
+ * Electron engine; the backend keeps Tauri support for existing projects.
  */
 export function toAppTypeTarget(appType: AppTypeChoice): {
 	targetPlatform: TargetPlatform;
 	desktopEngine?: DesktopEngine;
 } {
-	if (appType === "desktop-electron") {
+	if (appType === "desktop") {
 		return { targetPlatform: "desktop", desktopEngine: "electron" };
 	}
 	return { targetPlatform: appType };
