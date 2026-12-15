@@ -1,12 +1,15 @@
 /**
  * Pure helpers of the Code view (WANDIT-271): the path rule, the file tree,
- * the file the view opens first, and the files the tree answer carries.
+ * the file the view opens first, the files the tree answer carries, and the
+ * legacy template README hash check.
  * `CodeService` calls them with the blob paths of the stored commit. A
  * project with no commit gives the `git ls-files` paths of its sandbox.
- * `McpChangesService` calls the write rule `isWritableCodePath`.
- * `VersionsService` calls `isAgentFilePath` for the GitHub Update.
+ * `McpChangesService` calls `isWritableCodePath`, `VersionsService` calls
+ * `isAgentFilePath`, and `ArchiveTemplateInit` reads `OLD_TEMPLATE_README_SHA256`.
  * This file does no I/O.
  */
+import { createHash } from "node:crypto";
+
 import type { CodeTreeNode } from "@wandit/contracts";
 
 /**
@@ -35,7 +38,52 @@ const HIDDEN_FILE_NAMES = new Set([
 	"CLAUDE.md",
 	"CLAUDE.local.md",
 	"AGENTS.md",
+	"STARTER.md",
 ]);
+
+// Root host metadata files that the Code view hides. Only the root file has this meaning.
+const HIDDEN_ROOT_PATHS = new Set(["template_version"]);
+
+/**
+ * SHA-256 hex digests of internal template README.md files shipped before
+ * user-facing READMEs replaced them. `CodeService` hides matching root READMEs,
+ * and `ArchiveTemplateInit.replaceOldTemplateFiles` replaces them on sandbox start.
+ */
+export const OLD_TEMPLATE_README_SHA256: readonly string[] = [
+	// templates/web-app/README.md at commits b6f4ebd2 through 2426225b.
+	"b89fcb0617678b8b0b7e15a9c6fa1e00370340b06da9193c86e8ce4f38320833",
+	"07c7f33e4f4f0a0a7b939d4fd0a4406db87fdf1370e955061253259bf88d8461",
+	"c71a164e1cd8fa6eb2cda8c8377824465065dac4c3bc0da43b78b3dedd6f756d",
+	"d0a264ff5cad73ea3e6c34ea262eff83e5cde23f4a15ef0a23ab099e5a404f01",
+	"907d5f8f1ee78bf00d451e35b5e61367130b04de01c51b71c0886f2fa2f7b018",
+	"0b79951ab22f3b877c05b3d976f4af112357b635ff6120c09852b53223d319fb",
+	"aa1b2762a3e61d9960e58b0880a80f412b24c7feff84d697dcd8a0df125bb17d",
+	"2b68167247252f567063aab431773c3b1209af14ed0be393cbf0c489f05f8534",
+	"10cb2805de2639738e9072250a210eabd230f5e30eafeca7496fb23e95e3312f",
+	"1eed0aebe33324cd5b14bee1ed57b96a6804abb1eb67eec81f29792af62bf26d",
+	// templates/mobile-app/README.md at commits c697dc42 through d9b8d3b9.
+	"2275625d7259566b0f0422585fad0ba6776203730cde4cb5f3bb4d348f555547",
+	"76d8dc1c70e75d6388e82eecf350015845a917d9e8c3d10ff2a1e33e4080674f",
+	"983257e8d642882d9af5b23e1e5ccf3d9d1faa3758181da17b582fa8de69bf5a",
+	"c05c6b2d73bfacfc7840112a79cff5aaa76857594d4c585d7022d4215c27fee6",
+	"b33da45f95ce32340843e8ebb492fe93c3565cc947f8dfe669be05af36598d9c",
+	"94322992aaa7d0ed09c656100d927759a1dc28a1cd849e38dffd1881833f41cf",
+	// templates/desktop-app/README.md at commits 7e754084 and 40548c00.
+	"b7ca9c2a1f043b411d48ab39153c2c51b544f70fc19191cf62cd5b0ee804326a",
+	"10c9db041c43e5468253b76de908029c2bb0e34c675e238c2b1e4d995b6b5649",
+];
+
+const OLD_TEMPLATE_README_HASH_SET = new Set(OLD_TEMPLATE_README_SHA256);
+
+/**
+ * True when `bytes` match an internal template README from git history.
+ * `CodeService` uses this check to hide legacy READMEs without hiding user edits.
+ */
+export function isOldTemplateReadme(bytes: Uint8Array): boolean {
+	return OLD_TEMPLATE_README_HASH_SET.has(
+		createHash("sha256").update(bytes).digest("hex"),
+	);
+}
 
 /**
  * True when the Code view and the MCP `list_files` and `read_file` tools may
@@ -61,7 +109,8 @@ export function isReadableCodePath(path: string): boolean {
 	return (
 		!hasBadSegment &&
 		!fileName.startsWith(".env") &&
-		!HIDDEN_FILE_NAMES.has(fileName)
+		!HIDDEN_FILE_NAMES.has(fileName) &&
+		!HIDDEN_ROOT_PATHS.has(path)
 	);
 }
 
