@@ -11,6 +11,7 @@ import type {
 	BuilderTurnMode,
 	HarnessPendingInteraction,
 	PresentPlanHostToolOutput,
+	RequestSecretHostToolOutput,
 	TurnContextData,
 } from "@wandit/contracts";
 import type { UIMessageChunk } from "ai";
@@ -81,6 +82,11 @@ export type HarnessQuestionResult =
 			tool: "present_plan";
 			toolCallId: string;
 			output: PresentPlanHostToolOutput;
+	  }
+	| {
+			tool: "request_secret";
+			toolCallId: string;
+			output: RequestSecretHostToolOutput;
 	  };
 
 /**

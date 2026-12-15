@@ -446,6 +446,7 @@ export default function AppBuilderPage({
 			// A new key mounts a new pane for each conversation. The draft, the
 			// files, the tray, and the scroll state of the other one go away.
 			key={openChatId}
+			projectId={projectId}
 			pendingDraft={pendingDraft}
 			onConsumePendingDraft={() => setPendingDraft(null)}
 			messages={thread.messages}
@@ -496,6 +497,7 @@ export default function AppBuilderPage({
 			// LIMIT: an answer to a question round carries no targets; the chips stay for
 			// the next plain message. Upgrade: add the targets to the ask_user tool result.
 			onAnswerQuestions={thread.answerQuestions}
+			onAnswerSecretRequest={thread.answerSecretRequest}
 			isPlanMode={thread.isPlanMode}
 			onPlanModeChange={thread.setPlanMode}
 			modelPick={modelPick}

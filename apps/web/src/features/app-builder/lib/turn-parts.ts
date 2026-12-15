@@ -104,6 +104,7 @@ const HIDDEN_TOOL_NAMES = new Set([
 	"ask_user",
 	"askUserQuestions",
 	"present_plan",
+	"request_secret",
 	"suggest_follow_ups",
 ]);
 
@@ -1161,6 +1162,19 @@ function assistantPartsOf(
 				// Like a question: the card waits for the end of the turn, and a
 				// later reply (the build or the changed plan) closes it.
 				data: { ...part.data, isOpen: !isRunning && !hasReplyAfter },
+			});
+			continue;
+		}
+		if (part.type === "data-secret-request") {
+			parts.push({
+				type: "data-secret-request",
+				id: part.id,
+				// Opens the encrypted secret tray until the user submits or skips.
+				data: {
+					...part.data,
+					isOpen: !isRunning && !hasReplyAfter,
+					isAnswered: hasReplyAfter,
+				},
 			});
 			continue;
 		}

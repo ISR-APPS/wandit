@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { type AskUserKind, askUserKindSchema } from "../v1/ai-chat";
+import { userSecretNameSchema } from "./secrets";
 
 // The literal list mirrors `BUILD_IMAGE_ASPECTS` in the V1 site builder
 // (apps/server/src/modules/ai-chat/agent/site-builder/generate-image.ts):
@@ -307,6 +308,56 @@ export const presentPlanHostToolOutputSchema = z.object({
 /** Parsed `present_plan` output; the task builds it from the user's message. */
 export type PresentPlanHostToolOutput = z.infer<
 	typeof presentPlanHostToolOutputSchema
+>;
+
+/** One secret the agent asks the user to enter in the encrypted inline tray. */
+export const requestSecretItemSchema = z.object({
+	// Uppercase env var name (A-Z, 0-9, _; starts with letter; not SUPABASE_ or WANDIT_).
+	name: userSecretNameSchema,
+	// Short human label beside the env name, for example "Stripe secret key".
+	label: z.string().optional(),
+	// Short setup hint under the env name, for example where to copy the key.
+	helper: z.string().optional(),
+});
+
+/** Parsed secret entry of a `request_secret` call. */
+export type RequestSecretItem = z.infer<typeof requestSecretItemSchema>;
+
+/**
+ * Input of the `request_secret` host tool: 1 to 4 secret names the agent asks
+ * the user to save. It has no execute: the turn pauses until the user submits
+ * encrypted values via the Secrets API or skips. Values never enter chat.
+ */
+export const requestSecretHostToolInputSchema = z.object({
+	// Optional heading; the UI falls back to "Add secret" or "Update secret".
+	title: z.string().optional(),
+	secrets: z.array(requestSecretItemSchema).min(1).max(4),
+});
+
+/** Parsed `request_secret` input; the harness adapter reads it from a paused call. */
+export type RequestSecretHostToolInput = z.infer<
+	typeof requestSecretHostToolInputSchema
+>;
+
+/**
+ * Output of the `request_secret` host tool, the tool result the agent reads.
+ * Carries only secret names and save/sync status — never secret values.
+ */
+export const requestSecretHostToolOutputSchema = z.object({
+	secrets: z.array(
+		z.object({
+			name: userSecretNameSchema,
+			// `saved`: encrypted in project_secrets; `skipped`: user skipped or did not store it.
+			status: z.enum(["saved", "skipped"]),
+			// True when the runtime also pushed the encrypted value to Supabase Edge Functions.
+			synced: z.boolean(),
+		}),
+	),
+});
+
+/** Parsed `request_secret` output; the runtime builds it after checking storage. */
+export type RequestSecretHostToolOutput = z.infer<
+	typeof requestSecretHostToolOutputSchema
 >;
 
 /**

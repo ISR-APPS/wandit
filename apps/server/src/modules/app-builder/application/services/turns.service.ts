@@ -364,9 +364,12 @@ export class TurnsService {
 		}
 
 		// The Plan toggle of the composer; a client without it builds.
-		// An approval answers a paused build call, so it always stays a
-		// build turn. A plan turn would drop that call as a mode switch.
-		const mode = body.approval === undefined ? (body.mode ?? "build") : "build";
+		// An approval or secret response answers a paused build call, so it always
+		// stays a build turn. A plan turn would drop that call as a mode switch.
+		const mode =
+			body.approval === undefined && body.secretAnswer === undefined
+				? (body.mode ?? "build")
+				: "build";
 		await this.assertActionAllowed(scope, projectId, body.action, mode);
 
 		const turnId = randomUUID();
@@ -524,6 +527,9 @@ export class TurnsService {
 				composer: body.composer ?? null,
 				message: body.message,
 				mode,
+				...(body.secretAnswer === undefined
+					? {}
+					: { secretAnswer: body.secretAnswer }),
 				...(securityFix === undefined ? {} : { securityFix }),
 				targets: body.targets ?? [],
 				thinking: body.thinking ?? "balanced",

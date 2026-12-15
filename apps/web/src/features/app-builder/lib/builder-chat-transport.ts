@@ -19,6 +19,7 @@ import {
 	turnAssistantMessageMetadataSchema,
 	turnDataPartSchema,
 	turnQuestionAnswerSchema,
+	turnSecretAnswerSchema,
 	uuidSchema,
 } from "@wandit/contracts";
 import {
@@ -46,6 +47,7 @@ import type { TurnMessage } from "../api/dto";
 const turnSendOptionsSchema = z.object({
 	approval: turnApprovalAnswerSchema.optional(),
 	answers: z.array(turnQuestionAnswerSchema).min(1).max(8).optional(),
+	secretAnswer: turnSecretAnswerSchema.optional(),
 	model: z.string().min(1).optional(),
 	mode: builderTurnModeSchema.optional(),
 	thinking: builderThinkingSchema.optional(),
@@ -121,6 +123,7 @@ export function createBuilderChatTransport(input: {
 					...(attachments.length > 0 ? { attachments } : {}),
 					...(extras.approval ? { approval: extras.approval } : {}),
 					...(extras.answers ? { answers: extras.answers } : {}),
+					...(extras.secretAnswer ? { secretAnswer: extras.secretAnswer } : {}),
 					...(extras.model ? { model: extras.model } : {}),
 					...(extras.mode ? { mode: extras.mode } : {}),
 					...(extras.thinking ? { thinking: extras.thinking } : {}),

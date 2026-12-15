@@ -4854,6 +4854,106 @@ describe("runBuilderTurn", () => {
 		expect(storedJson).toContain("src/lib/db.ts");
 	});
 
+	it("emits data-secret-request on pause and verifies/syncs secrets server-side on resume without plaintext", async () => {
+		const world = makeWorld();
+		world.harness.events = happyEvents();
+		world.harness.unfinishedTurn = true;
+		world.harness.pendingOnSuspend = [
+			{
+				kind: "secret_request",
+				secrets: [
+					{ helper: "Find in Resend settings", name: "RESEND_API_KEY" },
+					{ name: "WEBHOOK_SECRET" },
+				],
+				title: "Email integration",
+				toolCallId: "call-secret-1",
+			},
+		];
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const pauseRun = makeInput();
+
+		await runBuilderTurn(
+			world.deps,
+			pauseRun.input,
+			pauseRun.controller.signal,
+		);
+
+		expect(world.turns.completeCalls[0]?.input.status).toBe(
+			"waiting_for_answer",
+		);
+		const secretCard = expect.objectContaining({
+			data: {
+				secrets: [
+					{ helper: "Find in Resend settings", name: "RESEND_API_KEY" },
+					{ name: "WEBHOOK_SECRET" },
+				],
+				title: "Email integration",
+				toolCallId: "call-secret-1",
+			},
+			id: "secret-call-secret-1",
+			type: "data-secret-request",
+		});
+		expect(
+			world.stream.eventsOf(TURN_ID).map((event) => event.data),
+		).toContainEqual(secretCard);
+		expect(world.inserted[0]?.input.parts).toContainEqual(secretCard);
+
+		// Resume turn: server checks encrypted storage and syncs saved keys, ignoring skipped ones.
+		const resumeWorld = makeWorld();
+		const syncedNames: string[] = [];
+		resumeWorld.deps.syncUserSecret = async ({ name }) => {
+			syncedNames.push(name);
+			return { exists: name === "RESEND_API_KEY", synced: true };
+		};
+		resumeWorld.harness.events = happyEvents();
+		resumeWorld.sessions.row = pausedSessionRow([
+			{
+				kind: "secret_request",
+				secrets: [{ name: "RESEND_API_KEY" }, { name: "WEBHOOK_SECRET" }],
+				toolCallId: "call-secret-1",
+			},
+		]);
+		resumeWorld.turns.row = fakeTurnRow({
+			spec: {
+				attachments: [],
+				composer: null,
+				message: "Saved secret: RESEND_API_KEY",
+				secretAnswer: {
+					saved: ["RESEND_API_KEY"],
+					skipped: ["WEBHOOK_SECRET"],
+					toolCallId: "call-secret-1",
+				},
+			},
+		});
+		await resumeWorld.sandboxes.getOrCreate(PROJECT_ID, WARM_SANDBOX_OPTIONS);
+		await resumeWorld.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const resumeRun = makeInput("host");
+
+		await runBuilderTurn(
+			resumeWorld.deps,
+			resumeRun.input,
+			resumeRun.controller.signal,
+		);
+
+		expect(syncedNames).toEqual(["RESEND_API_KEY"]);
+		const streamedInput = resumeWorld.harness.streamCalls[0]?.input;
+		expect(streamedInput?.kind).toBe("continue");
+		if (streamedInput?.kind === "continue") {
+			expect(streamedInput.toolResults).toEqual([
+				{
+					output: {
+						secrets: [
+							{ name: "RESEND_API_KEY", status: "saved", synced: true },
+							{ name: "WEBHOOK_SECRET", status: "skipped", synced: false },
+						],
+					},
+					tool: "request_secret",
+					toolCallId: "call-secret-1",
+				},
+			]);
+		}
+	});
+
 	it("marks targeted security findings fixed when a security-fix build turn succeeds", async () => {
 		const world = makeWorld();
 		world.harness.events = happyEvents();

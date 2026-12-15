@@ -39,8 +39,11 @@ import {
 	type PresentPlanHostToolInput,
 	presentPlanHostToolInputSchema,
 	presentPlanHostToolOutputSchema,
+	type RequestSecretItem,
+	requestSecretHostToolOutputSchema,
 	resolveAskUserKind,
 	turnContextDataSchema,
+	userSecretNameSchema,
 } from "@wandit/contracts";
 import type {
 	LanguageModelUsage,
@@ -70,6 +73,7 @@ import {
 } from "../../domain/ports/sandbox-provider";
 import type { QuestionInteraction } from "../../domain/question-answers";
 import { ASK_USER_TOOL_NAME } from "../host-tools/ask-user.host-tool";
+import { REQUEST_SECRET_TOOL_NAME } from "../host-tools/backend/request-secret.host-tool";
 import { PRESENT_PLAN_TOOL_NAME } from "../host-tools/present-plan.host-tool";
 import { readForkRunTurn, withForkedBridge } from "./claude-code-bridge-fork";
 
@@ -99,6 +103,26 @@ const PRESENT_PLAN_MAX_SECTION_TITLE_CHARS = 80;
 const PRESENT_PLAN_MAX_ITEMS = 12;
 const PRESENT_PLAN_MAX_ITEM_CHARS = 300;
 const PRESENT_PLAN_MAX_ASSUMPTIONS = 10;
+
+// The card limits of one `request_secret` call; `pendingOf` cuts values and
+// drops invalid or reserved names before emitting the inline tray.
+const REQUEST_SECRET_MAX_ITEMS = 4;
+const REQUEST_SECRET_MAX_TITLE_CHARS = 80;
+const REQUEST_SECRET_MAX_LABEL_CHARS = 80;
+const REQUEST_SECRET_MAX_HELPER_CHARS = 240;
+
+const rawRequestSecretInputSchema = z.object({
+	secrets: z
+		.array(
+			z.object({
+				helper: z.string().optional(),
+				label: z.string().optional(),
+				name: z.string(),
+			}),
+		)
+		.default([]),
+	title: z.string().optional(),
+});
 
 /**
  * The built-in tools blocked in Build mode: subagents (`Agent`, `Workflow`)
@@ -984,6 +1008,30 @@ export class ClaudeCodeHarness implements BuilderHarness {
 				});
 				continue;
 			}
+			if (result.toolName === REQUEST_SECRET_TOOL_NAME) {
+				const parsed = rawRequestSecretInputSchema.safeParse(
+					parseJsonText(result.input),
+				);
+				const secrets = parsed.success
+					? requestSecretItemsOf(parsed.data.secrets)
+					: [];
+				if (secrets.length === 0) {
+					this.logger.warn(
+						`builder-turn.pending-cards: a request_secret call has no valid secret name, toolCallId=${result.toolCallId}`,
+					);
+					continue;
+				}
+				const title = parsed.success
+					? cutText(parsed.data.title, REQUEST_SECRET_MAX_TITLE_CHARS)
+					: undefined;
+				pending.push({
+					kind: "secret_request",
+					secrets,
+					...(title === undefined ? {} : { title }),
+					toolCallId: result.toolCallId,
+				});
+				continue;
+			}
 			// Only the question and plan tools pause for a user answer; a
 			// client-side result of another tool is not a card the user sees.
 			if (result.toolName !== ASK_USER_QUESTIONS_TOOL_NAME) {
@@ -1356,6 +1404,16 @@ function toolResultPartOf(result: HarnessQuestionResult): ToolResultPart {
 				toolName: PRESENT_PLAN_TOOL_NAME,
 				type: "tool-result",
 			};
+		case "request_secret":
+			return {
+				output: {
+					type: "json",
+					value: requestSecretHostToolOutputSchema.parse(result.output),
+				},
+				toolCallId: result.toolCallId,
+				toolName: REQUEST_SECRET_TOOL_NAME,
+				type: "tool-result",
+			};
 		case "askUserQuestions":
 			return {
 				output: {
@@ -1396,6 +1454,37 @@ function presentPlanOf(
 		summary: cutText(input.summary, PRESENT_PLAN_MAX_SUMMARY_CHARS) ?? "",
 		title: cutText(input.title, PRESENT_PLAN_MAX_TITLE_CHARS) ?? "",
 	};
+}
+
+/**
+ * Normalizes, validates, deduplicates, and cuts `request_secret` entries.
+ * Reserved (`SUPABASE_*`, `WANDIT_*`) or malformed names drop so the UI
+ * only renders valid user secret inputs.
+ */
+function requestSecretItemsOf(
+	raw: readonly { name: string; label?: string; helper?: string }[],
+): RequestSecretItem[] {
+	const seen = new Set<string>();
+	const items: RequestSecretItem[] = [];
+	for (const entry of raw) {
+		if (items.length >= REQUEST_SECRET_MAX_ITEMS) {
+			break;
+		}
+		const normalized = entry.name.trim().toUpperCase();
+		const parsedName = userSecretNameSchema.safeParse(normalized);
+		if (!parsedName.success || seen.has(parsedName.data)) {
+			continue;
+		}
+		seen.add(parsedName.data);
+		const label = cutText(entry.label, REQUEST_SECRET_MAX_LABEL_CHARS);
+		const helper = cutText(entry.helper, REQUEST_SECRET_MAX_HELPER_CHARS);
+		items.push({
+			name: parsedName.data,
+			...(label === undefined ? {} : { label }),
+			...(helper === undefined ? {} : { helper }),
+		});
+	}
+	return items;
 }
 
 /** At most `max` texts, each cut to the item limit; an empty text drops. */

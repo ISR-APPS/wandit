@@ -19,6 +19,7 @@ import type {
 	TurnErrorData,
 	TurnPlanData,
 	TurnQuestionOption,
+	TurnSecretRequestData,
 	TurnSecurityReportData,
 	TurnSummaryData,
 	TurnTargetsData,
@@ -209,6 +210,16 @@ export type BuilderDataParts = {
 	 * card shows the "Build this plan" button.
 	 */
 	plan: TurnPlanData & { isOpen: boolean };
+	/**
+	 * The `data-secret-request` payload: secrets the agent asks the user to
+	 * save via the encrypted inline tray above the composer.
+	 */
+	"secret-request": TurnSecretRequestData & {
+		/** True while no reply follows and no turn runs. The secret tray opens for it. */
+		isOpen: boolean;
+		/** True once a later reply exists. The chat shows a compact key receipt. */
+		isAnswered: boolean;
+	};
 	/**
 	 * The `data-turn-error` payload. `mode` is the mode of the failed turn,
 	 * from the payload or the live `data-turn-created` frame. Retry reads it.

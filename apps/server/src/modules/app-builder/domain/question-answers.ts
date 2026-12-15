@@ -47,6 +47,12 @@ export type QuestionInteraction = Extract<
 /** One paused `present_plan` card, as the resume envelope stores it. */
 type PlanInteraction = Extract<HarnessPendingInteraction, { kind: "plan" }>;
 
+/** One paused `request_secret` card, as the resume envelope stores it. */
+export type SecretRequestInteraction = Extract<
+	HarnessPendingInteraction,
+	{ kind: "secret_request" }
+>;
+
 /** One answer of the `ask_user` tool result: one question of the call. */
 type AskUserAnswer = AskUserHostToolOutput["answers"][number];
 
@@ -303,6 +309,21 @@ export function fallbackPromptOf(input: {
 				return result?.tool === "present_plan"
 					? [planFeedbackPromptOf(interaction.plan, result.output.feedback)]
 					: [];
+			}
+			if (interaction.kind === "secret_request") {
+				const result = input.results.find(
+					(candidate) => candidate.toolCallId === interaction.toolCallId,
+				);
+				if (result?.tool !== "request_secret") {
+					return [];
+				}
+				return result.output.secrets.map((secret) =>
+					secret.status === "saved"
+						? secret.synced
+							? `Secret ${secret.name}: encrypted, saved, and synced to Edge Functions.`
+							: `Secret ${secret.name}: encrypted and saved in project secrets. Call set_secret to sync it to Edge Functions.`
+						: `Secret ${secret.name}: skipped by the user.`,
+				);
 			}
 			if (interaction.tool === "askUserQuestions") {
 				const question = interaction.questions[0];

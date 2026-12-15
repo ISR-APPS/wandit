@@ -861,6 +861,27 @@
 			"answered": "تمت الإجابة",
 			"untitled": "يحتاج Wandit إلى إجابتك"
 		},
+		"secretTray": {
+			"addTitle": "إضافة مفتاح سري",
+			"addTitlePlural": "إضافة مفاتيح سرية",
+			"updateTitle": "تحديث المفتاح السري",
+			"updateTitlePlural": "تحديث المفاتيح السرية",
+			"placeholder": "الصق المفتاح هنا",
+			"skip": "تخطي",
+			"submit": "حفظ",
+			"alreadySaved": "محفوظ",
+			"showValue": "إظهار القيمة",
+			"hideValue": "إخفاء القيمة",
+			"viewSecrets": "المفاتيح السرية",
+			"enterBelow": "أدخله أدناه",
+			"receipt": "مفتاح سري مطلوب",
+			"receiptPlural": "مفاتيح سرية مطلوبة",
+			"securityHelpLabel": "كيف تتم حماية المفاتيح السرية",
+			"securityHelp": "يُشفَّر بمعيار AES-256-GCM قبل التخزين. لا يُرسَل أبدًا في المحادثة أو إلى الذكاء الاصطناعي، ويمكن إدارته من قسم Cloud → المفاتيح السرية على اليمين.",
+			"savedToast": "تم تشفير وحفظ {names} في المفاتيح السرية.",
+			"savedMessage": "تم حفظ المفتاح السري: {names}",
+			"skippedMessage": "تم تخطي إعداد المفتاح السري: {names}"
+		},
 		"plan": {
 			"toggle": {
 				"label": "خطة",

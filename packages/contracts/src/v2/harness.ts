@@ -8,7 +8,10 @@ import { z } from "zod";
 import { askUserKindSchema } from "../v1/ai-chat";
 import { fileRefSchema } from "../v1/attachments";
 import { composerMetadataSchema } from "../v1/chats";
-import { presentPlanHostToolInputSchema } from "./host-tools";
+import {
+	presentPlanHostToolInputSchema,
+	requestSecretItemSchema,
+} from "./host-tools";
 import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
 import { securityFixTargetSchema } from "./security-scan";
 import {
@@ -17,6 +20,7 @@ import {
 	builderTurnModeSchema,
 	turnApprovalAnswerSchema,
 	turnQuestionAnswerSchema,
+	turnSecretAnswerSchema,
 	turnUsageDataSchema,
 } from "./turns";
 
@@ -82,6 +86,15 @@ export const harnessPendingInteractionSchema = z.discriminatedUnion("kind", [
 		toolCallId: z.string().min(1),
 		// The plan, cut to the card limits by the harness adapter.
 		plan: presentPlanHostToolInputSchema,
+	}),
+	z.object({
+		kind: z.literal("secret_request"),
+		// Harness call id of the pending `request_secret` call.
+		toolCallId: z.string().min(1),
+		// Optional short heading; UI defaults to "Add secret" / "Update secret".
+		title: z.string().optional(),
+		// Validated, deduplicated secret entries cut to card limits.
+		secrets: z.array(requestSecretItemSchema).min(1).max(4),
 	}),
 ]);
 
@@ -172,6 +185,8 @@ export const builderTurnSpecSchema = z.object({
 	// The answers to the `data-question` cards. Specs saved before the
 	// answers existed have none; `message` then answers the cards.
 	answers: z.array(turnQuestionAnswerSchema).default([]),
+	// The answer to an open `data-secret-request` card (names only, never values).
+	secretAnswer: turnSecretAnswerSchema.optional(),
 	// The elements the user picked in the preview. Specs saved before
 	// targets existed have none.
 	targets: z.array(previewTargetSchema).max(PREVIEW_TARGETS_MAX).default([]),
