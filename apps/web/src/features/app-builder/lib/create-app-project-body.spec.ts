@@ -52,11 +52,9 @@ describe("toCreateAppProjectBody", () => {
 	});
 
 	it.each([
-		["desktop", { targetPlatform: "desktop" }],
-		[
-			"desktop-electron",
-			{ targetPlatform: "desktop", desktopEngine: "electron" },
-		],
+		["web", { targetPlatform: "web" }],
+		["mobile", { targetPlatform: "mobile" }],
+		["desktop", { targetPlatform: "desktop", desktopEngine: "electron" }],
 	] as const)("sends the app type %j as %j", (appType, expected) => {
 		const body = toCreateAppProjectBody({
 			prompt: "A stock tool",

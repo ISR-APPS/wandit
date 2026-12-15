@@ -23,7 +23,7 @@ export type CreateAppProjectInput = {
 	attachments: UploadAttachmentResponse[] | undefined;
 	/** UI locale of the user. The agent gets it as a hint for the app language only. */
 	locale: AppLanguage;
-	/** The app type menu pick. It sets the target platform and, for "desktop-electron", the desktop engine. */
+	/** The app type menu pick. It sets the target platform and, for "desktop", the Electron desktop engine. */
 	appType: AppTypeChoice;
 	/** The Plan chip: `plan` makes the first turn interview the user and plan; `build` builds at once. */
 	mode: BuilderTurnMode;
@@ -38,7 +38,7 @@ export type CreateAppProjectInput = {
 /**
  * Maps the uploaded assets to `FileRef`s and sends the UI locale as the app
  * language hint. An empty attachment list is left out, like the V1 create.
- * `desktopEngine` goes only with the app type "desktop-electron".
+ * `desktopEngine` is set to "electron" for the app type "desktop".
  */
 export function toCreateAppProjectBody(
 	input: CreateAppProjectInput,
