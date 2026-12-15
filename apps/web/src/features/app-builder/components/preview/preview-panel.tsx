@@ -34,8 +34,9 @@ import { PreviewBootScreen } from "./preview-boot-screen";
 // The generated app must not navigate the builder: no allow-top-navigation.
 // The frame is on the `wanditpreview.app` origin, not the builder origin.
 // So allow-same-origin with allow-scripts gives the app its own cookies only.
+// allow-downloads lets file exports (`saveFile` / `<a download>`) work in the preview.
 const PREVIEW_IFRAME_SANDBOX =
-	"allow-scripts allow-same-origin allow-forms allow-popups allow-modals";
+	"allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads";
 
 // The button of the error overlay: Retry, or the link to a new tab. It has the look of the amber button of the device card in device-panel.tsx.
 // The overlay is night in both themes, so the button is amber with navy text. The kit gives the corner.

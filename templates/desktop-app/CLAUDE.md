@@ -49,7 +49,7 @@ The host machine runs the session and commits your work.
   The build writes static files to `dist/`. There is no server code and no SSR.
 - TanStack Router with code-based routes in `src/router.tsx`.
 - TanStack Query (`@tanstack/react-query`) for all data.
-- SQLite through `src/lib/db.ts`, the only data API.
+- SQLite and file export through `src/lib/db.ts`, the only shell API.
 - Biome for lint and format: `pnpm run lint`. Typecheck, effect check, and theme check: `pnpm run typecheck`.
 
 ## What you must refuse
@@ -60,7 +60,7 @@ The host machine runs the session and commits your work.
   The build ignores them. The host owns the native shell.
 - Do not import `@tauri-apps/api` outside `src/lib/db.ts`. Do not add a `@tauri-apps/plugin-*` package
   or the `electron` package. Never read `window.wanditDesktop` or `window.__TAURI_INTERNALS__`.
-  The shell allows only the database commands, and `src/lib/db.ts` is their only caller.
+  The shell allows only the database and file-export commands, and `src/lib/db.ts` is their only caller.
 - Do not add Supabase, Firebase, or another cloud SDK. Do not add an HTTP client or call `fetch`.
 - Do not edit `src/lib/db.ts` or `src/lib/preview-db.ts`. They follow the contract of the desktop shell.
 - The deny rules in `.claude/settings.json` block edits to `CLAUDE.md`, `CLAUDE.local.md`,
@@ -123,8 +123,8 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
 
 ## Data
 
-- Every database call lives in `features/<feature>/api/`. A component imports only `DbError` and the types
-  from `~/lib/db`. It never calls `select`, `execute`, or `batch`.
+- Every database call lives in `features/<feature>/api/`. A component imports only `DbError`, `FileSaveError`,
+  `saveFile`, and the types from `~/lib/db`. It never calls `select`, `execute`, or `batch`.
 - `isDesktopShell` is for `src/root-layout.tsx` only. Do not read it in a feature.
 - `db.ts` exports three functions:
   - `select<Row>(sql, params?)` answers the rows as objects. The keys are the column names of the result.
@@ -154,7 +154,8 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
 - Store a moment as TEXT in ISO 8601 UTC from `new Date().toISOString()`.
   Store a calendar day as TEXT `YYYY-MM-DD`. Compute "today" and month bounds in the code, in local time.
 - Store a yes or no as INTEGER 0 or 1. A `true` parameter becomes 1.
-- There is no BLOB. Do not store a file, a photo, or a PDF in the database.
+- There is no BLOB column type. Store uploaded images and small files (up to 5 MB) as base64 `TEXT`
+  (or `data:` URLs for images) with metadata (`file_name`, `mime_type`, `size_bytes`). See "Files".
 - In a `queryFn` or a `mutationFn`, let a `DbError` throw. The component reads `isError` and shows a message.
   Read `error.code` only to choose the text: `sql_error`, `statement_refused`, `too_many_rows`,
   `unsupported_value`, `invalid_input`, or `migration_failed`.
@@ -362,6 +363,38 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
   the theme question, and missing facts.
 - More than 4 questions: ask the scope questions first. Ask the rest in the next call, after the answers.
 
+## Printing
+
+- Printing (receipts, invoices, reports) works through `window.print()` on the main window.
+  The system print dialog lets the user pick any installed printer (including a thermal receipt printer) or Save as PDF.
+- Style the printed view with `@media print` CSS and Tailwind `print:` utilities: hide the sidebar, header,
+  buttons, and dialogs (`print:hidden`), and show only the printable area with `@page` sizing (for example `80mm auto` for a receipt).
+- Never use `window.open()`, a hidden `<iframe>`, `react-to-print`, or a browser `<a download>` for printing:
+  the desktop shell denies popups, iframes (`frame-src 'none'`), and silent browser downloads.
+  When the user wants a saved PDF file instead of printing, generate PDF bytes and pass them to `saveFile` (see "Files").
+
+## Files
+
+- **File upload and import** work through standard `<input type="file" accept="...">`:
+  - Data imports (CSV, JSON, TXT, XLSX): read the file in memory (`file.text()` or `file.arrayBuffer()`),
+    validate the rows, and insert them into SQLite with `batch()`.
+  - Stored user files (logos, product photos, avatars, receipts, PDF attachments):
+    resize and compress images on a `<canvas>` (for example max 1200 px, WebP or JPEG) so the database stays small,
+    and enforce a 5 MB per-file limit in the UI before saving.
+    Store the file as base64 `TEXT` (or a `data:` URL for images) with `file_name`, `mime_type`, and `size_bytes`
+    in a dedicated column or attachments table, and omit large base64 columns from list queries.
+    Render stored images directly in `<img src={dataUrl} />` (`img-src 'self' data: blob:` is allowed).
+- **File download and export** work through `saveFile` from `~/lib/db`:
+  - Signature: `saveFile({ suggestedName, extension, content, encoding? })`.
+  - Allowed extensions: `csv`, `json`, `txt`, `pdf`, `xlsx`, `png`, `jpg`, `jpeg`, `webp` (max 25 MB).
+  - Pass UTF-8 text (`encoding: "utf8"`, default) for `csv`/`json`/`txt`, a `Uint8Array` for binary files
+    (for example `new Uint8Array(doc.output("arraybuffer"))` from `jsPDF`), or a stored base64 string / data URL
+    with `encoding: "base64"`.
+  - In the installed desktop app, `saveFile` opens the native OS Save dialog. In the preview, it downloads the file.
+  - Handle `{ saved: false }` silently (the user canceled the dialog). Catch `FileSaveError` to show a clear message.
+  - Never use `<a download>` or a library's built-in `.save()` download (`jsPDF.save()`, `XLSX.writeFile()`):
+    the installed desktop shell cancels browser downloads. Always pass the text or `Uint8Array` bytes to `saveFile`.
+
 ## Not available
 
 Do not build these, even when the user asks. Build the rest of the request.
@@ -372,7 +405,10 @@ Tell the user in one sentence that the feature is not available in a desktop app
 - Online payment: no Stripe, no PayPal, no card form, no subscription.
   Payment records in the app's own data are fine, for example an invoice that is paid or unpaid.
 - Email, SMS, push messages, and any call to a remote service or API.
-- File upload, file download, and print. The native File menu backs up, exports, and imports all data.
+- Direct filesystem folder browsing or saving executable/script files (`.exe`, `.bat`, `.sh`, `.html`, `.js`, `.svg`).
+  User file import (`<input type="file">`) and safe file export (`saveFile` from `~/lib/db`) are available (see "Files").
+- Direct printer hardware access (USB, Bluetooth, serial, raw ESC/POS, or silent printing without the system print dialog).
+  Printing through `window.print()` with the system print dialog is available (see "Printing").
 - A Linux build.
 
 ## Secrets
