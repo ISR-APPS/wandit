@@ -4927,7 +4927,7 @@ describe("runBuilderTurn", () => {
 		});
 		await resumeWorld.sandboxes.getOrCreate(PROJECT_ID, WARM_SANDBOX_OPTIONS);
 		await resumeWorld.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
-		const resumeRun = makeInput({ runner: "host" });
+		const resumeRun = makeInput("host");
 
 		await runBuilderTurn(
 			resumeWorld.deps,
