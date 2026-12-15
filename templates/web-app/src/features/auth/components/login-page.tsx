@@ -16,6 +16,7 @@ import { Input } from "~/shared/ui/input";
 import { Label } from "~/shared/ui/label";
 import {
 	hasAuthErrorCode,
+	loginErrorKey,
 	useSignInMutation,
 	useSignUpMutation,
 } from "../api/auth.mutations";
@@ -29,7 +30,7 @@ import { EmailCodeStep } from "./email-code-step";
 type LoginMode = "signIn" | "signUp";
 
 /** A form problem that zod finds before any request. Request errors come from the mutation. */
-type FormIssue = "passwordMismatch" | "invalid";
+type FormIssue = "passwordMismatch" | "weakPassword" | "invalid";
 
 /** An account that waits for its email code. */
 type PendingConfirmation = {
@@ -63,11 +64,16 @@ export function LoginPage() {
 			? signUpSchema.safeParse(fields)
 			: signInSchema.safeParse(fields);
 		if (!parsed.success) {
+			const failedFields = parsed.error.issues.map((issue) => issue.path[0]);
 			// The refine puts a password mismatch on the confirmPassword field.
-			const isMismatch = parsed.error.issues.some(
-				(issue) => issue.path[0] === "confirmPassword",
-			);
-			setFormIssue(isMismatch ? "passwordMismatch" : "invalid");
+			if (failedFields.includes("confirmPassword")) {
+				setFormIssue("passwordMismatch");
+			} else if (isSignUp && failedFields.includes("password")) {
+				// Only sign-up has a minimum length. An autofilled short password passes `minLength` of the field.
+				setFormIssue("weakPassword");
+			} else {
+				setFormIssue("invalid");
+			}
 			// The error of an earlier request must not show next to the new form problem.
 			request.reset();
 			return;
@@ -124,11 +130,6 @@ export function LoginPage() {
 	}
 
 	const showError = formIssue === "invalid" || request.isError;
-	// Supabase limits the emails that it sends. Only a sign-up on a backend that sends the code email gets this error.
-	const isEmailRateLimited = hasAuthErrorCode(
-		request.error,
-		"over_email_send_rate_limit",
-	);
 
 	return (
 		<div className="relative flex min-h-svh items-center justify-center bg-background px-6">
@@ -194,18 +195,15 @@ export function LoginPage() {
 										/>
 									</div>
 								)}
-								{formIssue === "passwordMismatch" && (
+								{(formIssue === "passwordMismatch" ||
+									formIssue === "weakPassword") && (
 									<p className="text-destructive text-sm" role="alert">
-										{t("login.passwordMismatch")}
+										{t(`login.${formIssue}`)}
 									</p>
 								)}
 								{showError && (
 									<p className="text-destructive text-sm" role="alert">
-										{isEmailRateLimited
-											? t("login.emailWait")
-											: isSignUp
-												? t("login.signUpError")
-												: t("login.error")}
+										{t(loginErrorKey(request.error, isSignUp))}
 									</p>
 								)}
 								<Button
