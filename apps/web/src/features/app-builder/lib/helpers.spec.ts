@@ -25,7 +25,6 @@ import {
 	hasThinkingControl,
 	isSameThemeSource,
 	isThemeDraftStale,
-	lockedTurnModelOf,
 	openChatOf,
 	panelsForKind,
 	previewSrcFor,
@@ -250,29 +249,23 @@ describe("Expo Go username storage", () => {
 
 const STANDARD_TIER: BuilderTierOption = {
 	id: "standard",
-	hasFast: true,
 	hasThinking: false,
 	isStandard: true,
 	costRatio: 1,
-	fastCostRatio: 2,
 };
 
 const HIGH_TIER: BuilderTierOption = {
 	id: "high",
-	hasFast: true,
 	hasThinking: true,
 	isStandard: false,
 	costRatio: 3.5,
-	fastCostRatio: 7,
 };
 
 const NUCLEAR_TIER: BuilderTierOption = {
 	id: "nuclear",
-	hasFast: true,
 	hasThinking: true,
 	isStandard: false,
 	costRatio: 14,
-	fastCostRatio: 28,
 };
 
 describe("readBuilderModel", () => {
@@ -296,10 +289,10 @@ describe("readBuilderModel", () => {
 		if (original) Object.defineProperty(window, "localStorage", original);
 	});
 
-	// Only a listed opaque tier key or its active Fast key survives. Anything else falls back to the first tier.
+	// Only a listed opaque tier key survives. Anything else (including retired Fast keys) falls back to the first tier.
 	it.each([
 		["a tier pick", "nuclear", "nuclear", list],
-		["the Fast key of a tier", "standard-fast", "standard-fast", list],
+		["a retired Fast key", "standard", "standard-fast", list],
 		["an unlisted tier pick", "standard", "high", list],
 		["a legacy raw provider id", "standard", "anthropic/claude-opus-5.5", list],
 		["no pick and no listed tier", undefined, null, { ...list, tiers: [] }],
@@ -356,56 +349,13 @@ describe("hasThinkingControl", () => {
 	// The page sends a level only on true, and Deep costs more credits.
 	it.each([
 		["a High pick", tiers, "high", true],
-		["a High Fast pick", tiers, "high-fast", true],
+		["a retired High Fast pick", tiers, "high-fast", false],
 		["a Standard pick", tiers, "standard", false],
-		["a Standard Fast pick", tiers, "standard-fast", false],
 		["a legacy or unknown key", tiers, "legacy", false],
 		["no tier pick: the picker hides", tiers, undefined, false],
 		["a list that is not loaded", undefined, "high", false],
 	])("answers for %s", (_, list, modelId, expected) => {
 		expect(hasThinkingControl(list, modelId)).toBe(expected);
-	});
-});
-
-describe("lockedTurnModelOf", () => {
-	const tiers: BuilderTierOption[] = [
-		{ ...STANDARD_TIER, hasFast: false },
-		NUCLEAR_TIER,
-	];
-
-	// Fast costs more and another tier answers 409, so the sent key must follow the switch inside the tier.
-	it.each([
-		[
-			"no switch keeps the Fast lock",
-			tiers,
-			"nuclear-fast",
-			undefined,
-			"nuclear-fast",
-		],
-		["Fast on picks the Fast key", tiers, "nuclear", true, "nuclear-fast"],
-		[
-			"Fast off goes back to the tier key",
-			tiers,
-			"nuclear-fast",
-			false,
-			"nuclear",
-		],
-		[
-			"Fast on without a Fast mode keeps the tier key",
-			tiers,
-			"standard",
-			true,
-			"standard",
-		],
-		[
-			"a list that is not loaded keeps the lock",
-			undefined,
-			"nuclear",
-			true,
-			"nuclear",
-		],
-	])("%s", (_, list, lockedModelId, isFast, expected) => {
-		expect(lockedTurnModelOf(list, lockedModelId, isFast)).toBe(expected);
 	});
 });
 

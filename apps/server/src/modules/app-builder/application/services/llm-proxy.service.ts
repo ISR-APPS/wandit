@@ -52,7 +52,6 @@ import {
 	usageFromAnthropicJson,
 } from "../../domain/anthropic-sse-usage";
 import {
-	baseModelIdOf,
 	llmModelPrice,
 	modelSupports1mContext,
 	priceUsdMicros,
@@ -592,16 +591,16 @@ export class LlmProxyService {
 		}
 
 		// 2c. Security check: enforce the turn-model pin on every provider.
-		// Non-Anthropic turns allow the base tier model and its Fast row.
+		// Non-Anthropic turns allow only the pinned model.
 		// Anthropic turns allow only the pinned model (with or without `[1m]`
 		// when eligible) plus the small Haiku helper allowlist so a sandbox
-		// cannot escalate from Haiku/Sonnet to Opus or Fast.
+		// cannot escalate from Haiku/Sonnet to Opus.
 		if (claims.model !== undefined) {
 			const pinnedModel = normalizeRequestedModelId(claims.model);
 			const modelAllowed = isAnthropicModel(pinnedModel)
 				? modelId === pinnedModel ||
 					ANTHROPIC_HELPER_MODEL_ALLOWLIST.has(modelId)
-				: baseModelIdOf(modelId) === baseModelIdOf(pinnedModel);
+				: modelId === pinnedModel;
 			if (!modelAllowed) {
 				await this.reject(reply, claims, input, startedAt, {
 					status: 403,

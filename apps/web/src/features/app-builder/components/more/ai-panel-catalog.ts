@@ -61,7 +61,7 @@ export const AI_MODELS = {
 		"Anthropic",
 		"analysis",
 	),
-	"deepseek/deepseek-v4.1-flash-1017": model(
+	"deepseek/deepseek-v4.1-flash-1214": model(
 		"DeepSeek V4.1 Flash",
 		"DeepSeek",
 		"support",

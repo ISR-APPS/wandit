@@ -151,18 +151,9 @@ export type BuilderTierId = z.infer<typeof builderTierIdSchema>;
 
 /**
  * Opaque model keys accepted by the V2 project and turn routes, and returned
- * on conversation locks. Every tier has a base key and a `-fast` key.
+ * on conversation locks. Matches `builderTierIds` one to one.
  */
-export const builderModelKeys = [
-	"standard",
-	"standard-fast",
-	"high",
-	"high-fast",
-	"max",
-	"max-fast",
-	"nuclear",
-	"nuclear-fast",
-] as const;
+export const builderModelKeys = builderTierIds;
 
 /** Zod schema for `builderModelKeys`. */
 export const builderModelKeySchema = z.enum(builderModelKeys);
@@ -182,16 +173,12 @@ export const LEGACY_BUILDER_MODEL_KEY = "legacy";
  */
 export const builderTierOptionSchema = z.object({
 	id: builderTierIdSchema,
-	// True when this tier has an active Fast variant.
-	hasFast: z.boolean(),
 	// True when the user can pick a thinking level on this tier.
 	hasThinking: z.boolean(),
 	// True when a pool that is not a paid owner can run this tier.
 	isStandard: z.boolean(),
 	// Typical turn cost divided by the base tier's typical turn cost.
 	costRatio: z.number().positive().optional(),
-	// Typical turn cost of the Fast variant divided by the base tier's cost.
-	fastCostRatio: z.number().positive().optional(),
 });
 
 /** TypeScript tier row of `GET /api/v2/models`. */

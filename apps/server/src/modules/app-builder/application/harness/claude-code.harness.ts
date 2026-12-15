@@ -192,22 +192,18 @@ const AUTO_COMPACT_WINDOW_TOKENS = "483000";
 const ONE_MILLION_CONTEXT_MODELS: ReadonlySet<string> = new Set([
 	"anthropic/claude-sonnet-5",
 	"anthropic/claude-opus-5.5",
-	"anthropic/claude-opus-5.5-fast",
 	"anthropic/claude-opus-5",
-	"anthropic/claude-opus-5-fast",
 	"anthropic/claude-fable-5.1",
 	"anthropic/claude-haiku-5.5",
 	"paperinstruments/ultramarine-1-flash",
+	"deepseek/deepseek-v4.1-flash-1214",
 	"deepseek/deepseek-v4.1-flash-1017",
-	"deepseek/deepseek-v4.1-flash-1017-fast",
 	"zai/glm-5.3",
-	"zai/glm-5.3-fast",
 	"zai/glm-5.3-flash",
 	"google/gemini-4-argon",
 	"google/gemini-4-hydrogen",
 	"google/gemini-4-neon",
 	"openai/gpt-6.1-terra",
-	"openai/gpt-6.1-terra-fast",
 ]);
 
 /**

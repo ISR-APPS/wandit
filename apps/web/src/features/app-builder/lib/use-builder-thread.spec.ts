@@ -593,17 +593,16 @@ describe("useBuilderThread", () => {
 		});
 	});
 
-	// Bug fix: a locked chat sent no model, so a Fast switch of the lock chip
-	// never reached the server. The page now picks the model of a locked chat.
+	// Bug fix: a locked chat must send the model supplied by the page.
 	it("sends the model of the page on a locked chat", async () => {
 		const fake = createDeps();
 		const { result } = renderThread(fake.deps, {
 			openChat: {
 				id: CHAT_ID,
 				isOldest: true,
-				lockedModelId: "anthropic/claude-opus-5.5",
+				lockedModelId: "nuclear",
 			},
-			model: "anthropic/claude-opus-5.5-fast",
+			model: "nuclear",
 		});
 		await waitForResume(fake, result);
 
@@ -620,12 +619,11 @@ describe("useBuilderThread", () => {
 			(request) => request.init?.method === "POST",
 		);
 		expect(JSON.parse(String(post?.init?.body))).toMatchObject({
-			model: "anthropic/claude-opus-5.5-fast",
+			model: "nuclear",
 		});
 	});
 
-	// Bug fix: the API resumes a waiting card on the model of its turn and
-	// answers 409 V2_MODEL_LOCKED to a Fast change made on the lock chip.
+	// Bug fix: the API resumes a waiting card on the stored locked model of its turn.
 	it("sends the stored model while an approval card waits", async () => {
 		const fake = createDeps();
 		const { result } = renderThread(fake.deps, {
@@ -634,7 +632,7 @@ describe("useBuilderThread", () => {
 				isOldest: true,
 				lockedModelId: "anthropic/claude-opus-5.5",
 			},
-			model: "anthropic/claude-opus-5.5-fast",
+			model: "standard",
 			history: {
 				pages: [
 					{

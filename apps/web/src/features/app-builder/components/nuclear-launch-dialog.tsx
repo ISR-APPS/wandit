@@ -3,7 +3,6 @@
  * The dialog uses the same cost estimate as the tier selector and the landing page button.
  */
 
-import { LightningIcon } from "@phosphor-icons/react/Lightning";
 import { RadioactiveIcon } from "@phosphor-icons/react/Radioactive";
 import { Button } from "@wandit/ui/components/button";
 import {
@@ -20,8 +19,6 @@ import { useTranslation } from "@/lib/i18n";
 /** The picker keeps the proposed model separate from the active one until confirmation. */
 export type NuclearLaunchDialogProps = {
 	open: boolean;
-	/** True when the proposed Nuclear model also uses Fast mode. */
-	isFast: boolean;
 	/** Formatted ratio on the Nuclear stop. The picker omits it when the base price is unavailable. */
 	costRatio?: string;
 	/** The localized comparison names the lowest available tier. */
@@ -34,7 +31,6 @@ export type NuclearLaunchDialogProps = {
 /** Cancel receives focus first so an extra Enter cannot approve the higher cost. */
 export function NuclearLaunchDialog({
 	open,
-	isFast,
 	costRatio,
 	costCaption,
 	onConfirm,
@@ -66,18 +62,6 @@ export function NuclearLaunchDialog({
 					<DialogDescription asChild>
 						<div className="flex flex-col gap-3 font-sans text-ink-soft text-sm leading-relaxed">
 							<p>{t("appBuilder.chat.model.nuclearDialog.body")}</p>
-							{/* A Fast selection adds a second cost warning before the user confirms. */}
-							{isFast ? (
-								<p className="flex items-start gap-2 font-medium text-[13px] text-ember-text leading-snug">
-									<LightningIcon
-										weight="fill"
-										className="mt-px size-4 shrink-0"
-										aria-hidden
-									/>
-									{t("appBuilder.chat.model.nuclearDialog.fastBody")}
-								</p>
-							) : null}
-							{/* The ratio includes Fast mode when it applies to the proposed tier. */}
 							{costRatio ? (
 								<p className="flex items-center gap-3 rounded-xl bg-muted px-3 py-2.5 text-muted-foreground text-xs leading-snug">
 									<span

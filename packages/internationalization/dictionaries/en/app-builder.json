@@ -949,16 +949,11 @@
 		"planning": "Planning",
 		"model": {
 			"chip": "Model: {tier}",
-			"chipFast": "Model: {tier}, Fast mode",
-			"fast": "Fast mode",
-			"fastUnavailable": "Fast mode is not available on {tier}.",
-			"fastWarning": "Fast mode answers sooner but uses your limits about 2x faster.",
 			"nuclearDialog": {
 				"title": "Nuclear mode",
 				"charging": "Charging",
 				"ready": "Ready",
 				"body": "Nuclear runs our most powerful model. It uses your limits much faster than Standard, so save it for your most ambitious projects.",
-				"fastBody": "Fast mode is on too: Nuclear will use your limits about 2x faster again.",
 				"power": "Power",
 				"limits": "Limit use",
 				"confirm": "Launch Nuclear",
@@ -987,12 +982,9 @@
 			"costRatioCaption": "Cost of a typical message, compared with {tier}.",
 			"lock": {
 				"chip": "Model: {tier}, locked for this conversation",
-				"chipFast": "Model: {tier}, Fast mode, locked for this conversation",
 				"unknown": "Locked model",
-				"body": "This conversation keeps the same tier to the end. Fast mode and the thinking level can change.",
-				"newChat": "New conversation with another model",
-				"fastSwitchHint": "A switch makes the next message read the whole conversation again, so that message costs more.",
-				"fastAfterCard": "Answer the open card first. Then you can change Fast mode."
+				"body": "This conversation keeps the same tier to the end. The thinking level can change.",
+				"newChat": "New conversation with another model"
 			},
 			"thinking": {
 				"label": "Thinking",

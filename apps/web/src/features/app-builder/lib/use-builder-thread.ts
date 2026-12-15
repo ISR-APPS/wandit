@@ -252,7 +252,7 @@ function turnErrorText(
  * `openChat` is the open conversation, from `openChatOf` in the page. Null
  * while the conversation list loads or after its load failed: nothing sends
  * then. `model` is the model of the next turn, from the page: the model
- * menu pick, or the locked tier model or its Fast row (lockedTurnModelOf).
+ * menu pick, or the locked tier model.
  * Every send carries it, also Retry, question answers, and approval
  * answers. While a card waits, a send carries `openChat.lockedModelId`
  * instead. Undefined sends none: the server default runs. `thinking` is the
@@ -373,7 +373,7 @@ export function useBuilderThread(
 					(part.type === "data-question" || part.type === "data-approval") &&
 					part.data.isOpen,
 			) ?? false;
-	// The API resumes a waiting card on the model of that turn, and answers 409 V2_MODEL_LOCKED to a Fast change.
+	// The API resumes a waiting card on the model of that turn.
 	const sentModel =
 		isCardWaiting && openChat !== null && openChat.lockedModelId !== null
 			? openChat.lockedModelId

@@ -60,8 +60,8 @@ export const APP_AI_MODELS = [
 	"anthropic/claude-sonnet-5.5",
 	"anthropic/claude-haiku-5.5",
 	"anthropic/claude-opus-5.5",
-	// LIMIT: the catalog marks the price of these two `varies_by_provider`. The gateway cost bills them exactly. The token fallback bills the base rate. On some providers GLM 5.3 costs up to 1.24 x input, 1.32 x output, and 2.2 x cache read. DeepSeek 1017 costs more only for a cache read, up to 4.3 x. Upgrade: pin providers with providerOptions.gateway.only, or read the cost with GET /v1/generation.
-	"deepseek/deepseek-v4.1-flash-1017",
+	// LIMIT: the catalog marks the price of these two `varies_by_provider`. The gateway cost bills them exactly. The token fallback bills the base rate. On some providers GLM 5.3 costs up to 1.24 x input, 1.32 x output, and 2.2 x cache read. DeepSeek 1214 uses Baseten list rates ($0.30 / $1.20, cache read $0.007). Upgrade: pin providers with providerOptions.gateway.only, or read the cost with GET /v1/generation.
+	"deepseek/deepseek-v4.1-flash-1214",
 	"zai/glm-5.3",
 ] as const;
 
