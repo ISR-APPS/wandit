@@ -212,7 +212,7 @@ export default function DashboardPage() {
 	const setAppType = (next: AppTypeChoice) => {
 		setAppTypeState(next === "mobile" ? "web" : next);
 	};
-	// The title word shows a platform only. "Desktop app 2" shows as desktop.
+	// The title word reads the platform field of the selected app type.
 	const { targetPlatform } = toAppTypeTarget(appType);
 	// Product rule: Plan Mode is on by default for a new V2 app. A landing
 	// draft carries its own mode, read on the first render for the same reason.

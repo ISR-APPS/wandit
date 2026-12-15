@@ -2,7 +2,7 @@
  * The prompt composer of the dashboard (variant "hero") and the workspace
  * chat pane (variant "compact"). Uploads attachments, picks the mode and the
  * output, then reports the prompt through `onSubmit`. For a V2 create, the
- * mode menu picks the app type, web, mobile, desktop, or desktop 2 (Electron), through `platformChoice`,
+ * mode menu picks the app type, web, mobile, or desktop, through `platformChoice`,
  * the Plan chip of the app-builder feature sets `planChoice`, its sources
  * menu ("+" or "@") adds files and skills or puts one @-tag in the textarea
  * (web search, deep search, or clone website for a web app), and its
@@ -18,7 +18,6 @@ import { ChartLineIcon } from "@phosphor-icons/react/ChartLine";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
 import { DesktopIcon } from "@phosphor-icons/react/Desktop";
-import { DesktopTowerIcon } from "@phosphor-icons/react/DesktopTower";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { FileTextIcon } from "@phosphor-icons/react/FileText";
 import { FilmScriptIcon } from "@phosphor-icons/react/FilmScript";
@@ -297,8 +296,6 @@ const PLATFORM_MODES: readonly {
 	{ id: "web", icon: BrowserIcon },
 	{ id: "mobile", icon: DeviceMobileIcon, comingSoon: true },
 	{ id: "desktop", icon: DesktopIcon },
-	// "Desktop app 2": the experimental Electron engine.
-	{ id: "desktop-electron", icon: DesktopTowerIcon },
 ];
 
 // The hero chips copy the landing pills. A chip at rest has a soft night tint.
@@ -1578,8 +1575,8 @@ export type PromptBoxProps = {
 	showBanner?: boolean;
 	/** Legacy prop kept for call sites; the composer always exposes modes. */
 	showModes?: boolean;
-	/** Set only for a V2 create. The mode menu then lists web app, mobile app, desktop app,
-	 * and desktop app 2 instead of the V1 modes, and the "+" menu shows no connectors. */
+	/** Set only for a V2 create. The mode menu then lists web app, mobile app, and desktop app
+	 * instead of the V1 modes, and the "+" menu shows no connectors. */
 	platformChoice?: {
 		/** App type of the new project. The caller owns this state. */
 		value: AppTypeChoice;
