@@ -205,8 +205,7 @@ export const STARTER_PASS_CREDITS = STARTER_PASS_USD * TOPUP_CREDITS_PER_USD;
  * The V2 builder, the V1 chat, and the app AI gateway read it.
  */
 export const STANDARD_MODEL_IDS = [
-	"deepseek/deepseek-v4.1-flash-1017",
-	"deepseek/deepseek-v4.1-flash-1017-fast",
+	"deepseek/deepseek-v4.1-flash-1214",
 ] as const;
 
 /** True when `modelId` (a Vercel AI Gateway id) is in STANDARD_MODEL_IDS. The match is exact. */

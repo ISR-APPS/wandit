@@ -1,10 +1,9 @@
 /**
  * Composer shows this menu after the first turn locks the model tier.
- * ModelTrigger and ModelMenuHeader keep the tier visible while Fast and Thinking remain adjustable.
+ * ModelTrigger and ModelMenuHeader keep the tier visible while Thinking remains adjustable.
  * The project page supplies the lock and the action to start another conversation.
  */
 
-import { LightningIcon } from "@phosphor-icons/react/Lightning";
 import { LockSimpleIcon } from "@phosphor-icons/react/LockSimple";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { Button } from "@wandit/ui/components/button";
@@ -15,28 +14,19 @@ import {
 } from "@wandit/ui/components/popover";
 
 import { useTranslation } from "@/lib/i18n";
-import {
-	builderTierOf,
-	hasThinkingControl,
-	isFastTierKey,
-} from "../../lib/helpers";
+import { builderTierOf, hasThinkingControl } from "../../lib/helpers";
 import type { BuilderModelPick } from "../../lib/use-builder-model-pick";
 import {
 	MODEL_MENU_CLASS,
 	ModelMenuHeader,
 	ModelTrigger,
 } from "../builder-model-picker";
-import { ModeSwitchRow } from "../mode-switch-row";
 import { ThinkingLevelRow } from "../thinking-level-row";
 
-/** The locked model of the open conversation. The page makes it (lockedTurnModelOf) and passes it through the chat pane and the composer. */
+/** The locked model of the open conversation. The page passes it through the chat pane and the composer. */
 export type ModelLock = {
-	/** Model id the next send carries: the tier model, or its Fast row while Fast mode is on. The user never sees it. */
+	/** Opaque tier key the next send carries. The user never sees a provider model id. */
 	modelId: string;
-	/** True while a question or approval card waits. The API then refuses a Fast change, so the Fast row is off. */
-	isFastBlocked: boolean;
-	/** Turns Fast mode on or off for the next sends of this conversation. The tier stays. */
-	onFastChange: (isFast: boolean) => void;
 };
 
 /** Props of the lock chip. composer.tsx passes them from the chat pane. */
@@ -50,7 +40,7 @@ export type ModelLockChipProps = {
 
 /**
  * The lock replaces the gauge after the first message.
- * It stays enabled while a turn runs: a Fast or thinking change applies
+ * It stays enabled while a turn runs: a thinking change applies
  * from the next send.
  */
 export function ModelLockChip({
@@ -62,9 +52,6 @@ export function ModelLockChip({
 	const tiers = pick.tiers;
 	if (tiers === undefined) return null;
 	const tier = builderTierOf(tiers, lock.modelId);
-	const isFast = tier !== undefined && isFastTierKey(lock.modelId);
-	// A lock on a Fast row that the list no longer has stays switchable, so the user can turn it off.
-	const canSwitchFast = isFast || tier?.hasFast === true;
 	const tierName =
 		tier === undefined
 			? undefined
@@ -78,12 +65,7 @@ export function ModelLockChip({
 	const lockLabel =
 		tierName === undefined
 			? chipText
-			: t(
-					isFast
-						? "appBuilder.chat.model.lock.chipFast"
-						: "appBuilder.chat.model.lock.chip",
-					{ tier: tierName },
-				);
+			: t("appBuilder.chat.model.lock.chip", { tier: tierName });
 	const chipLabel =
 		markedThinking === undefined
 			? lockLabel
@@ -98,7 +80,6 @@ export function ModelLockChip({
 				icon={LockSimpleIcon}
 				title={chipText}
 				label={chipLabel}
-				isFast={isFast}
 				thinking={markedThinking}
 			/>
 			<PopoverContent
@@ -112,23 +93,6 @@ export function ModelLockChip({
 					hint={t("appBuilder.chat.model.lock.body")}
 				/>
 				<div className="px-3.5 pb-3.5">
-					<ModeSwitchRow
-						icon={LightningIcon}
-						title={t("appBuilder.chat.model.fast")}
-						// Fast and normal keep separate prompt caches, so the first message after a switch writes the whole conversation again.
-						hint={`${t("appBuilder.chat.model.fastWarning")} ${t("appBuilder.chat.model.lock.fastSwitchHint")}`}
-						unavailableHint={
-							lock.isFastBlocked
-								? t("appBuilder.chat.model.lock.fastAfterCard")
-								: canSwitchFast
-									? undefined
-									: t("appBuilder.chat.model.fastUnavailable", {
-											tier: chipText,
-										})
-						}
-						checked={isFast}
-						onCheckedChange={lock.onFastChange}
-					/>
 					<ThinkingLevelRow
 						level={hasThinking ? pick.thinking : "balanced"}
 						onLevelChange={pick.setThinking}

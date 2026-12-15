@@ -297,7 +297,7 @@ describe("AppAiGatewayService", () => {
 	// Product rule (founder, 2026-11-22): an owner that is not a paid owner calls only the standard models.
 	it.each([
 		{ model: "anthropic/claude-opus-5.5", status: 403, reserves: 0 },
-		{ model: "deepseek/deepseek-v4.1-flash-1017", status: 200, reserves: 1 },
+		{ model: "deepseek/deepseek-v4.1-flash-1214", status: 200, reserves: 1 },
 	])("answers $status to $model of an owner that is not a paid owner", async ({
 		model,
 		status,

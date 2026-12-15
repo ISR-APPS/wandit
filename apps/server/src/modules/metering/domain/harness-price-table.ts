@@ -19,8 +19,9 @@ import { usdMicrosToCentiCredits } from "./model-pricing";
  * the table that priced it. @7 bills 5-minute cache writes at 1.25x input.
  * @8: a row bills the gateway cost when the gateway reports it, and Haiku
  * 5.5 is priced by prompt size.
+ * @9: adds DeepSeek V4.1 Flash 1214 and drops all Fast rows.
  */
-export const HARNESS_PRICE_TABLE_VERSION = "llm-model-prices@8";
+export const HARNESS_PRICE_TABLE_VERSION = "llm-model-prices@9";
 
 /**
  * Cost of `modelId` relative to the default model, rounded to 2 decimals.

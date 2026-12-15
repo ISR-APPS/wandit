@@ -250,37 +250,39 @@ describe("priceUsdMicros", () => {
 });
 
 describe("public builder tier mapping", () => {
-	it("maps raw gateway ids to opaque tier keys and hides retired ids behind legacy", () => {
+	it("maps raw gateway ids to opaque tier keys and hides retired or fast ids behind legacy", () => {
 		expect(toPublicBuilderModelKey(null)).toBeNull();
-		expect(toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1017")).toBe(
+		expect(toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1214")).toBe(
 			"standard",
+		);
+		expect(toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1017")).toBe(
+			"legacy",
 		);
 		expect(
 			toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1017-fast"),
-		).toBe("standard-fast");
+		).toBe("legacy");
 		expect(toPublicBuilderModelKey("anthropic/claude-opus-5.5")).toBe(
 			"nuclear",
 		);
 		expect(toPublicBuilderModelKey("anthropic/claude-opus-5.5-fast")).toBe(
-			"nuclear-fast",
+			"legacy",
 		);
 		expect(toPublicBuilderModelKey("anthropic/claude-opus-5")).toBe("legacy");
 	});
 
-	it("resolves opaque tier keys and rejects raw provider model ids", () => {
+	it("resolves opaque tier keys and rejects fast keys and raw provider model ids", () => {
 		expect(resolvePublicBuilderModelId("standard")).toBe(
-			"deepseek/deepseek-v4.1-flash-1017",
+			"deepseek/deepseek-v4.1-flash-1214",
 		);
-		expect(resolvePublicBuilderModelId("nuclear-fast")).toBe(
-			"anthropic/claude-opus-5.5-fast",
-		);
-		// Security: raw provider/model strings must never resolve.
+		// Security: fast keys and raw provider/model strings must never resolve.
+		expect(resolvePublicBuilderModelId("standard-fast")).toBeNull();
+		expect(resolvePublicBuilderModelId("nuclear-fast")).toBeNull();
 		expect(resolvePublicBuilderModelId("anthropic/claude-opus-5.5")).toBeNull();
 		expect(resolvePublicBuilderModelId("max-fast")).toBeNull();
 		expect(resolvePublicBuilderModelId("legacy")).toBeNull();
 	});
 
-	it("lists opaque tiers without disabled models or raw provider ids", () => {
+	it("lists opaque tiers without disabled models, fast fields, or raw provider ids", () => {
 		const nuclearModel = BUILDER_TIER_MODELS.find(
 			(tier) => tier.id === "nuclear",
 		)?.modelId;
@@ -300,5 +302,6 @@ describe("public builder tier mapping", () => {
 		expect(serialized).not.toContain("openai");
 		expect(serialized).not.toContain("deepseek");
 		expect(serialized).not.toContain("google");
+		expect(serialized.toLowerCase()).not.toContain("fast");
 	});
 });

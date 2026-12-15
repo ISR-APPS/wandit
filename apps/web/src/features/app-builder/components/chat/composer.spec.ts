@@ -103,19 +103,15 @@ afterEach(() => {
 describe("Composer", () => {
 	const standardTier = {
 		id: "standard" as const,
-		hasFast: true,
 		hasThinking: false,
 		isStandard: true,
 		costRatio: 1,
-		fastCostRatio: 2,
 	};
 	const nuclearTier = {
 		id: "nuclear" as const,
-		hasFast: true,
 		hasThinking: true,
 		isStandard: false,
 		costRatio: 5,
-		fastCostRatio: 10,
 	};
 
 	it("keeps keyboard focus in the menu when only one tier is available", async () => {
@@ -129,29 +125,27 @@ describe("Composer", () => {
 			},
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Model: Standard" }));
-		const fast = await screen.findByRole("switch", { name: "Fast mode" });
-		await waitFor(() => expect(document.activeElement).toBe(fast));
+		const balanced = await screen.findByRole("radio", { name: "Balanced" });
+		await waitFor(() => expect(document.activeElement).toBe(balanced));
 	});
 
-	it("quotes the Fast price for Nuclear and keeps the current tier until confirmation", async () => {
+	it("quotes the Nuclear price and keeps the current tier until confirmation", async () => {
 		const setModelId = vi.fn();
 		renderComposer({
 			modelPick: {
 				tiers: [standardTier, nuclearTier],
-				modelId: "standard-fast",
+				modelId: "standard",
 				setModelId,
 				thinking: "balanced",
 				setThinking: vi.fn(),
 			},
 		});
-		fireEvent.click(
-			screen.getByRole("button", { name: "Model: Standard, Fast mode" }),
-		);
+		fireEvent.click(screen.getByRole("button", { name: "Model: Standard" }));
 		const nuclearButton = screen.getByRole("button", { name: /^Nuclear/ });
 		fireEvent.click(nuclearButton);
 		const dialog = await screen.findByRole("dialog", {
 			name: "Nuclear mode",
-			description: /Fast mode.*≈ ×10/,
+			description: /≈ ×5/,
 		});
 		fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
 		expect(setModelId).not.toHaveBeenCalled();
@@ -159,7 +153,7 @@ describe("Composer", () => {
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Launch Nuclear" }),
 		);
-		expect(setModelId).toHaveBeenCalledExactlyOnceWith("nuclear-fast");
+		expect(setModelId).toHaveBeenCalledExactlyOnceWith("nuclear");
 	});
 
 	it("appends each feature request once and leaves it in focus for review", () => {

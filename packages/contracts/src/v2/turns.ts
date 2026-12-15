@@ -68,8 +68,7 @@ export type BuilderTurnMode = z.infer<typeof builderTurnModeSchema>;
  * How long the model thinks on one turn. The LLM proxy maps it to
  * `output_config.effort` of each Messages call. `light` sets "medium".
  * `balanced` keeps the value Claude Code sends ("high"). `deep` sets "xhigh",
- * or "max" on an Anthropic model. A turn can change it, and so can Fast
- * mode; the tier of a chat stays locked.
+ * or "max" on an Anthropic model. A turn can change it; the tier of a chat stays locked.
  */
 export const builderThinkingSchema = z.enum(["light", "balanced", "deep"]);
 
