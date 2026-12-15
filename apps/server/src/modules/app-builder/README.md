@@ -610,8 +610,9 @@ and the catch block refunds its hold.
   never show; it holds at most 5000 paths and 2 MB. A `.env*` file and `.git` are
   never listed or read, also not through a symlink: the real path must stay
   inside the worktree. The agent files `.claude/`, `CLAUDE.md`,
-  `CLAUDE.local.md`, and `AGENTS.md` are hidden the same way, on both paths
-  and in the MCP `list_files` and `read_file` tools. A bad path answers 400 `CODE_PATH_INVALID`, a
+  `CLAUDE.local.md`, `AGENTS.md`, `STARTER.md`, and root `template_version` are hidden the same way, on both paths,
+  in the Download archive, and in the MCP `list_files` and `read_file` tools. Legacy internal template `README.md` copies
+  (matched by SHA-256) are also hidden from `snapshot` and `file`, and replaced on sandbox start by `replaceOldTemplateFiles`. A bad path answers 400 `CODE_PATH_INVALID`, a
   missing file 404 `CODE_FILE_NOT_FOUND`, and a file above 512 KB 413
   `CODE_FILE_TOO_LARGE`. The read runs `head -c` in the sandbox, so the API
   never holds more than 512 KB of one file. Reads never take the turn lock.

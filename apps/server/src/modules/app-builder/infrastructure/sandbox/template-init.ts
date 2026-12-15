@@ -18,6 +18,7 @@ import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/node";
 
+import { OLD_TEMPLATE_README_SHA256 } from "../../domain/code-tree";
 import { TemplateArchiveMissingError } from "../../domain/errors/template-archive-missing.error";
 import type {
 	SandboxHandle,
@@ -184,6 +185,18 @@ const OLD_TEMPLATE_FILES: readonly OldTemplateFile[] = [
 			"8c557d7b554c7535ed44bf950a63520caf8c1dcab9fe4881b74aef575d39c675",
 		],
 		// The hook uses Node built-ins only and fits every older project version.
+		pinnedArchiveOnly: false,
+	},
+	{
+		// Older template READMEs hold internal repo and agent notes, not user docs.
+		path: "README.md",
+		frameworks: [
+			TEMPLATE_PROFILES.web.framework,
+			TEMPLATE_PROFILES.mobile.framework,
+			TEMPLATE_PROFILES.desktop.framework,
+		],
+		oldSha256: OLD_TEMPLATE_README_SHA256,
+		// The user-facing README needs no extra template files.
 		pinnedArchiveOnly: false,
 	},
 ];

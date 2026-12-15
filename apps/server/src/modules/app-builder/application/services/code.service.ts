@@ -27,6 +27,7 @@ import { getErrorMessage } from "@wandit/observability/error";
 import type { ProjectScope } from "../../../projects/domain/project-scope";
 import {
 	buildCodeTree,
+	isOldTemplateReadme,
 	isReadableCodePath,
 	pickDefaultFilePath,
 	pickPrefetchPaths,
@@ -171,7 +172,7 @@ const BINARY_SNIFF_BYTES = 8 * 1024;
  * until a deploy changes the tree rules or the prefetch ceilings. Bump it
  * then, so a browser drops the answers of the old format.
  */
-const SNAPSHOT_ETAG_VERSION = 2;
+const SNAPSHOT_ETAG_VERSION = 3;
 
 /**
  * Archive paths that code.storage leaves out. The tree hides `.claude/`,
@@ -195,6 +196,9 @@ const DOWNLOAD_EXCLUDE_GLOBS = [
 	"**/CLAUDE.local.md",
 	"AGENTS.md",
 	"**/AGENTS.md",
+	"STARTER.md",
+	"**/STARTER.md",
+	"template_version",
 ];
 
 /** File name and top folder of a Download when the project name has no ASCII letter or digit. */
@@ -246,7 +250,8 @@ export class CodeService {
 
 	/**
 	 * The code tree without the paths that `isReadableCodePath` hides:
-	 * `.git`, `.env*`, and the agent files. `files` holds the small
+	 * `.git`, `.env*`, the agent files, and root `template_version`. Also hides
+	 * a legacy internal template `README.md`. `files` holds the small
 	 * files of `pickPrefetchPaths`, so the web shows them with no request.
 	 * With a stored `main` head, it reads that commit. `ifNoneMatch` is the
 	 * raw If-None-Match header. When it holds the ETag of the head, the
@@ -342,7 +347,15 @@ export class CodeService {
 		if (paths === null) {
 			return null;
 		}
-		const tree = buildCodeTree(paths);
+		// Legacy projects still hold an internal template README.md at the root.
+		// Hide it until the next turn replaces it, while keeping custom READMEs visible.
+		const readmeBytes =
+			archive?.kind === "files" ? archive.files.get("README.md") : undefined;
+		const visiblePaths =
+			readmeBytes !== undefined && isOldTemplateReadme(readmeBytes)
+				? paths.filter((path) => path !== "README.md")
+				: paths;
+		const tree = buildCodeTree(visiblePaths);
 		return {
 			prefetchFailed: archive === null,
 			snapshot: {
@@ -409,20 +422,32 @@ export class CodeService {
 			mustRunGit(sandbox, ["rev-parse", "--abbrev-ref", "HEAD"], Error),
 		]);
 		const deletedPaths = new Set(deleted);
-		const tree = buildCodeTree(
-			listed.filter((path) => !deletedPaths.has(path)),
-		);
+		const listedPaths = listed.filter((path) => !deletedPaths.has(path));
+		let tree = buildCodeTree(listedPaths);
+		let files = await this.prefetchOrNone(sandbox, pickPrefetchPaths(tree));
+		const prefetchedReadme = files.find((file) => file.path === "README.md");
+		// Legacy projects still hold an internal template README.md at the root.
+		// Hide it from the tree and prefetch while keeping user-edited READMEs visible.
+		if (
+			prefetchedReadme !== undefined &&
+			!prefetchedReadme.binary &&
+			isOldTemplateReadme(Buffer.from(prefetchedReadme.content, "utf8"))
+		) {
+			tree = buildCodeTree(listedPaths.filter((path) => path !== "README.md"));
+			files = files.filter((file) => file.path !== "README.md");
+		}
 		return {
 			branch: head.stdout.trim(),
 			defaultFilePath: pickDefaultFilePath(tree),
-			files: await this.prefetchOrNone(sandbox, pickPrefetchPaths(tree)),
+			files,
 			tree,
 		};
 	}
 
 	/**
 	 * One code file. `path` is relative to the repository root. Text comes
-	 * back as UTF-8; a binary file comes back with an empty `content`. With
+	 * back as UTF-8; a binary file comes back with an empty `content`. A legacy
+	 * internal template `README.md` answers 404. With
 	 * a stored `main` head, it reads that commit. When the commit has no such
 	 * file, it reads the running sandbox, or answers 404 when none runs.
 	 * With no head, it reads the running sandbox, or answers 409.
@@ -499,6 +524,13 @@ export class CodeService {
 		if (bytes.byteLength > CODE_FILE_MAX_BYTES) {
 			throw fileTooLarge();
 		}
+		// Legacy template READMEs hold internal repo and agent notes, not app docs.
+		if (
+			(path === "README.md" || realPath === `${realWorktree}/README.md`) &&
+			isOldTemplateReadme(bytes)
+		) {
+			throw fileNotFound();
+		}
 		return fileAnswer(path, bytes);
 	}
 
@@ -524,7 +556,14 @@ export class CodeService {
 			}
 			throw error;
 		}
-		return bytes === null ? null : fileAnswer(path, bytes);
+		if (bytes === null) {
+			return null;
+		}
+		// Legacy template READMEs hold internal repo and agent notes, not app docs.
+		if (path === "README.md" && isOldTemplateReadme(bytes)) {
+			throw fileNotFound();
+		}
+		return fileAnswer(path, bytes);
 	}
 
 	// The files are a speed-up only: a failed read must not fail the tree,
