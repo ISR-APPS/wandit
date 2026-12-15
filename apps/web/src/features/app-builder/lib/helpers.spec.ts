@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
-import type { BuilderModelsResponse } from "@wandit/contracts";
+import type {
+	BuilderModelsResponse,
+	BuilderTierOption,
+} from "@wandit/contracts";
 import {
 	APP_THEME_TEMPLATE_SELECTION,
 	type AppThemeSource,
@@ -15,11 +18,9 @@ import {
 	EXPO_GO_USERNAME_STORAGE_KEY,
 } from "./constants";
 import {
-	baseModelIdOf,
 	brandHexOf,
 	copyToClipboard,
 	costCapToDraft,
-	fastModelOf,
 	formatUsdMicros,
 	hasThinkingControl,
 	isSameThemeSource,
@@ -35,7 +36,6 @@ import {
 	readExpoUsername,
 	resolvePanel,
 	toCostCapsBody,
-	typicalTurnCostRatio,
 	writeChatLayout,
 	writeChatOpen,
 	writeExpoUsername,
@@ -248,28 +248,40 @@ describe("Expo Go username storage", () => {
 	});
 });
 
-const priceRow = (modelId: string) => ({
-	provider: "anthropic",
-	modelId,
-	inputUsdPerMTok: 1,
-	outputUsdPerMTok: 5,
-	cacheReadUsdPerMTok: 0.1,
-	cacheWriteUsdPerMTok: 2,
-});
+const STANDARD_TIER: BuilderTierOption = {
+	id: "standard",
+	hasFast: true,
+	hasThinking: false,
+	isStandard: true,
+	costRatio: 1,
+	fastCostRatio: 2,
+};
+
+const HIGH_TIER: BuilderTierOption = {
+	id: "high",
+	hasFast: true,
+	hasThinking: true,
+	isStandard: false,
+	costRatio: 3.5,
+	fastCostRatio: 7,
+};
+
+const NUCLEAR_TIER: BuilderTierOption = {
+	id: "nuclear",
+	hasFast: true,
+	hasThinking: true,
+	isStandard: false,
+	costRatio: 14,
+	fastCostRatio: 28,
+};
 
 describe("readBuilderModel", () => {
 	const original = Object.getOwnPropertyDescriptor(window, "localStorage");
 	const values = new Map<string, string>();
 	const PROJECT_ID = "6f1c2a52-8f3e-4b9a-9d55-0c6f6c1e2a10";
-	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
 	const list: BuilderModelsResponse = {
-		defaultModel: "anthropic/claude-opus-5.5",
-		models: [
-			priceRow(STANDARD),
-			priceRow(`${STANDARD}-fast`),
-			priceRow("anthropic/claude-opus-5.5"),
-			priceRow("google/gemini-4-hydrogen"),
-		],
+		defaultTier: "nuclear",
+		tiers: [STANDARD_TIER, NUCLEAR_TIER],
 	};
 
 	beforeEach(() => {
@@ -284,28 +296,13 @@ describe("readBuilderModel", () => {
 		if (original) Object.defineProperty(window, "localStorage", original);
 	});
 
-	// Only a tier model or its Fast row survives. Anything else falls back to the first tier, never to the server default.
+	// Only a listed opaque tier key or its active Fast key survives. Anything else falls back to the first tier.
 	it.each([
-		[
-			"a tier pick",
-			"anthropic/claude-opus-5.5",
-			"anthropic/claude-opus-5.5",
-			list,
-		],
-		["the Fast row of a tier", `${STANDARD}-fast`, `${STANDARD}-fast`, list],
-		[
-			"a listed pick outside the tiers",
-			STANDARD,
-			"google/gemini-4-hydrogen",
-			list,
-		],
-		["an unknown pick", STANDARD, "openai/removed", list],
-		[
-			"no pick and no listed tier",
-			undefined,
-			null,
-			{ ...list, models: [priceRow("google/gemini-4-hydrogen")] },
-		],
+		["a tier pick", "nuclear", "nuclear", list],
+		["the Fast key of a tier", "standard-fast", "standard-fast", list],
+		["an unlisted tier pick", "standard", "high", list],
+		["a legacy raw provider id", "standard", "anthropic/claude-opus-5.5", list],
+		["no pick and no listed tier", undefined, null, { ...list, tiers: [] }],
 	])("reads %s as %j", (_, expected, stored, models) => {
 		if (stored !== null) {
 			values.set(`${BUILDER_MODEL_STORAGE_KEY_PREFIX}${PROJECT_ID}`, stored);
@@ -320,7 +317,7 @@ describe("readBuilderModel", () => {
 				throw new Error("blocked");
 			},
 		});
-		expect(readBuilderModel(null, list)).toBe(STANDARD);
+		expect(readBuilderModel(null, list)).toBe("standard");
 	});
 });
 
@@ -353,172 +350,59 @@ describe("readBuilderThinking", () => {
 	});
 });
 
-describe("typicalTurnCostRatio", () => {
-	// Rates in USD per million tokens. The typical turn is 60k input, 12k output, 180k cache reads, 20k cache writes.
-	const rates = (
-		modelId: string,
-		input: number,
-		output: number,
-		cacheRead: number,
-		cacheWrite: number,
-	) => ({
-		provider: "test",
-		modelId,
-		inputUsdPerMTok: input,
-		outputUsdPerMTok: output,
-		cacheReadUsdPerMTok: cacheRead,
-		cacheWriteUsdPerMTok: cacheWrite,
-	});
-	// The typical turn costs 0.03966 USD on the base: 0.018 + 0.0144 + 0.00126 + 0.006.
-	const base = rates("base", 0.3, 1.2, 0.007, 0.3);
-	const models = [
-		base,
-		// 0.2235 USD: 5.635x the base, one decimal.
-		rates("high", 1.5, 7.5, 0.075, 1.5),
-		// 0.676 USD: 17.04x the base, a whole number from 10.
-		rates("nuclear", 4, 20, 0.2, 8),
-		// 9.96x the base rounds to 10.0, so it shows as a whole number.
-		rates("almost-ten", 2.988, 11.952, 0.06972, 2.988),
-		// Its long-context rates apply: the 260k prompt is above 200k. They are 4x the base rates.
-		{
-			...base,
-			modelId: "long",
-			longContext: {
-				aboveTokens: 200_000,
-				inputUsdPerMTok: 1.2,
-				outputUsdPerMTok: 4.8,
-				cacheReadUsdPerMTok: 0.028,
-				cacheWriteUsdPerMTok: 1.2,
-			},
-		},
-		// A long-context threshold above the 260k prompt keeps the normal rates.
-		{
-			...base,
-			modelId: "long-unused",
-			longContext: {
-				aboveTokens: 272_000,
-				inputUsdPerMTok: 1.2,
-				outputUsdPerMTok: 4.8,
-				cacheReadUsdPerMTok: 0.028,
-				cacheWriteUsdPerMTok: 1.2,
-			},
-		},
-		rates("free", 0, 0, 0, 0),
-	];
-
-	it.each([
-		["a tier under 10x", "high", "base", 5.6],
-		["a tier from 10x", "nuclear", "base", 17],
-		["a ratio that rounds up to 10", "almost-ten", "base", 10],
-		["a row with long-context rates", "long", "base", 4],
-		["a row under its long-context threshold", "long-unused", "base", 1],
-		["a row the list does not hold", "removed", "base", undefined],
-		["a base the list does not hold", "high", "removed", undefined],
-		["a base that costs nothing", "high", "free", undefined],
-	])("gives the ratio of %s", (_, modelId, baseModelId, expected) => {
-		expect(typicalTurnCostRatio(models, modelId, baseModelId)).toBe(expected);
-	});
-});
-
-describe("baseModelIdOf and fastModelOf", () => {
-	const models = [
-		priceRow("anthropic/claude-opus-5.5"),
-		priceRow("anthropic/claude-opus-5.5-fast"),
-		priceRow("moonshotai/kimi-k3-fast"),
-		priceRow("google/gemini-4-argon"),
-	];
-
-	// A "-fast" row pairs with its base only when the base row is listed too.
-	it.each([
-		[
-			"a Fast pick",
-			"anthropic/claude-opus-5.5-fast",
-			"anthropic/claude-opus-5.5",
-			"anthropic/claude-opus-5.5-fast",
-		],
-		[
-			"an orphan Fast row",
-			"moonshotai/kimi-k3-fast",
-			"moonshotai/kimi-k3-fast",
-			undefined,
-		],
-		[
-			"a model without Fast",
-			"google/gemini-4-argon",
-			"google/gemini-4-argon",
-			undefined,
-		],
-	])("maps %s to its base row and Fast row", (_, pickId, baseId, fastId) => {
-		const base = baseModelIdOf(models, pickId);
-		expect(base).toBe(baseId);
-		expect(fastModelOf(models, base)?.modelId).toBe(fastId);
-	});
-});
-
 describe("hasThinkingControl", () => {
-	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
-	const HIGH = "openai/gpt-6.1-terra";
-	const models = [
-		priceRow(STANDARD),
-		priceRow(`${STANDARD}-fast`),
-		priceRow(HIGH),
-		priceRow(`${HIGH}-fast`),
-		priceRow("google/gemini-4-hydrogen"),
-	];
+	const tiers = [STANDARD_TIER, HIGH_TIER];
 
 	// The page sends a level only on true, and Deep costs more credits.
 	it.each([
-		["a High pick", models, HIGH, true],
-		["a High Fast pick", models, `${HIGH}-fast`, true],
-		["a Standard pick", models, STANDARD, false],
-		["a Standard Fast pick", models, `${STANDARD}-fast`, false],
-		["a model outside the tiers", models, "google/gemini-4-hydrogen", false],
-		["no model pick: the picker hides", models, undefined, false],
-		["a list that is not loaded", undefined, HIGH, false],
+		["a High pick", tiers, "high", true],
+		["a High Fast pick", tiers, "high-fast", true],
+		["a Standard pick", tiers, "standard", false],
+		["a Standard Fast pick", tiers, "standard-fast", false],
+		["a legacy or unknown key", tiers, "legacy", false],
+		["no tier pick: the picker hides", tiers, undefined, false],
+		["a list that is not loaded", undefined, "high", false],
 	])("answers for %s", (_, list, modelId, expected) => {
 		expect(hasThinkingControl(list, modelId)).toBe(expected);
 	});
 });
 
 describe("lockedTurnModelOf", () => {
-	const STANDARD = "deepseek/deepseek-v4.1-flash-1017";
-	const NUCLEAR = "anthropic/claude-opus-5.5";
-	const models = [
-		priceRow(STANDARD),
-		priceRow(NUCLEAR),
-		priceRow(`${NUCLEAR}-fast`),
+	const tiers: BuilderTierOption[] = [
+		{ ...STANDARD_TIER, hasFast: false },
+		NUCLEAR_TIER,
 	];
 
-	// Fast costs more and another tier answers 409, so the sent id must follow the switch inside the tier.
+	// Fast costs more and another tier answers 409, so the sent key must follow the switch inside the tier.
 	it.each([
 		[
 			"no switch keeps the Fast lock",
-			models,
-			`${NUCLEAR}-fast`,
+			tiers,
+			"nuclear-fast",
 			undefined,
-			`${NUCLEAR}-fast`,
+			"nuclear-fast",
 		],
-		["Fast on picks the Fast row", models, NUCLEAR, true, `${NUCLEAR}-fast`],
+		["Fast on picks the Fast key", tiers, "nuclear", true, "nuclear-fast"],
 		[
-			"Fast off goes back to the tier model",
-			models,
-			`${NUCLEAR}-fast`,
+			"Fast off goes back to the tier key",
+			tiers,
+			"nuclear-fast",
 			false,
-			NUCLEAR,
+			"nuclear",
 		],
 		[
-			"Fast on without a Fast row keeps the tier model",
-			models,
-			STANDARD,
+			"Fast on without a Fast mode keeps the tier key",
+			tiers,
+			"standard",
 			true,
-			STANDARD,
+			"standard",
 		],
 		[
 			"a list that is not loaded keeps the lock",
 			undefined,
-			NUCLEAR,
+			"nuclear",
 			true,
-			NUCLEAR,
+			"nuclear",
 		],
 	])("%s", (_, list, lockedModelId, isFast, expected) => {
 		expect(lockedTurnModelOf(list, lockedModelId, isFast)).toBe(expected);

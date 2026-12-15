@@ -28,6 +28,9 @@ export type LandingCreate = {
 export function useLandingCreate(
 	targetPlatform: TargetPlatform,
 ): LandingCreate {
+	// Product rule: mobile app creation is coming soon; coerce showcase mobile prompts to web.
+	const creatablePlatform: TargetPlatform =
+		targetPlatform === "mobile" ? "web" : targetPlatform;
 	const { data: session, isPending: isSessionPending } = useSession();
 	const { open } = useAuthModal();
 	// Product rule: a user in the V2 rollout builds an app with the V2 engine;
@@ -40,7 +43,7 @@ export function useLandingCreate(
 	const v1Flow = useCreateProjectWithPrompt();
 	// Product rule: the hero has no Plan toggle, so a new app always starts
 	// in Plan Mode.
-	const v2Flow = useCreateAppProjectWithPrompt(targetPlatform, "plan");
+	const v2Flow = useCreateAppProjectWithPrompt(creatablePlatform, "plan");
 	const flow = v2Enabled ? v2Flow : v1Flow;
 
 	async function create(prompt: string) {
@@ -48,7 +51,7 @@ export function useLandingCreate(
 			// The box has no files, so the draft always starts after sign-in.
 			promptStash.stash(prompt, undefined, {
 				autostart: true,
-				targetPlatform,
+				targetPlatform: creatablePlatform,
 				mode: "plan",
 			});
 			open();

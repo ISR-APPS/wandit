@@ -39,6 +39,7 @@ import {
 } from "@wandit/contracts";
 import { findStarterTemplate } from "@wandit/contracts/v2/starter-template-catalog";
 import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
+import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
 
 import { AnalyticsService } from "../../../../infrastructure/analytics/analytics.service";
@@ -63,6 +64,8 @@ import {
 import { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
 import { ProductSettingsService } from "../../../settings";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
+import { MobileTemplateUnavailableError } from "../../domain/errors/mobile-template-unavailable.error";
+import { toPublicBuilderModelKey } from "../../domain/llm-model-prices";
 import { starterTemplateNoteMessage } from "../../domain/starter-template-note";
 import { DEFAULT_PER_TURN_CAP_CREDITS } from "../../domain/turn-caps";
 import { V2_ENV, type V2EnvSource } from "../../infrastructure/env/v2-env";
@@ -205,7 +208,13 @@ export class AppProjectsService {
 			firstTurnRequestKey?: string;
 		},
 	): Promise<CreateAppProjectResponse> {
-		// First, before any row: a server without the mobile or desktop
+		// Product rule: mobile app creation is coming soon and disabled on the API,
+		// so clients cannot bypass the disabled UI option via console or direct HTTP/MCP calls.
+		if (body.targetPlatform === "mobile") {
+			throw new MobileTemplateUnavailableError();
+		}
+
+		// First, before any row: a server without the desktop
 		// template answers 503 for a create of that platform.
 		const templateVersion = this.templateVersion.versionFor(
 			body.targetPlatform,
@@ -631,7 +640,8 @@ export class AppProjectsService {
 				createdAt: row.createdAt.toISOString(),
 				id: row.id,
 				lastMessageAt: row.lastMessageAt?.toISOString() ?? null,
-				model: row.model,
+				// Security: expose only the opaque tier key, never the raw provider model id.
+				model: toPublicBuilderModelKey(row.model),
 				title: row.title,
 			})),
 		};
@@ -667,14 +677,19 @@ export class AppProjectsService {
 	}
 
 	/**
-	 * `GET /v2/projects/:id/chats/:chatId/cost`: the full cost of one chat,
-	 * so a user can compare models. Same 404 rule as the turn routes.
+	 * `GET /v2/projects/:id/chats/:chatId/cost`: the full cost of one chat on
+	 * staging and local dev. Disabled on Railway production (404). Outside local
+	 * dev, omits `byModel` so raw model ids never cross the network.
 	 */
 	async chatCost(
 		scope: ProjectScope,
 		projectId: string,
 		chatId: string,
 	): Promise<ChatCostResponse> {
+		// Product rule: chat cost telemetry is staging/dev only and must not exist in production.
+		if (env.RAILWAY_ENVIRONMENT_NAME === "production") {
+			throw new NotFoundException();
+		}
 		await this.requireV2AppProject(scope, projectId);
 		// Security check, the same as `TurnsService.create`: the chat must be
 		// in scope and belong to this project. A foreign chat id answers 404.
@@ -683,7 +698,12 @@ export class AppProjectsService {
 			throw new NotFoundException();
 		}
 
-		return this.proxyRequests.sumByChat(projectId, chatId);
+		const cost = await this.proxyRequests.sumByChat(projectId, chatId);
+		// Security: never expose raw model ids in network responses outside local dev.
+		if (env.NODE_ENV !== "development") {
+			return { ...cost, byModel: [] };
+		}
+		return cost;
 	}
 
 	/**

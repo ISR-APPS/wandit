@@ -140,8 +140,8 @@
 				"notCharged": "You were not charged.",
 				"connectorRefunded": "Your Wandit credits were returned. Check your {connector} balance.",
 				"attribution": {
-					"viaGateway": "{provider} via Vercel AI Gateway",
-					"viaOpenrouter": "{provider} via OpenRouter",
+					"viaGateway": "{provider}",
+					"viaOpenrouter": "{provider}",
 					"refusedPrompt": "{provider} refused this prompt: {text}",
 					"refusedPromptNoText": "{provider} refused this prompt.",
 					"outputFilter": "The content filter of {provider} stopped this generation.",

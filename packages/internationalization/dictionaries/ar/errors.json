@@ -37,7 +37,7 @@
 		"EXTERNAL_DOMAIN_LIMIT_REACHED": "بلغت الحد الأقصى للنطاقات المتصلة. أزِل نطاقًا أولًا.",
 		"FORBIDDEN": "ليست لديك صلاحية لتنفيذ هذا الإجراء.",
 		"INSUFFICIENT_CREDITS": "ليست لديك أرصدة كافية لهذا الإجراء.",
-		"MOBILE_TEMPLATE_UNAVAILABLE": "تطبيقات الهاتف غير متاحة حاليًا. حاول مرة أخرى لاحقًا.",
+		"MOBILE_TEMPLATE_UNAVAILABLE": "تطبيقات الجوال قريبًا.",
 		"STARTER_TEMPLATE_NOT_FOUND": "هذا القالب غير متاح. اختر قالبًا آخر.",
 		"DESKTOP_TEMPLATE_UNAVAILABLE": "تطبيقات سطح المكتب غير متاحة حاليًا. حاول مرة أخرى لاحقًا.",
 		"GENERATION_PAYMENT_REQUIRED": "تحتاج إلى أرصدة إضافية لإكمال هذا التوليد.",

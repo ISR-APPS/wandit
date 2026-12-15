@@ -37,6 +37,7 @@ import {
 	type CreateTurnResponse,
 	isActionAllowedInMode,
 	isStandardModel,
+	LEGACY_BUILDER_MODEL_KEY,
 	type ProductSettings,
 	STANDARD_MODEL_IDS,
 	type TurnEstimateResponse,
@@ -74,7 +75,11 @@ import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reac
 import { BuilderApprovalPendingError } from "../../domain/errors/builder-approval-pending.error";
 import { BuilderOtherChatBusyError } from "../../domain/errors/builder-other-chat-busy.error";
 import { BUILDER_TURN_ACTIVE_ERROR_CODE } from "../../domain/errors/builder-turn-active.error";
-import { baseModelIdOf, llmModelPrice } from "../../domain/llm-model-prices";
+import {
+	baseModelIdOf,
+	llmModelPrice,
+	resolvePublicBuilderModelId,
+} from "../../domain/llm-model-prices";
 import type { HarnessKind } from "../../domain/ports/builder-harness";
 import {
 	TURN_EVENT_READER,
@@ -166,11 +171,11 @@ export const HARNESS_BY_ENV: Record<V2Harness, HarnessKind> = {
 };
 
 /**
- * The model a new turn runs on: the pick, else `defaultModel` (null when unset).
+ * The model a new turn runs on: the resolved opaque tier pick, else `defaultModel` (null when unset).
  * `create` passes the chat lock there. With no lock, it passes STANDARD_MODEL_IDS[0]
  * for a payer that is not a paid owner, else the deploy default.
- * Throws 400 `V2_MODEL_DENIED` for a pick with no row in `LLM_MODEL_PRICES`,
- * and for a pick or default in `product_settings.v2DisabledModels`.
+ * Throws 400 `V2_MODEL_DENIED` for any pick that is not an active opaque tier key,
+ * or for a pick or default in `product_settings.v2DisabledModels`.
  * Throws 403 `V2_MODEL_NEEDS_TOPUP` when `isStandardModelsOnly` and the model is not a standard model.
  * `create` and the V2 create-project route call it before any write.
  */
@@ -181,11 +186,16 @@ export function resolvePickableModel(
 	/** True when the payer is not a paid owner, from `PaidOwnerRepository.isPaidOwner`. */
 	isStandardModelsOnly: boolean,
 ): string | null {
-	// Credits bill the real provider cost, so a priced pick cannot under-bill.
-	if (pickedModel !== undefined && llmModelPrice(pickedModel) === undefined) {
-		throw modelDeniedError();
+	let resolvedPick: string | undefined;
+	if (pickedModel !== undefined) {
+		// Security: clients send opaque tier keys (`standard`, `nuclear-fast`, etc.), never raw provider ids.
+		const mapped = resolvePublicBuilderModelId(pickedModel);
+		if (mapped === null || llmModelPrice(mapped) === undefined) {
+			throw modelDeniedError();
+		}
+		resolvedPick = mapped;
 	}
-	const model = pickedModel ?? defaultModel;
+	const model = resolvedPick ?? defaultModel;
 	// Product rule: ops turn a model off in the admin app during a provider incident.
 	// The default is checked too, so a turn on a disabled default refuses before the hold.
 	if (model !== null && disabledModels.includes(model)) {
@@ -379,10 +389,23 @@ export class TurnsService {
 		// no lock. The second parks and runs on its own model. Upgrade: read the
 		// lock again after the turn row insert, and fail and refund the loser.
 		const lockedModel = await this.turns.findLockedModelByChat(body.chatId);
+		// A locked chat with a retired model shows `legacy` in the UI; echoing it keeps `lockedModel`.
+		const pickedTierKey =
+			lockedModel !== null && body.model === LEGACY_BUILDER_MODEL_KEY
+				? undefined
+				: body.model;
+		let pickedRawModel: string | undefined;
+		if (pickedTierKey !== undefined) {
+			const mapped = resolvePublicBuilderModelId(pickedTierKey);
+			if (mapped === null) {
+				throw modelDeniedError();
+			}
+			pickedRawModel = mapped;
+		}
 		if (lockedModel !== null) {
 			if (
-				body.model !== undefined &&
-				baseModelIdOf(body.model) !== baseModelIdOf(lockedModel)
+				pickedRawModel !== undefined &&
+				baseModelIdOf(pickedRawModel) !== baseModelIdOf(lockedModel)
 			) {
 				throw new ConflictException({
 					code: "V2_MODEL_LOCKED",
@@ -392,7 +415,7 @@ export class TurnsService {
 			}
 			// A lock without a price row answers V2_MODEL_RETIRED, not V2_MODEL_DENIED.
 			if (
-				(body.model === undefined || body.model === lockedModel) &&
+				(pickedRawModel === undefined || pickedRawModel === lockedModel) &&
 				llmModelPrice(lockedModel) === undefined
 			) {
 				throw new ConflictException({
@@ -409,7 +432,7 @@ export class TurnsService {
 		// A send with no model (the MCP `send_prompt` tool) runs on the lock.
 		// With no lock, a payer that is not a paid owner never falls to a premium V2_DEFAULT_MODEL.
 		const model = resolvePickableModel(
-			body.model,
+			pickedTierKey,
 			lockedModel ??
 				(isStandardModelsOnly ? STANDARD_MODEL_IDS[0] : defaultModel),
 			(await this.settings.get()).v2DisabledModels,
@@ -419,8 +442,8 @@ export class TurnsService {
 		// `pausedModel`). A Fast change now runs and bills on the old model.
 		if (
 			waitingTurn !== null &&
-			body.model !== undefined &&
-			body.model !== (lockedModel ?? defaultModel)
+			pickedRawModel !== undefined &&
+			pickedRawModel !== (lockedModel ?? defaultModel)
 		) {
 			throw new ConflictException({
 				code: "V2_MODEL_LOCKED",
@@ -1103,7 +1126,7 @@ export class TurnsService {
 				throw new ServiceUnavailableException(
 					{
 						code: "V2_MODEL_UNPRICED",
-						message: `Model ${modelId} has no price row`,
+						message: "The selected model is not configured",
 					},
 					{ cause: error },
 				);
@@ -1462,7 +1485,7 @@ export function turnCreatedResponseOf(
 
 /**
  * The contract shape of a hold estimate, in whole credits. Null when no
- * model is configured: the contract needs a model name.
+ * model is configured. Never exposes the raw model id over the API.
  */
 function wholeCreditEstimateOf(
 	estimate: TurnEstimate,
@@ -1475,7 +1498,6 @@ function wholeCreditEstimateOf(
 		// The hold is in centi-credits (1 credit = 100 cc); the UI shows
 		// whole credits.
 		credits: Math.ceil(estimate.creditsCc / 100),
-		modelId: estimate.modelId,
 		multiplier: estimate.multiplier,
 	};
 }

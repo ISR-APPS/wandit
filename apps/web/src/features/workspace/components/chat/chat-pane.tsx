@@ -41,7 +41,6 @@ import {
 import { usePageEditor } from "../../lib/use-page-editor";
 import { useTokenUsageVisible } from "../../lib/use-token-usage-visible";
 import { ThinkingIndicator } from "./chat-message";
-import { MOCK_CHAT_THREAD_ENABLED, MockChatThread } from "./mock-thread";
 import { MessageParts } from "./parts/message-parts";
 import { isVisibleAssistantReplyPart } from "./parts/visible-reply-part";
 import { RequestTray } from "./request-tray/request-tray";
@@ -301,9 +300,7 @@ export function ChatPane() {
 					ref={scrollRef}
 					className="scroll-warm relative min-h-0 flex-1 overflow-y-auto overscroll-contain py-5 ps-5 pe-4 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_12px),transparent)]"
 				>
-					{MOCK_CHAT_THREAD_ENABLED ? (
-						<MockChatThread onSend={sendText} />
-					) : pending ? (
+					{pending ? (
 						<div
 							aria-hidden
 							className="flex flex-col gap-3 motion-reduce:[&>*]:animate-none"

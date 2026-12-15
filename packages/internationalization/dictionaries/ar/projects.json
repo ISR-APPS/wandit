@@ -133,6 +133,7 @@
 			"textTooLong": "يمكن أن تحتوي رسالتك على {max} حرف كحد أقصى."
 		},
 		"modeLabel": "الوضع",
+		"comingSoon": "قريبًا",
 		"platforms": {
 			"web": {
 				"label": "تطبيق ويب",

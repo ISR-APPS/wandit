@@ -474,13 +474,13 @@ describe("TurnsService.create", () => {
 			estimate: {
 				basis: "fixed",
 				credits: 14,
-				modelId: DEFAULT_MODEL,
 				multiplier: 1,
 			},
 			runId: "run-1",
 			status: "queued",
 			streamUrl: "/api/v2/projects/project-1/turns/active/stream",
 		});
+		expect(result.estimate).not.toHaveProperty("modelId");
 		expect(result).not.toHaveProperty("queued");
 	});
 
@@ -526,7 +526,6 @@ describe("TurnsService.create", () => {
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 23,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
@@ -545,7 +544,6 @@ describe("TurnsService.create", () => {
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 5,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
@@ -570,18 +568,20 @@ describe("TurnsService.create", () => {
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 50,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
 
-	it("denies a picked model with no price row before the hold", async () => {
+	it.each([
+		"x/unpriced",
+		"anthropic/claude-opus-5.5",
+	])("denies raw or unknown picked model %s before the hold", async (pickedModel) => {
 		const { metering, service, turns } = setup();
 
 		const failure = await service
 			.create(SCOPE, "project-1", {
 				...BODY,
-				model: "x/unpriced",
+				model: pickedModel,
 			})
 			.catch((error: unknown) => error);
 
@@ -597,9 +597,9 @@ describe("TurnsService.create", () => {
 
 	it.each([
 		{
-			case: "a locked chat refuses another model",
+			case: "a locked chat refuses another tier",
 			locked: "anthropic/claude-opus-5",
-			picked: DEFAULT_MODEL,
+			picked: "high",
 			refusal: "V2_MODEL_LOCKED",
 			runsOn: null,
 		},
@@ -607,6 +607,13 @@ describe("TurnsService.create", () => {
 			case: "a locked chat runs a send with no model on its lock",
 			locked: "anthropic/claude-opus-5",
 			picked: undefined,
+			refusal: null,
+			runsOn: "anthropic/claude-opus-5",
+		},
+		{
+			case: "a locked chat keeps its retired model when the client echoes legacy",
+			locked: "anthropic/claude-opus-5",
+			picked: "legacy",
 			refusal: null,
 			runsOn: "anthropic/claude-opus-5",
 		},
@@ -620,21 +627,21 @@ describe("TurnsService.create", () => {
 		{
 			case: "a locked chat refuses another tier from its Fast row",
 			locked: "anthropic/claude-opus-5.5-fast",
-			picked: DEFAULT_MODEL,
+			picked: "high",
 			refusal: "V2_MODEL_LOCKED",
 			runsOn: null,
 		},
 		{
 			case: "a locked tier model switches to its Fast row",
 			locked: "anthropic/claude-opus-5.5",
-			picked: "anthropic/claude-opus-5.5-fast",
+			picked: "nuclear-fast",
 			refusal: null,
 			runsOn: "anthropic/claude-opus-5.5-fast",
 		},
 		{
 			case: "a locked Fast row switches back to its tier model",
 			locked: "anthropic/claude-opus-5.5-fast",
-			picked: "anthropic/claude-opus-5.5",
+			picked: "nuclear",
 			refusal: null,
 			runsOn: "anthropic/claude-opus-5.5",
 		},
@@ -647,15 +654,15 @@ describe("TurnsService.create", () => {
 		},
 		{
 			case: "a locked chat refuses an unpriced Fast row of its tier",
-			locked: DEFAULT_MODEL,
-			picked: `${DEFAULT_MODEL}-fast`,
+			locked: "google/gemini-4-neon",
+			picked: "max-fast",
 			refusal: "V2_MODEL_DENIED",
 			runsOn: null,
 		},
 		{
 			case: "a Fast change while a question card waits refuses",
 			locked: "anthropic/claude-opus-5.5-fast",
-			picked: "anthropic/claude-opus-5.5",
+			picked: "nuclear",
 			refusal: "V2_MODEL_LOCKED",
 			runsOn: null,
 			cardWaits: true,
@@ -704,7 +711,7 @@ describe("TurnsService.create", () => {
 		{
 			case: "a premium pick refuses",
 			locked: null,
-			picked: "anthropic/claude-opus-5.5",
+			picked: "nuclear",
 			refusal: "V2_MODEL_NEEDS_TOPUP",
 			runsOn: null,
 		},
@@ -718,7 +725,7 @@ describe("TurnsService.create", () => {
 		{
 			case: "the Fast row of the standard model runs",
 			locked: null,
-			picked: "deepseek/deepseek-v4.1-flash-1017-fast",
+			picked: "standard-fast",
 			refusal: null,
 			runsOn: "deepseek/deepseek-v4.1-flash-1017-fast",
 		},
@@ -768,11 +775,15 @@ describe("TurnsService.create", () => {
 	});
 
 	it.each([
-		["a picked model", "anthropic/claude-opus-5", null],
-		["the deploy default", undefined, null],
-		["the chat lock", undefined, "anthropic/claude-opus-5"],
-	])("denies %s that ops turned off before the hold", async (_label, model, locked) => {
-		const disabled = model ?? locked ?? DEFAULT_MODEL;
+		["a picked tier", "nuclear", null, "anthropic/claude-opus-5.5"],
+		["the deploy default", undefined, null, DEFAULT_MODEL],
+		[
+			"the chat lock",
+			undefined,
+			"anthropic/claude-opus-5",
+			"anthropic/claude-opus-5",
+		],
+	])("denies %s that ops turned off before the hold", async (_label, model, locked, disabled) => {
 		const { metering, service, turns } = setup(undefined, [disabled]);
 		turns.findLockedModelByChat.mockResolvedValue(locked);
 
@@ -790,29 +801,27 @@ describe("TurnsService.create", () => {
 		expect(turns.create).not.toHaveBeenCalled();
 	});
 
-	it("runs a priced model outside the plan list and stores it on the row", async () => {
-		// Only the business plan list holds Opus 5. This actor has no plan.
+	it("resolves a picked opaque tier and stores its real model on the row", async () => {
 		const { metering, service, turns } = setup();
 
 		const result = await service.create(SCOPE, "project-1", {
 			...BODY,
-			model: "anthropic/claude-opus-5",
+			model: "nuclear",
 		});
 
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
 			{ actorIsLimitExempt: true, actorUserId: "user-1" },
-			expect.objectContaining({ model: "anthropic/claude-opus-5" }),
+			expect.objectContaining({ model: "anthropic/claude-opus-5.5" }),
 		);
 		expect(turns.create).toHaveBeenCalledWith(
-			expect.objectContaining({ model: "anthropic/claude-opus-5" }),
+			expect.objectContaining({ model: "anthropic/claude-opus-5.5" }),
 		);
-		// Opus 5 outputs $25/MTok over Sonnet 5's $10/MTok: multiplier 2.5.
+		// Opus 5.5 outputs $20/MTok over Sonnet 5's $10/MTok: multiplier 2.
 		expect(result.estimate).toEqual({
 			basis: "fixed",
 			credits: 14,
-			modelId: "anthropic/claude-opus-5",
-			multiplier: 2.5,
+			multiplier: 2,
 		});
 	});
 
@@ -900,7 +909,6 @@ describe("TurnsService.create", () => {
 		expect(result.estimate).toEqual({
 			basis: "fixed",
 			credits: 14,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});

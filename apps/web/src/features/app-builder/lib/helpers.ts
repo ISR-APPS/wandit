@@ -3,11 +3,10 @@
  * panels of the More view and pick the open one. One picks the open
  * conversation. Five pairs store the open
  * state and the split layout of the chat column, the chat view of local dev,
- * the Expo Go username, and the model pick. One pair stores the thinking
- * pick, and one rule tells if the thinking control shows. Two pair a model
- * with its Fast variant for the model menu. Three serve the effort tiers of
- * the model slider: BUILDER_TIERS, visibleBuilderTiers, and builderTierOf.
- * One gives the cost ratio of a tier against Standard. One copies
+ * the Expo Go username, and the tier pick. One pair stores the thinking
+ * pick, and one rule tells if the thinking control shows. Helpers map opaque
+ * tier keys (`standard`, `nuclear-fast`, etc.) for the model slider and lock
+ * chip without holding raw provider model ids. One copies
  * text to the clipboard. One puts an app page path on the signed preview URL.
  * Two convert the spending limits between the Settings fields and the API.
  * One formats a USD amount of the chat cost. Three serve the Thème sheet:
@@ -20,16 +19,16 @@
  */
 
 import {
+	type BuilderModelKey,
 	type BuilderModelsResponse,
 	type BuilderThinking,
+	type BuilderTierId,
+	type BuilderTierOption,
 	builderThinkingSchema,
 	centiCreditsToCredits,
 	creditsToCentiCredits,
 	expoUsernameSchema,
-	type LlmModelPrice,
 	type ProjectChat,
-	STANDARD_MODEL_IDS,
-	TYPICAL_TURN_USAGE,
 	type UpdateProjectCostCapsRequest,
 	updateProjectCostCapsRequestSchema,
 } from "@wandit/contracts";
@@ -230,15 +229,15 @@ export function writeExpoUsername(expoUsername: string): void {
 }
 
 /**
- * Model of the next turn for a project, or for the next new project when
- * `projectId` is null. The stored pick wins when it is a listed tier model or
- * its Fast row, then the first listed tier. Undefined sends no model: the
+ * Tier key of the next turn for a project, or for the next new project when
+ * `projectId` is null. The stored pick wins when it matches a listed tier or
+ * its Fast variant, then the first listed tier. Undefined sends no key: the
  * server picks its default.
  */
 export function readBuilderModel(
 	projectId: string | null,
 	list: BuilderModelsResponse,
-): string | undefined {
+): BuilderModelKey | undefined {
 	let stored: string | null;
 	try {
 		stored = window.localStorage.getItem(
@@ -248,17 +247,10 @@ export function readBuilderModel(
 		// Private mode can block storage. The first tier then runs.
 		stored = null;
 	}
-	// The API refuses an id without a price row, so only a listed id is sent.
-	if (
-		stored !== null &&
-		list.models.some((model) => model.modelId === stored) &&
-		builderTierOf(list.models, stored) !== undefined
-	) {
+	if (stored !== null && isListedTierKey(list.tiers, stored)) {
 		return stored;
 	}
-	// Product rule: Standard is the base tier. `V2_DEFAULT_MODEL` on the server must name Standard too.
-	// A send with no model (no tier listed, list loading, or list failed) runs that server default.
-	return visibleBuilderTiers(list.models)[0]?.modelId;
+	return list.tiers[0]?.id;
 }
 
 /** Stores the model pick of a project, or of the next new project when `projectId` is null. A storage failure is not an error for the user. */
@@ -317,94 +309,55 @@ function pickStorageKey(prefix: string, projectId: string | null): string {
 	return `${prefix}${projectId ?? "new"}`;
 }
 
-// The Vercel AI Gateway names every Fast variant `<base id>-fast`, for example `openai/gpt-6.1-terra-fast`.
-const FAST_MODEL_ID_SUFFIX = "-fast";
+// Every Fast tier key appends `-fast` to its base tier id.
+const FAST_TIER_KEY_SUFFIX = "-fast";
 
-/**
- * Fast variant row of a listed model: the row `<modelId>-fast`, or undefined.
- * The model menu shows its lightning toggle only when this row exists.
- */
-export function fastModelOf(
-	models: readonly LlmModelPrice[],
-	modelId: string,
-): LlmModelPrice | undefined {
-	const fastModelId = `${modelId}${FAST_MODEL_ID_SUFFIX}`;
-	return models.find((model) => model.modelId === fastModelId);
+/** Builds the opaque model key for a tier and its Fast toggle. */
+export function tierKeyOf(
+	tierId: BuilderTierId,
+	isFast: boolean,
+): BuilderModelKey {
+	return isFast ? `${tierId}${FAST_TIER_KEY_SUFFIX}` : tierId;
 }
 
-/**
- * Base model id of a pick: `<X>` for `<X>-fast` when `<X>` is listed too, else
- * the pick. An orphan `-fast` row, for example `moonshotai/kimi-k3-fast`, is its
- * own base.
- */
-export function baseModelIdOf(
-	models: readonly LlmModelPrice[],
-	modelId: string,
-): string {
-	if (!modelId.endsWith(FAST_MODEL_ID_SUFFIX)) return modelId;
-	const baseModelId = modelId.slice(0, -FAST_MODEL_ID_SUFFIX.length);
-	return models.some((model) => model.modelId === baseModelId)
-		? baseModelId
-		: modelId;
+/** True when `modelKey` is the Fast variant of a tier. */
+export function isFastTierKey(modelKey: string): boolean {
+	return modelKey.endsWith(FAST_TIER_KEY_SUFFIX);
 }
 
-/** Key of an effort tier. It picks the i18n strings and the color of the tier. */
-export type BuilderTierId = "standard" | "high" | "max" | "nuclear";
-
-/** One stop of the model slider. */
-export type BuilderTier = {
-	id: BuilderTierId;
-	/** Gateway id of the base model, a row of `GET /api/v2/models`. Its `-fast` row, when listed, is the Fast mode. */
-	modelId: string;
-};
-
-/**
- * Stops of the model slider, from the cheapest to the strongest. Zack picks
- * the models. The server price table must list each one, or the tier hides.
- * The Standard stop is the first standard model of the contracts list.
- * A chat that ran on an old tier model keeps it: lib/model-labels.ts still names it.
- */
-export const BUILDER_TIERS: readonly BuilderTier[] = [
-	{ id: "standard", modelId: STANDARD_MODEL_IDS[0] },
-	{ id: "high", modelId: "openai/gpt-6.1-terra" },
-	{ id: "max", modelId: "google/gemini-4-neon" },
-	{ id: "nuclear", modelId: "anthropic/claude-opus-5.5" },
-];
-
-/** The tiers whose model the server lists, in slider order. The slider and the pick fallback read only these. */
-export function visibleBuilderTiers(
-	models: readonly LlmModelPrice[],
-): BuilderTier[] {
-	return BUILDER_TIERS.filter((tier) =>
-		models.some((model) => model.modelId === tier.modelId),
-	);
+/** True when `modelKey` is an active opaque tier key in `tiers`. */
+export function isListedTierKey(
+	tiers: readonly BuilderTierOption[],
+	modelKey: string,
+): modelKey is BuilderModelKey {
+	const tier = builderTierOf(tiers, modelKey);
+	if (tier === undefined) return false;
+	return isFastTierKey(modelKey) ? tier.hasFast : true;
 }
 
-/** Visible tier of a picked model id, the base row or its Fast row. Undefined for a model outside the tiers. */
+/** Active tier option matching `modelKey` (base or Fast), or undefined for legacy or unlisted keys. */
 export function builderTierOf(
-	models: readonly LlmModelPrice[],
-	modelId: string,
-): BuilderTier | undefined {
-	const baseModelId = baseModelIdOf(models, modelId);
-	return visibleBuilderTiers(models).find(
-		(tier) => tier.modelId === baseModelId,
-	);
+	tiers: readonly BuilderTierOption[],
+	modelKey: string,
+): BuilderTierOption | undefined {
+	const baseId = isFastTierKey(modelKey)
+		? modelKey.slice(0, -FAST_TIER_KEY_SUFFIX.length)
+		: modelKey;
+	return tiers.find((tier) => tier.id === baseId);
 }
 
 /**
- * True when the thinking control works for the model of the next turn,
+ * True when the thinking control works for the tier of the next turn,
  * and the page sends the thinking pick. False when the control shows disabled:
- * the list is not loaded, `modelId` is undefined, or the model has no tier.
+ * the list is not loaded, `modelKey` is undefined, or the tier has no thinking control.
  */
 export function hasThinkingControl(
-	models: readonly LlmModelPrice[] | undefined,
-	modelId: string | undefined,
+	tiers: readonly BuilderTierOption[] | undefined,
+	modelKey: string | undefined,
 ): boolean {
 	// Deep costs more credits, so a level goes out only when the user sees the control enabled.
-	if (models === undefined || modelId === undefined) return false;
-	const tier = builderTierOf(models, modelId);
-	// Product rule: Standard has no thinking control. Effort had no measured effect on its model.
-	return tier !== undefined && tier.id !== "standard";
+	if (tiers === undefined || modelKey === undefined) return false;
+	return builderTierOf(tiers, modelKey)?.hasThinking === true;
 }
 
 /**
@@ -412,77 +365,31 @@ export function hasThinkingControl(
  * dashboard call it. Undefined runs "balanced" on the server.
  */
 export function sentThinkingOf(
-	models: readonly LlmModelPrice[] | undefined,
-	modelId: string | undefined,
+	tiers: readonly BuilderTierOption[] | undefined,
+	modelKey: string | undefined,
 	thinking: BuilderThinking,
 ): BuilderThinking | undefined {
 	// Deep costs more credits, so the pick goes out only where the control shows it.
-	return hasThinkingControl(models, modelId) ? thinking : undefined;
+	return hasThinkingControl(tiers, modelKey) ? thinking : undefined;
 }
 
 /**
- * Model id the next send of a locked conversation carries. `isFast`
- * undefined keeps `lockedModelId`. True picks the Fast row of its tier, false
- * the tier model. A tier without a Fast row sends the tier model.
+ * Opaque tier key the next send of a locked conversation carries. `isFast`
+ * undefined keeps `lockedModelKey`. True picks the Fast key of its tier, false
+ * the base key. A tier without a Fast mode keeps the base key.
  */
 export function lockedTurnModelOf(
-	models: readonly LlmModelPrice[] | undefined,
-	lockedModelId: string,
+	tiers: readonly BuilderTierOption[] | undefined,
+	lockedModelKey: string,
 	isFast: boolean | undefined,
 ): string {
-	// Without the list no switch shows, so the conversation keeps its model.
-	if (models === undefined || isFast === undefined) return lockedModelId;
+	// Without the list no switch shows, so the conversation keeps its locked key.
+	if (tiers === undefined || isFast === undefined) return lockedModelKey;
 	// Product rule: a locked conversation keeps its tier, but Fast mode can change on each message.
-	const baseModelId = baseModelIdOf(models, lockedModelId);
-	if (!isFast) return baseModelId;
-	return fastModelOf(models, baseModelId)?.modelId ?? baseModelId;
-}
-
-// The ratio shows one decimal below this value and a whole number from it, so "≈ ×5.6" and "≈ ×17" stay short.
-const COST_RATIO_WHOLE_FROM = 10;
-
-/**
- * Cost of a typical turn (TYPICAL_TURN_USAGE) on `modelId`, divided by the
- * same cost on `baseModelId`. One decimal below 10, a whole number from 10.
- * Undefined when a row is not listed or the base costs nothing.
- */
-export function typicalTurnCostRatio(
-	models: readonly LlmModelPrice[],
-	modelId: string,
-	baseModelId: string,
-): number | undefined {
-	const price = models.find((model) => model.modelId === modelId);
-	const basePrice = models.find((model) => model.modelId === baseModelId);
-	if (price === undefined || basePrice === undefined) return undefined;
-	const baseCost = typicalTurnCostOf(basePrice);
-	if (baseCost === 0) return undefined;
-	const ratio = typicalTurnCostOf(price) / baseCost;
-	// The rounded value decides, so 9.96 shows as "10", not "10.0".
-	const tenths = Math.round(ratio * 10) / 10;
-	return tenths < COST_RATIO_WHOLE_FROM ? tenths : Math.round(ratio);
-}
-
-/**
- * Cost of one typical turn on a price row, in USD per million tokens times
- * tokens. Only ratios read it, so it skips the division by one million.
- * The long-context rule copies `priceUsdMicros` of the server price table.
- */
-function typicalTurnCostOf(price: LlmModelPrice): number {
-	const usage = TYPICAL_TURN_USAGE;
-	// The provider picks the rate from the whole prompt, cached tokens included.
-	const promptTokens =
-		usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
-	const rates =
-		price.longContext !== undefined &&
-		promptTokens > price.longContext.aboveTokens
-			? price.longContext
-			: price;
-	return (
-		usage.inputTokens * rates.inputUsdPerMTok +
-		usage.outputTokens * rates.outputUsdPerMTok +
-		usage.cacheReadTokens * rates.cacheReadUsdPerMTok +
-		usage.cacheWriteTokens * rates.cacheWriteUsdPerMTok
-	);
+	const tier = builderTierOf(tiers, lockedModelKey);
+	if (tier === undefined) return lockedModelKey;
+	if (!isFast) return tier.id;
+	return tier.hasFast ? tierKeyOf(tier.id, true) : tier.id;
 }
 
 /** 1 USD in the unit of the chat cost route. */

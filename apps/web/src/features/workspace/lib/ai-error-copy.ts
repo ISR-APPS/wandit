@@ -1,3 +1,9 @@
+/**
+ * Builds user-visible workspace chat and tool error copy from typed AI error data.
+ * Called by workspace chat components and tool parts; reads `aiErrorDataSchema` and i18n keys.
+ * Hides upstream AI vendor names while preserving user-connected external connector names.
+ */
+
 import { type AiErrorData, aiErrorDataSchema } from "@wandit/contracts";
 import { isApiClientError } from "@/lib/api-client";
 import type { TranslationKey, TranslationParams } from "@/lib/i18n";
@@ -142,20 +148,7 @@ function attributionFor(
 
 	if (error.kind === "connector_account") return null;
 
-	if (PROVIDER_KINDS.has(error.kind) && error.providerLabel?.trim()) {
-		if (error.source === "openrouter") {
-			return t("workspace.chat.aiError.attribution.viaOpenrouter", {
-				provider,
-			});
-		}
-
-		if (error.source === "gateway" || error.source.startsWith("provider:")) {
-			return t("workspace.chat.aiError.attribution.viaGateway", {
-				provider,
-			});
-		}
-	}
-
+	// Security: never expose upstream AI providers or gateway/router names in error cards.
 	return null;
 }
 
@@ -176,7 +169,13 @@ function aiErrorPresentation(
 	t: AiErrorTranslator,
 ): ChatErrorPresentation {
 	const providerFallback = t("workspace.chat.aiError.providerFallback");
-	const provider = error.providerLabel?.trim() || providerFallback;
+	// Security: only external user-connected tools keep their connector name; AI model vendors stay hidden.
+	const isConnector =
+		error.source === "higgsfield" || kickerGroup(error.kind) === "connector";
+	const provider =
+		isConnector && error.providerLabel?.trim()
+			? error.providerLabel.trim()
+			: providerFallback;
 	const text = messageText(error);
 	const params = {
 		connector: provider,

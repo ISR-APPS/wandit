@@ -1156,7 +1156,6 @@ describe("runBuilderTurn", () => {
 				cacheWriteTokens: 500,
 				credits: 2188,
 				inputTokens: 10_000,
-				modelId: MODEL,
 				outputTokens: 4_000,
 			},
 			status: "succeeded",
@@ -3124,7 +3123,6 @@ describe("runBuilderTurn", () => {
 			cacheWriteTokens: 500,
 			credits: 2188,
 			inputTokens: 10_000,
-			modelId: MODEL,
 			outputTokens: 4_000,
 		});
 	});
@@ -3145,9 +3143,9 @@ describe("runBuilderTurn", () => {
 			expect(settle.settlement.model).toBe("anthropic/claude-opus-5");
 		}
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
-		expect(done?.type === "done" && done.data.receipt).toMatchObject({
-			modelId: "anthropic/claude-opus-5",
-		});
+		expect(done?.type === "done" && done.data.receipt).not.toHaveProperty(
+			"modelId",
+		);
 	});
 
 	it("resumes the stored harness session instead of creating one", async () => {

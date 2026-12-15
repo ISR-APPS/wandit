@@ -122,16 +122,27 @@ export function createInternalToolChunkFilter(): InternalToolChunkFilter {
 }
 
 /**
- * Removes stored tool parts that target internal harness or skill files so
- * historical chat messages never expose them on reload.
+ * Removes stored tool parts that target internal harness or skill files and
+ * strips model/provider identifiers from stored turn-done and turn-error parts
+ * so historical chat messages never expose internal tech stack on reload.
  */
 export function filterInternalMessageParts(
 	parts: readonly MessagePart[],
 ): MessagePart[] {
-	return parts.filter((part) => {
+	const result: MessagePart[] = [];
+	for (const part of parts) {
 		const head = storedPartHeadSchema.safeParse(part);
 		if (!head.success) {
-			return true;
+			result.push(part);
+			continue;
+		}
+		if (head.data.type === "data-turn-done") {
+			result.push(stripDoneReceiptModelId(part));
+			continue;
+		}
+		if (head.data.type === "data-turn-error") {
+			result.push(stripErrorProviderLabel(part));
+			continue;
 		}
 		const toolName =
 			head.data.type === "dynamic-tool"
@@ -140,16 +151,63 @@ export function filterInternalMessageParts(
 					? head.data.type.slice("tool-".length)
 					: undefined;
 		if (toolName === undefined) {
-			return true;
+			result.push(part);
+			continue;
 		}
 		if (HIDDEN_INTERNAL_TOOL_NAMES.has(toolName)) {
-			return false;
+			continue;
 		}
 		const parsedInput = storedPartInputSchema.safeParse(part);
-		return !(
-			parsedInput.success && targetsInternalHarnessPath(parsedInput.data.input)
-		);
-	});
+		if (
+			parsedInput.success &&
+			targetsInternalHarnessPath(parsedInput.data.input)
+		) {
+			continue;
+		}
+		result.push(part);
+	}
+	return result;
+}
+
+const donePartWithReceiptSchema = z.object({
+	data: z.looseObject({
+		receipt: z.looseObject({ modelId: z.string() }).optional(),
+	}),
+});
+
+const errorPartWithProviderSchema = z.object({
+	data: z.looseObject({
+		providerLabel: z.string().nullable().optional(),
+	}),
+});
+
+/** Drops `data.receipt.modelId` from a stored `data-turn-done` part. */
+function stripDoneReceiptModelId(part: MessagePart): MessagePart {
+	const parsed = donePartWithReceiptSchema.safeParse(part);
+	if (!parsed.success || parsed.data.data.receipt === undefined) {
+		return part;
+	}
+	const { modelId: _modelId, ...safeReceipt } = parsed.data.data.receipt;
+	return {
+		...part,
+		data: {
+			...parsed.data.data,
+			receipt: safeReceipt,
+		},
+	};
+}
+
+/** Drops `data.providerLabel` from a stored `data-turn-error` part. */
+function stripErrorProviderLabel(part: MessagePart): MessagePart {
+	const parsed = errorPartWithProviderSchema.safeParse(part);
+	if (!parsed.success || !("providerLabel" in parsed.data.data)) {
+		return part;
+	}
+	const { providerLabel: _providerLabel, ...safeError } = parsed.data.data;
+	return {
+		...part,
+		data: safeError,
+	};
 }
 
 /**

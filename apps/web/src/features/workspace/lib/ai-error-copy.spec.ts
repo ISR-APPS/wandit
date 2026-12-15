@@ -74,10 +74,10 @@ describe("chatErrorPresentation", () => {
 		);
 
 		expect(copy.body).toBe(
-			"The content filter of Google stopped this generation. Change the prompt and try again.",
+			"The content filter of The AI provider stopped this generation. Change the prompt and try again.",
 		);
 		expect(copy.attribution).toBe(
-			"The content filter of Google stopped this generation. Reason given: faces",
+			"The content filter of The AI provider stopped this generation. Reason given: faces",
 		);
 		expect(copy.showRetry).toBe(false);
 	});

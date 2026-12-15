@@ -13,10 +13,21 @@ import { motion } from "motion/react";
 
 import { useDictionary } from "@/lib/i18n";
 
-/** The platform after `platform` in the order of `targetPlatforms`. The last one goes back to the first. */
+// Product rule: mobile app creation is coming soon, so the interactive token cycles only active platforms.
+const CREATABLE_TARGET_PLATFORMS: readonly TargetPlatform[] = [
+	"web",
+	"desktop",
+];
+
+/** The next active platform after `platform`. Skips coming-soon platforms like mobile. */
 export function nextTargetPlatform(platform: TargetPlatform): TargetPlatform {
-	const index = targetPlatforms.indexOf(platform);
-	return targetPlatforms[(index + 1) % targetPlatforms.length] ?? platform;
+	const index = CREATABLE_TARGET_PLATFORMS.indexOf(platform);
+	if (index < 0) return CREATABLE_TARGET_PLATFORMS[0] ?? "web";
+	return (
+		CREATABLE_TARGET_PLATFORMS[
+			(index + 1) % CREATABLE_TARGET_PLATFORMS.length
+		] ?? "web"
+	);
 }
 
 /** A button inside a heading or a sentence. The parent owns the platform state. */

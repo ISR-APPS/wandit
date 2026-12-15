@@ -45,7 +45,7 @@ describe("renderAiErrorSentence", () => {
 		],
 		[
 			"invalid_request",
-			"Anthropic did not accept this request. Try a shorter prompt or a different file.",
+			"The AI provider did not accept this request. Try a shorter prompt or a different file.",
 		],
 		[
 			"model_not_found",
@@ -65,13 +65,13 @@ describe("renderAiErrorSentence", () => {
 		],
 		[
 			"content_moderated",
-			"Anthropic declined this request because of its content rules. Change the prompt and try again.",
+			"The AI provider declined this request because of its content rules. Change the prompt and try again.",
 		],
 		[
 			"timeout",
 			"Our AI provider is experiencing high demand. Please try again in a few minutes.",
 		],
-		["network", "We cannot reach Anthropic. Please try again."],
+		["network", "We cannot reach The AI provider. Please try again."],
 		["cancelled", "This generation was stopped."],
 		["billing", "Not enough credits for this action."],
 		[
@@ -91,7 +91,7 @@ describe("renderAiErrorSentence", () => {
 				normalized("content_moderated", { moderationStage: "output" }),
 			),
 		).toBe(
-			"The content filter of Anthropic stopped this generation. Change the prompt and try again.",
+			"The content filter of The AI provider stopped this generation. Change the prompt and try again.",
 		);
 	});
 

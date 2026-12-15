@@ -2,10 +2,14 @@ import { llmModelPriceSchema } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
+	BUILDER_TIER_MODELS,
 	LLM_MODEL_CONTEXT_WINDOWS,
 	LLM_MODEL_PRICES,
+	listPublicBuilderTiers,
 	modelSupports1mContext,
 	priceUsdMicros,
+	resolvePublicBuilderModelId,
+	toPublicBuilderModelKey,
 } from "./llm-model-prices";
 
 describe("LLM_MODEL_PRICES", () => {
@@ -242,5 +246,59 @@ describe("priceUsdMicros", () => {
 				cacheWriteTokens: 0,
 			}),
 		).toBeNull();
+	});
+});
+
+describe("public builder tier mapping", () => {
+	it("maps raw gateway ids to opaque tier keys and hides retired ids behind legacy", () => {
+		expect(toPublicBuilderModelKey(null)).toBeNull();
+		expect(toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1017")).toBe(
+			"standard",
+		);
+		expect(
+			toPublicBuilderModelKey("deepseek/deepseek-v4.1-flash-1017-fast"),
+		).toBe("standard-fast");
+		expect(toPublicBuilderModelKey("anthropic/claude-opus-5.5")).toBe(
+			"nuclear",
+		);
+		expect(toPublicBuilderModelKey("anthropic/claude-opus-5.5-fast")).toBe(
+			"nuclear-fast",
+		);
+		expect(toPublicBuilderModelKey("anthropic/claude-opus-5")).toBe("legacy");
+	});
+
+	it("resolves opaque tier keys and rejects raw provider model ids", () => {
+		expect(resolvePublicBuilderModelId("standard")).toBe(
+			"deepseek/deepseek-v4.1-flash-1017",
+		);
+		expect(resolvePublicBuilderModelId("nuclear-fast")).toBe(
+			"anthropic/claude-opus-5.5-fast",
+		);
+		// Security: raw provider/model strings must never resolve.
+		expect(resolvePublicBuilderModelId("anthropic/claude-opus-5.5")).toBeNull();
+		expect(resolvePublicBuilderModelId("max-fast")).toBeNull();
+		expect(resolvePublicBuilderModelId("legacy")).toBeNull();
+	});
+
+	it("lists opaque tiers without disabled models or raw provider ids", () => {
+		const nuclearModel = BUILDER_TIER_MODELS.find(
+			(tier) => tier.id === "nuclear",
+		)?.modelId;
+		const payload = listPublicBuilderTiers(
+			nuclearModel ? [nuclearModel] : [],
+			"openai/gpt-6.1-terra",
+		);
+
+		expect(payload.defaultTier).toBe("high");
+		expect(payload.tiers.map((tier) => tier.id)).toEqual([
+			"standard",
+			"high",
+			"max",
+		]);
+		const serialized = JSON.stringify(payload);
+		expect(serialized).not.toContain("anthropic");
+		expect(serialized).not.toContain("openai");
+		expect(serialized).not.toContain("deepseek");
+		expect(serialized).not.toContain("google");
 	});
 });
