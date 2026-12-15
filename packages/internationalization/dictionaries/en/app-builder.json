@@ -333,7 +333,7 @@
 	},
 	"security": {
 		"title": "Security scan",
-		"checks": "The scan checks the access rules of your database, the packages of your app for known flaws, and your code. The code audit uses the open-source security-audit skill from Cloudflare.",
+		"checks": "The scan checks the access rules of your database, the packages of your app for known flaws, and your code.",
 		"credits": "A scan uses credits like a normal message.",
 		"noProof": "A scan finds common problems. No scan can prove that an app is fully secure.",
 		"run": "Run security scan",

@@ -10,7 +10,10 @@ import { mapMessageRow } from "../../../generation/infrastructure/mappers/chat-m
 import { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import type { ProjectScope } from "../../../projects/domain/project-scope";
 import { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
-import { toChatHistoryPage } from "../../domain/chat-history";
+import {
+	filterInternalMessageParts,
+	toChatHistoryPage,
+} from "../../domain/chat-history";
 import { BuilderTurnsRepository } from "../../infrastructure/persistence/builder-turns.repository";
 
 /** The paged history read of the V2 chat. */
@@ -69,7 +72,14 @@ export class ChatHistoryService {
 		const page = toChatHistoryPage(rows, query.limit);
 
 		return {
-			items: page.items.map(mapMessageRow),
+			items: page.items.map((row) => {
+				const mapped = mapMessageRow(row);
+				// Security: hide internal skill and harness-path tool parts on history reads too.
+				return {
+					...mapped,
+					parts: filterInternalMessageParts(mapped.parts),
+				};
+			}),
 			nextCursor: page.nextCursor,
 		};
 	}

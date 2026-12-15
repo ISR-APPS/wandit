@@ -84,6 +84,7 @@ import {
 	withThemeCardOptions,
 } from "../modules/app-builder/domain/app-theme-deal";
 import { isProjectComingUp } from "../modules/app-builder/domain/backend-lifecycle";
+import { createInternalToolChunkFilter } from "../modules/app-builder/domain/chat-history";
 import { llmModelPrice } from "../modules/app-builder/domain/llm-model-prices";
 import { PLAN_MODE_PROMPT } from "../modules/app-builder/domain/plan-mode";
 import type {
@@ -3084,6 +3085,8 @@ export async function runBuilderTurn(
 				: [];
 		// reasoning chunk id → the ms clock at its `reasoning-start`.
 		const reasoningStartedAt = new Map<string, number>();
+		// Security: drop internal skill and harness-path tool chunks before SSE or storage.
+		const filterInternalChunk = createInternalToolChunkFilter();
 		for await (const event of deps.harness.stream(session, turnInput)) {
 			if (event.type === "part") {
 				lastPartAt = deps.now();
@@ -3098,38 +3101,43 @@ export async function runBuilderTurn(
 				if (event.chunk.type === "text-delta") {
 					stamps.firstText ??= lastPartAt;
 				}
-				await writeChunk(event.chunk);
-				// useChat stops its read at an `error` chunk. The browser must
-				// first get the `data-turn-error` card that `failTurn` writes, so
-				// the raw harness error stays off the stream.
-				if (event.chunk.type !== "error") {
-					await writeEvent({
-						data: streamCopyOfChunk(event.chunk),
-						type: "part",
-					});
-				}
-				if (event.chunk.type === "reasoning-start") {
-					reasoningStartedAt.set(event.chunk.id, lastPartAt);
-				}
-				const startedAt =
-					event.chunk.type === "reasoning-end"
-						? reasoningStartedAt.get(event.chunk.id)
-						: undefined;
-				// The UI shows "Thought for Ns" on the block. No chunk carries a
-				// time, so the task stamps the duration as its own part. The
-				// chunk writer keeps it in the stored message too.
-				if (event.chunk.type === "reasoning-end" && startedAt !== undefined) {
-					const thought: UIMessageChunk = {
-						data: {
-							reasoningId: event.chunk.id,
-							// ms → whole seconds; a block under 0.5 s still shows 1 s.
-							seconds: Math.max(1, Math.round((lastPartAt - startedAt) / 1000)),
-						} satisfies TurnThoughtData,
-						id: `thought-${event.chunk.id}`,
-						type: "data-thought",
-					};
-					await writeChunk(thought);
-					await writeEvent({ data: thought, type: "part" });
+				for (const chunk of filterInternalChunk(event.chunk)) {
+					await writeChunk(chunk);
+					// useChat stops its read at an `error` chunk. The browser must
+					// first get the `data-turn-error` card that `failTurn` writes, so
+					// the raw harness error stays off the stream.
+					if (chunk.type !== "error") {
+						await writeEvent({
+							data: streamCopyOfChunk(chunk),
+							type: "part",
+						});
+					}
+					if (chunk.type === "reasoning-start") {
+						reasoningStartedAt.set(chunk.id, lastPartAt);
+					}
+					const startedAt =
+						chunk.type === "reasoning-end"
+							? reasoningStartedAt.get(chunk.id)
+							: undefined;
+					// The UI shows "Thought for Ns" on the block. No chunk carries a
+					// time, so the task stamps the duration as its own part. The
+					// chunk writer keeps it in the stored message too.
+					if (chunk.type === "reasoning-end" && startedAt !== undefined) {
+						const thought: UIMessageChunk = {
+							data: {
+								reasoningId: chunk.id,
+								// ms → whole seconds; a block under 0.5 s still shows 1 s.
+								seconds: Math.max(
+									1,
+									Math.round((lastPartAt - startedAt) / 1000),
+								),
+							} satisfies TurnThoughtData,
+							id: `thought-${chunk.id}`,
+							type: "data-thought",
+						};
+						await writeChunk(thought);
+						await writeEvent({ data: thought, type: "part" });
+					}
 				}
 				continue;
 			}
