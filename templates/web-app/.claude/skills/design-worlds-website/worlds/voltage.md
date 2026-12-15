@@ -69,15 +69,17 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - RHYTHM: section padding clamp(5rem, 12vh, 8.5rem); content grids cap 1200–1320px with clamp(1.25rem, 5vw, 4rem) side padding; scenes and claim bands may bleed full-width. Grounds alternate A/B per section.
 - MOBILE: the spine beam moves to 12–16px from the edge and content clears it; scenes recompose to portrait crops; glass panels stack with 16px gutters; the hero sign drops to clamp(2.6rem, 11vw, 4rem) and never wraps mid-word.
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs UMD)
-GOVERNING LAW: every hidden or unlit state is set via gsap.set (or a JS-applied class), never in CSS; gate all motion on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). CDN dead = the street fully lit and still.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: every hidden or unlit state is set via <Reveal> / JS state (or a JS-applied class), never in CSS; gate all motion on (!prefers-reduced-motion). Reduced motion = the street fully lit and still.
 - The personality is POWER-ON SURGES: elements do not fade in, they are SWITCHED ON — a flicker (2–3 opacity dips inside 0.35–0.5s: 1 → 0.25 → 1 → 0.5 → 1) then a glow ramp to steady over 0.4–0.7s. Structural content (paragraphs, cards) enters with autoAlpha + 20–28px rise on expo.out, 0.6–0.9s, staggers 70–120ms; only SIGNS and beams flicker. Flicker never exceeds 3 dips, never plays on elements larger than 25% of the viewport, and never loops.
 - THE SHOWPIECE — LA DÉCHARGE: one beam travels the page's spine on scrub (scaleY from the top, transform-origin top, scrub 0.8–1.2), a white-hot tip leading it; as the tip passes each section, that section's sign flickers from OFF to LIT (once, then it stays burning). The décharge ends at the closing CTA with everything alight. Route and beats are client-owned; the mechanism is law. This is the page's only scrub.
 - CONTINUOUS BUDGET: at most ONE ambient loop — a slow surge running a single beam (8–14s linear) or the hero pool breathing at ±4% opacity (6s sine). Never both.
 - HOVER — LE COURT-CIRCUIT: a 180ms micro-flicker (brightness 0.75 → 1.15 → 1) then the glow widens; transform stays at zero — voltage moves light, not position. Keyboard :focus-visible and touch active get the identical circuit.
 - REDUCED MOTION: no flicker, no scrub, no loops — every sign steady at full glow, the spine beam drawn complete, scenes at their most composed frame. The night, already on.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 1. Runtime generative Canvas/shader imagery — CINÉTIQUE's; VOLTAGE draws its night in CSS/SVG.
 2. Machine-telemetry voice (SYS.STATUS, FILE 001, coordinate captions) — CINÉTIQUE's; this world speaks showman French, not sensor poetry.
 3. Outline/stroked display type and difference-blend chrome — CINÉTIQUE's.

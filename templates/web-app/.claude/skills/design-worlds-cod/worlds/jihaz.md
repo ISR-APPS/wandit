@@ -205,7 +205,7 @@ Ceremony: entrances are 0.8s power1.out fades with 10px rises, staggered 90ms; t
 breathes at the pace of unwrapping. The ONE signature moment is the lid-lift on the offer
 chest — 0.9s, top-hinge rotation, once, never looping. Bows do not animate; lace does not
 move; nothing pulses. Reduced motion: everything visible, lid open, zero tweens. All motion
-gated per DEMO-LAWS (gsap + ScrollTrigger + no reduced-motion preference), gsap.set only for
+gated on `prefers-reduced-motion`, <Reveal> / JS state only for
 hiding, page fully readable without JavaScript.
 
 12. BAN LIST
@@ -254,3 +254,5 @@ stock-urgency, lottery-contest, comparison-table.
   form, faq, footer. Mood: small gift, full ceremony.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

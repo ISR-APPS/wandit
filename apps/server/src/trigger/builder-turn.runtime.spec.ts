@@ -2028,6 +2028,82 @@ describe("runBuilderTurn", () => {
 		expect(world.metering.refundCalls).toHaveLength(0);
 	});
 
+	it("classifies maxTurns as turn_limit, saves a wip commit, and marks canContinue", async () => {
+		const world = makeWorld();
+		world.harness.events = [
+			{
+				code: "harness_error",
+				message: "Reached maximum number of turns (100)",
+				retryable: false,
+				type: "error",
+			},
+		];
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		const failure = world.turns.failCalls[0]?.failure;
+		expect(failure?.failureCode).toBe("turn_limit");
+		expect(failure?.sentryEventId).toBeNull();
+		const events = world.stream.eventsOf(TURN_ID);
+		expect(events.find((event) => event.type === "error")?.data).toEqual(
+			expect.objectContaining({
+				canContinue: true,
+				code: "turn_limit",
+				retryable: true,
+			}),
+		);
+		expect(
+			world.commits.map((commit) => [commit.source, commit.summary]),
+		).toEqual([["wip", "Step limit"]]);
+	});
+
+	it("saves a wip commit and sets canContinue when a harness error occurs after tool work", async () => {
+		const world = makeWorld();
+		world.harness.events = [
+			{
+				chunk: {
+					input: { file_path: "src/app.tsx" },
+					toolCallId: "tc-1",
+					toolName: "Write",
+					type: "tool-input-available",
+				},
+				type: "part",
+			},
+			{
+				chunk: {
+					output: "ok",
+					toolCallId: "tc-1",
+					type: "tool-output-available",
+				},
+				type: "part",
+			},
+			{
+				code: "harness_error",
+				message: "API Error: Repeated 529 Overloaded errors.",
+				retryable: false,
+				statusCode: 529,
+				type: "error",
+			},
+		];
+		await world.lock.acquire(PROJECT_ID, TURN_ID, TURN_LOCK_TTL_MS);
+		const { controller, input } = makeInput();
+
+		await runBuilderTurn(world.deps, input, controller.signal);
+
+		expect(
+			world.commits.map((commit) => [commit.source, commit.summary]),
+		).toEqual([["wip", "Partial work"]]);
+		const events = world.stream.eventsOf(TURN_ID);
+		expect(events.find((event) => event.type === "error")?.data).toEqual(
+			expect.objectContaining({
+				canContinue: true,
+				code: "harness_error",
+			}),
+		);
+	});
+
 	it("fails a clean end with no visible text and no tool part as empty_reply", async () => {
 		const world = makeWorld();
 		// The model only thought, then sent a blank text block and stopped.

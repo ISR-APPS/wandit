@@ -72,7 +72,9 @@ NO CARDS. Capitale has rows, plates, bands and rules. The floating rounded card 
 - RHYTHM: section padding clamp(4rem, 9vh, 7.5rem) top and bottom; container max 1240px with 24px (mobile) / 40px (desktop) gutters; deep bands go edge to edge; a 1px hairline or a ground change separates every movement from the next. The hero is the one section that drops its right gutter so its plate can bleed: padding-left: max(gutter, (100% − 1240px)/2), padding-right: 0.
 
 ## Motion identity — BOARDROOM CADENCE
-Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states are set only by gsap.set — never in CSS. With JS dead the page is complete and readable.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate everything on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Hidden states are set only by <Reveal> / JS state — never in CSS. With JS dead the page is complete and readable.
 - ENTRANCES: y:24 → 0 with opacity, 0.7s power3.out, fired at "top 90%" (groups at "top 88%" with a 0.08s stagger). Nothing scales, nothing rotates, nothing overshoots (overshoot easings are banned wave-wide).
 - RULES: hairlines draw with scaleX 0 → 1 from the left, 0.6–0.9s power2.out, ~0.12s after their text.
 - COUNTERS: figures ramp from 0 to their value with the tween's progress, re-formatted French-style on every update (comma decimal, thin space, unit appended); the ramp is sequenced, never simultaneous.
@@ -81,7 +83,7 @@ Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers
 - REDUCED MOTION AND DEAD JS: no pin, no scrub, no tween. Counters print their final values, base rules are drawn (including the copper one — it is the CSS default state and the scrub merely animates INTO it), the spine reads filled, plates are in place. The still page must look composed, never blank.
 - FORBIDDEN MOTION: parallax on photographs, Ken-Burns zooms, marquees, letter-by-letter reveals, odometer digit rolls (that is FORME's), specular sweeps (ALLURE's), any bounce.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - PUPITRE's footnote system (superscript numerals + footnotes over a short rule), its thin-thick-thin Oxford frames, its wax-seal crest.
 - GRILLE's exposed page-wide column rules, its oversized red circle, its extreme flush-left-with-vast-right-void axis.
 - GAZETTE's justified broadsheet columns with rules, its halftone-dot imagery, its masthead furniture (dateline, edition number, jump lines).

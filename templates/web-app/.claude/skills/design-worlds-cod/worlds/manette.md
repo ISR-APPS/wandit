@@ -76,7 +76,7 @@ none — depth comes from panel tone steps, not shadow.
 
 The tics, precisely:
 - RGB conic sweep: a 2px border ring built from a conic-gradient (violet, cyan, magenta,
-  violet) rotating via a CSS custom-property angle animated by GSAP, wrapped around ONE key
+  violet) rotating via a CSS custom-property angle animated by CSS / <Reveal>, wrapped around ONE key
   element per viewport (hero frame, offer panel, or CTA). Rotation 6s linear loop default.
   Under reduced motion the sweep freezes at 30 degrees.
 - Chamfer panels: the cut-corner geometry above; the cut edges may carry a 1px violet seam on
@@ -277,3 +277,5 @@ full-bleeds; lens flares; dark-mode gray-on-gray body text below 65% ink.
   the offer plate ring is the page's only accelerating element.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

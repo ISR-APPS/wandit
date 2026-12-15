@@ -209,8 +209,7 @@ Measured. Entrances: opacity with 12px rise, 0.5s, power2.out, staggered 100ms; 
 settle in sequence. The ONE signature moment: the banker-lamp glow WARMS UP once over the
 offer — radial pool fading from nothing to full warmth in 1.1s, sine.inOut — as the offer
 enters. Nameplates arrive already engraved (no draw-on). No loops, no parallax, no
-overshoot, no typed text. Reduced motion: everything static, lamp already warm. All motion
-gated on gsap + ScrollTrigger; the page reads fully with JavaScript off.
+overshoot, no typed text. Reduced motion: everything static, lamp already warm. all motion respects prefers-reduced-motion; the page reads fully with JavaScript off.
 
 12. BAN LIST
 
@@ -256,3 +255,5 @@ countdown, stock-urgency, whatsapp-proof.
   day of a serious marque.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

@@ -222,8 +222,7 @@ Refused blocks:
 Panel snap: panels pop in at 0.25-0.3s expo.out with a 1° rotation settle; bubbles pop
 0.05s after their panel (scale 0.9 to 1); staggers 60ms. The signature: ONE speed-line
 burst flashes behind the product when the offer beat enters — lines scale out once, 0.4s,
-then hold. Counts count once. Nothing loops. All gated on gsap + ScrollTrigger + no
-reduced-motion; the page is a complete printed issue with JS off. Banned: overshoot
+then hold. Counts count once. Nothing loops. All gated on prefers-reduced-motion; the page is a complete printed issue with JS off. Banned: overshoot
 bounce, parallax, marquees, shake/wiggle loops, typewriter effects.
 
 12. BAN LIST
@@ -269,3 +268,5 @@ thinner than 2px, English onomatopoeia overload (two per page max).
   Burst: the payoff panel; the page's second shout bubble holds the bundle price.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

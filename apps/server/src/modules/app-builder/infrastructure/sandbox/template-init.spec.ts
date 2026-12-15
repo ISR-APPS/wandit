@@ -420,8 +420,11 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			),
 			"utf8",
 		);
+		const buildDenyBlock =
+			',\n\t\t\t"Bash(pnpm run build*)",\n\t\t\t"Bash(pnpm build*)",\n\t\t\t"Bash(vite build*)",\n\t\t\t"Bash(pnpm exec vite build*)",\n\t\t\t"Bash(npx vite build*)",\n\t\t\t"Bash(pnpm run smoke*)",\n\t\t\t"Bash(pnpm smoke*)"';
 		// The file of commit cca4e62c is the current file without these three lines,
-		// without the deny lines of the 4 theme files, and with matcher "*".
+		// without the deny lines of the 4 theme files, without the build/smoke denies,
+		// and with matcher "*".
 		const old = [
 			"theme.json",
 			"theme.ts",
@@ -438,6 +441,7 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 					'\t\t\t"Bash(git restore*)",\n\t\t\t"Bash(git stash*)",\n\t\t\t"Bash(git clean*)",\n',
 					"",
 				)
+				.replace(buildDenyBlock, "")
 				.replace(
 					'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
 					'"matcher": "*"',
@@ -482,10 +486,15 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			),
 			"utf8",
 		);
-		const oldSettings = currentSettings.replace(
-			'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
-			'"matcher": "*"',
-		);
+		const oldSettings = currentSettings
+			.replace(
+				',\n\t\t\t"Bash(pnpm run build*)",\n\t\t\t"Bash(pnpm build*)",\n\t\t\t"Bash(vite build*)",\n\t\t\t"Bash(pnpm exec vite build*)",\n\t\t\t"Bash(npx vite build*)",\n\t\t\t"Bash(pnpm run smoke*)",\n\t\t\t"Bash(pnpm smoke*)"',
+				"",
+			)
+			.replace(
+				'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
+				'"matcher": "*"',
+			);
 		const currentHook = await readFile(
 			resolve(
 				dirname(fileURLToPath(import.meta.url)),

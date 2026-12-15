@@ -85,8 +85,10 @@ No plate mixes recipes; three recipes minimum per page — six identical constru
 - Social proof is ONE static quote in the display face at clamp(1.3rem, 2.2vw, 1.9rem), lowercase, attributed in mono. No carousel.
 - Mobile: rows collapse to two lines (name + année, then rôle · portée in mono), min-height 76px, hairlines intact. No ledger becomes labelled paragraphs.
 
-## Motion identity — INDEX CASCADE (GSAP 3 + ScrollTrigger, CDN)
-Governing law: every hidden state is set by `gsap.set()`, NEVER in CSS. Gate the block on `(window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches)`. With JS dead the page is complete: rows visible, case band expanded, preview absent.
+## Motion identity — INDEX CASCADE (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Governing law: every hidden state is set by `<Reveal>`, NEVER in CSS. Gate the block on `(!matchMedia('(prefers-reduced-motion: reduce)').matches)`. With JS dead the page is complete: rows visible, case band expanded, preview absent.
 - Entrances: index rows arrive `x:-8, autoAlpha:0 → 0/1`, 0.5s power2.out, stagger 0.06s, top→bottom. Blocks (titles, ledgers, plates) use the same 0.5s power2.out with y ≤ 10px and stagger 0.08s. Hairlines draw `scaleX 0→1`, transform-origin left, 0.6s power2.out.
 - Hover/focus transitions: 160ms `cubic-bezier(0.2, 0.6, 0.2, 1)`. The floating preview follows the cursor by linear interpolation at 0.14 per frame — it must lag visibly; instant tracking kills the tic.
 - THE SHOWPIECE — inline row expansion (one per page). The section holds a MINI-INDEX: the open row on top, the remaining projects beneath as compact 72px ghost rows, so the expansion reads in context. On scrub: the arrow rotates 180°, the band grows 0 → its measured height, the ghosts fade with y+16 (0.05s stagger), the cover wipes in from x:-5% with `clip-path: inset(0 100% 0 0) → inset(0)`, then copy and ledger rows cascade (0.06s). Pinned on `min-width:1200px`, `end:"+=110%"`, `scrub: 0.8`. LAW: freeze the pinned stage in JS at its OPEN height (measured on `refreshInit`) with `overflow:hidden` — a stage that grows during the scrub tears the pin spacer and the next section slides under it. Below 1200px the band is simply expanded on entry — never pinned, ghosts dropped.
@@ -94,7 +96,7 @@ Governing law: every hidden state is set by `gsap.set()`, NEVER in CSS. Gate the
 - Banned motion: overshoot/back easings of any strength, bounce, blur transitions, parallax on type, scale entrances above 1.02, fade-up-from-20px as the only entrance.
 - Reduced motion: case band expanded, all rows visible, hairlines drawn; the preview still appears but DOCKS instantly (no lerp, no follow). The reduced page is a composed still, not a blank.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - MANIFESTE's words-as-layout at 15–25vw, its black/white inversion flips, its 8–16px underline slabs — STUDIO's inversions stay inside plates.
 - GRILLE's exposed page-wide column rules, its one oversized red circle, its extreme flush-left axis with vast right whitespace.
 - CINÉTIQUE's marquee strips, glyph-scramble decoder, difference-blend chrome and telemetry voice (SYS.STATUS, FILE 001) — our mono speaks bookkeeping, not machinery.

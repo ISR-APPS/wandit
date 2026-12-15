@@ -439,6 +439,9 @@ export const turnErrorDataSchema = z.object({
 	kind: aiErrorKindSchema.optional(),
 	// Display name of the provider, for example "Anthropic". Fills `{provider}` in the sentence.
 	providerLabel: z.string().nullable().optional(),
+	// True when the turn saved progress or ran tool steps before stopping.
+	// The UI then offers Continue to resume from the saved work instead of replaying the prompt.
+	canContinue: z.boolean().optional(),
 });
 
 /** Inferred from `turnErrorDataSchema`; `retryable` tells the UI whether a resend can help. */
@@ -457,6 +460,12 @@ export const DAILY_CAP_TURN_ERROR_CODE = "daily_cap";
  * shows its own sentence and no Retry, because only an admin can raise the limit.
  */
 export const MEMBER_LIMIT_TURN_ERROR_CODE = "member_limit";
+
+/**
+ * The `code` of a turn error when the builder harness hits its per-turn step limit.
+ * The runtime saves a wip commit, and the web offers Continue to finish the work.
+ */
+export const TURN_LIMIT_ERROR_CODE = "turn_limit";
 
 /**
  * Payload of a `done` envelope event and of the `data-turn-done` browser

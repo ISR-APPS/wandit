@@ -226,7 +226,7 @@ dots fading in behind. Buoys may tilt to upright on their step's entrance (0.3s)
 loops except nothing — Bahr holds still between waves. Banned motion: overshoot and elastic
 easings, continuous bobbing loops, parallax depth stacks, scroll-jacking, Ken-Burns drift.
 Under prefers-reduced-motion: all content visible and static, crests pre-rolled, buoys upright.
-All animation is gated on gsap + ScrollTrigger presence and never hides content in CSS.
+all motion respects prefers-reduced-motion and never hides content in CSS.
 
 12. BAN LIST
 
@@ -267,3 +267,5 @@ Refused blocks restated: lottery-contest, spec-table, press-badges.
   delivery-map, faq, trust-footer; Écho de Marée form. Mood: the full carload, one order.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

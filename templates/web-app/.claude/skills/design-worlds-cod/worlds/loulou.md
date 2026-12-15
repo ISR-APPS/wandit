@@ -213,7 +213,7 @@ rules fade in whole (never pearl-by-pearl — that is the gradation's privilege)
 signature moment: the pearl-gradation row rolls in pearl-by-pearl — each pearl scaling
 0.6 to 1 with 80ms stagger, once, on entry. Nacre sheen is static (no shimmer loops). No
 parallax, no overshoot, no Ken-Burns, no sway. Reduced motion: all static and complete.
-All motion gated on gsap + ScrollTrigger; the page reads fully without JavaScript.
+all motion respects prefers-reduced-motion; the page reads fully without JavaScript.
 
 12. BAN LIST
 
@@ -259,3 +259,5 @@ stock-urgency, spec-table, whatsapp-proof.
   wizard. Roll on the parure row itself. Mood: three generations at the counter.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

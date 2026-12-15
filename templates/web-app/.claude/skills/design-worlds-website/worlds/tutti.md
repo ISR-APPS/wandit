@@ -67,8 +67,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FIXED CLOSING: the RSVP — the form styled as a party invitation ("Save my spot" register) beside honest logistics (address, hours, a WhatsApp line), then the footer: ink slab, wordmark large in the display face with hue-colored words, a few confetti resting on the letters, capsule chip links with real hrefs (tel:, mailto:, wa.me, instagram), one honest legal line. No shadows die on ink — they stay, in hues.
 - FREE MIDDLE (compose 3–5 from the gestes, never two adjacent sections with the same layout): the totem grid · la fanfare · la piste · le podium · la tombola · the mandatory scrubbed showpiece. Section labels are numbered rotated chips ("01 — The styles").
 
-## Motion identity (GSAP 3 + ScrollTrigger, cdnjs UMD)
-GOVERNING LAW: confetti scatter-in — random-order staggers from the grid. Every hidden state is set via gsap.set, NEVER in CSS; gate the whole block on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). JS dead → the party stands fully assembled, every shape at rest, squiggles drawn.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: confetti scatter-in — random-order staggers from the grid. Every hidden state is set via <Reveal> / JS state, NEVER in CSS; gate the whole block on (!prefers-reduced-motion). JS dead → the party stands fully assembled, every shape at rest, squiggles drawn.
 - Ease register: power3.out for entrances, power2.out for supporting moves, power1.inOut for wipes, steps(2–4) only for pattern-swap flickers. NO back.*, NO elastic, NO bounce — overshoot is GUIMAUVE's exclusive. Durations 0.45–0.7s; nothing exceeds 0.9s except the marquee loop (22–32s linear) and the scrub.
 - THE SCATTER-IN (entrance law): confetti and cards pop from scale 0.4–0.6 with a random offset of ±20–40px and a rotation 18° off their rest angle, settling in 0.5–0.7s power3.out, stagger { each: 0.03–0.06, from: "random" } — the room fills like thrown confetti landing, never row by row. Text blocks rise 24–32px with 60–90ms staggers.
 - Squiggle underlines draw via strokeDashoffset (0.6–0.9s power2.out) on first view; zigzag dividers draw in 0.5s.

@@ -85,6 +85,8 @@ L'ART GRAVÉ (imagery system): every object the maison shows is constructed as a
   · LA PAGE DE GARDE — a near-empty 55–70vh pause: one whisper sentence in display, one small engraving, nothing else.
 
 ## Motion identity
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 Registry personality: line-drawing draw-on (strokeDashoffset). ORFÈVRE's motion is the burin's patience — lines appear at engraving speed, nothing arrives faster than a hand.
 - Easings: power2.out for entrances, power1.inOut for draws, sine.inOut for the edge sheen; scrub is linear. NOTHING uses back/elastic/bounce/steps.
 - Draw durations 0.9–2.6s (small glyphs at the fast end, centerpieces at the slow); entrance travel ≤ 24px (autoAlpha + y 14–24px); staggers 70–160ms; glints pop 0.4–0.6s power2.out from scale 0.3.
@@ -92,7 +94,7 @@ Registry personality: line-drawing draw-on (strokeDashoffset). ORFÈVRE's motion
 - Frames: the four filigree corners draw first (0.7–1s, 90ms stagger), then the hairlines, then the framed content reveals.
 - THE SHOWPIECE — LA GRAVURE: the maison's centerpiece engraves itself across a PINNED viewport (start "top top", end "+=260%", scrub 1): phase 1 silhouette paths draw (0–45%) and COMPLETE before any facet begins, phase 2 facet lines draw while the phase rail's active stage turns gold (45–78%), phase 3 glints pop one by one (78–100%), the caption fading in last; a stage rail (Le trait · Les facettes · Les éclats) tracks progress, each stage staying gold once its phase has begun. Exactly ONE pinned scrub per page. Below 900px the scene does not pin: the same timeline plays time-based (timeScale ~1.5) on entering the viewport.
 - Hovers: gold underline draws 0.4s; frame inner hairline brightens 40%→85%; button case fills. Identical states on :focus-visible; touch gets the settled state.
-- Reduced motion / dead CDN: the full tray — every engraving completely drawn, frames whole, labels at rest; hidden states only ever set by gsap.set, never in CSS. The edge sheen pauses.
+- Reduced motion / reduced motion: the full tray — every engraving completely drawn, frames whole, labels at rest; hidden states only ever set by <Reveal> / JS state, never in CSS. The edge sheen pauses.
 
 ## Orfèvre ban list (in addition to the global list)
 1. Photography in any form — letterboxed 21:9 crops, Ken-Burns scrubs, champagne metallic-foil small caps: GÉNÉRIQUE's language. ORFÈVRE never photographs and never gradient-fills text.

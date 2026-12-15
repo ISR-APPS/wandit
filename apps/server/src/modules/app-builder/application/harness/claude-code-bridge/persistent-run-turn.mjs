@@ -19,6 +19,38 @@ var liveQuery;
 /** Monotonic turn id across this bridge process; isolates late callbacks from newer turns. */
 var nextTurnId = 0;
 
+/**
+ * True when a Bash command invokes a production build or smoke run.
+ * Production builds belong to Publish and can stall a 2-vCPU builder sandbox.
+ */
+function isDisallowedBuildCommand(command) {
+	return /(?:^|[;&|(\n]\s*)(?:(?:pnpm(?:\s+(?:run|exec))?|npx|npm\s+run)\s+(?:vite\s+)?(?:build|smoke)|vite\s+build)(?=$|[\s;&|)\n])/i.test(
+		command,
+	);
+}
+
+/**
+ * True when a Bash command runs `agent-browser` for anything other than `close`.
+ * Availability checks (`command -v`) and shutdown (`close`) never count against the cap.
+ */
+function isCountedBrowserCommand(command) {
+	const segments = command.split(/&&|\|\||[;|\n]/);
+	for (const raw of segments) {
+		const trimmed = raw.trim();
+		const match =
+			/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)*agent-browser(?:\s+(.*))?$/.exec(trimmed);
+		if (!match) {
+			continue;
+		}
+		const rest = (match[1] ?? "").trim();
+		if (rest === "close" || rest.startsWith("close ")) {
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
+
 // biome-ignore lint/correctness/noUnusedVariables: the vendor bundle calls it after the splice.
 async function runTurn(start, turn) {
 	const key = queryKeyOf(start);
@@ -132,7 +164,10 @@ function openQuery(start, key, firstTurn) {
 		key,
 		state: createClaudeStreamEventState(),
 		turn: null,
+		turnBrowserCalls: 0,
 		turnId: 0,
+		turnToolSteps: 0,
+		wrapUpSent: false,
 	};
 	const emitForTurn = (expectedTurnId, event) => {
 		if (query.turn !== null && query.turnId === expectedTurnId) {
@@ -287,6 +322,73 @@ function openQuery(start, key, firstTurn) {
 		}
 		return rawQuestionPreToolUseHook(hookInput, toolUseID);
 	};
+	// Guardrails enforced inside the bridge so both existing and new projects get them.
+	// 8 browser calls leaves room for 1-2 smoke screenshots while stopping QA click loops.
+	const maxBrowserCallsPerTurn = 8;
+	const bashGuardPreToolUseHook = async (hookInput) => {
+		if (
+			query.turn === null ||
+			hookInput?.hook_event_name !== "PreToolUse" ||
+			hookInput?.tool_name !== "Bash"
+		) {
+			return {};
+		}
+		const command =
+			typeof hookInput.tool_input?.command === "string"
+				? hookInput.tool_input.command
+				: "";
+		if (isDisallowedBuildCommand(command)) {
+			return {
+				hookSpecificOutput: {
+					hookEventName: "PreToolUse",
+					permissionDecision: "deny",
+					permissionDecisionReason:
+						"Production builds (pnpm run build / vite build) are disabled during chat turns. Run pnpm run typecheck and pnpm run lint instead; Publish runs the production build.",
+				},
+			};
+		}
+		if (isCountedBrowserCommand(command)) {
+			query.turnBrowserCalls += 1;
+			if (query.turnBrowserCalls > maxBrowserCallsPerTurn) {
+				return {
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						permissionDecision: "deny",
+						permissionDecisionReason:
+							"Browser check limit reached for this turn. Run `agent-browser close` and finish your answer.",
+					},
+				};
+			}
+		}
+		return {};
+	};
+	// Warn 35 steps before the build cap (step 125 for 160 turns) so the agent has room for checks and summary.
+	const softWrapUpStep =
+		typeof start.maxTurns === "number"
+			? Math.max(70, start.maxTurns - 35)
+			: 125;
+	const stepBudgetPostToolUseHook = async () => {
+		if (query.turn === null) {
+			return {};
+		}
+		query.turnToolSteps += 1;
+		if (
+			typeof start.maxTurns === "number" &&
+			start.maxTurns >= 80 &&
+			!query.wrapUpSent &&
+			query.turnToolSteps >= softWrapUpStep
+		) {
+			query.wrapUpSent = true;
+			return {
+				hookSpecificOutput: {
+					additionalContext:
+						"Step budget notice: you are nearing the step limit for this turn. Stop adding new features or extra browser checks. Finish any in-progress files, run pnpm run typecheck and pnpm run lint, run agent-browser close if open, and summarize what is complete and what remains.",
+					hookEventName: "PostToolUse",
+				},
+			};
+		}
+		return {};
+	};
 	const resumeId = start.resumeSessionId ?? lastClaudeSessionId;
 	query.q = claudeSdk.query({
 		options: {
@@ -327,8 +429,10 @@ function openQuery(start, key, firstTurn) {
 						],
 					},
 				],
+				PostToolUse: [{ hooks: [stepBudgetPostToolUseHook] }],
 				PreToolUse: [
 					{ hooks: [questionPreToolUseHook], matcher: "AskUserQuestion" },
+					{ hooks: [bashGuardPreToolUseHook], matcher: "Bash" },
 				],
 			},
 			// The same continuation rule as the vendor driver: the exact
@@ -379,6 +483,9 @@ async function driveTurn(query, start, turn, allowReopen) {
 	const turnId = ++nextTurnId;
 	query.turn = turn;
 	query.turnId = turnId;
+	query.turnBrowserCalls = 0;
+	query.turnToolSteps = 0;
+	query.wrapUpSent = false;
 	query.state = createClaudeStreamEventState();
 	let emittedAny = false;
 	const emit = (event) => {
@@ -464,6 +571,19 @@ async function driveTurn(query, start, turn, allowReopen) {
 				continue;
 			}
 			if (turn.abortSignal.aborted) {
+				return;
+			}
+			if (msg.subtype === "error_max_turns") {
+				const detail =
+					(Array.isArray(msg.errors) ? msg.errors.join("\n") : msg.result) ||
+					"";
+				fail(
+					detail.includes("maximum number of turns")
+						? detail
+						: detail
+							? `Reached maximum number of turns: ${detail}`
+							: "Reached maximum number of turns",
+				);
 				return;
 			}
 			if (msg.subtype !== "success" || msg.is_error) {

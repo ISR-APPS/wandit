@@ -66,7 +66,7 @@ RTL rules: build with logical properties (margin-inline-start, padding-inline, i
 
 6. SIGNATURE ART & COMPONENTS
 
-The daylight beam (owned): implemented as an absolutely positioned gradient band behind hero content, overflow clipped by the section. On load, GSAP slides its background-position or translateX across once (1.6s, power2.inOut), then it rests. At section heads it is static, 25% opacity, and shorter. It is light falling into a room — it must never look like a spotlight or a glare sticker.
+The daylight beam (owned): implemented as an absolutely positioned gradient band behind hero content, overflow clipped by the section. On load, CSS / <Reveal> slides its background-position or translateX across once (1.6s, power2.inOut), then it rests. At section heads it is static, 25% opacity, and shorter. It is light falling into a room — it must never look like a spotlight or a glare sticker.
 Voice-note proof pills (owned): the proof block dressed as a stack of two to four voice messages. Each pill: play disc, waveform bars, duration, then "أم يوسف — باب الوادي" style attribution. Tapping toggles a fake played state (bars tint terracotta up to a stop point). These are theater, not audio — no sound ever ships.
 Gingham hem strips (owned): the fabric edge of the tablecloth. They divide major movements of the page — after the hero, before the offer, before the footer. Never as borders on cards, never vertical.
 Supporting cast: buttons are full-width terracotta slabs (min-height 54px, radius 12px, 700 weight label, subtle darkening on press — no lift, no glow). Chips are sand-tinted pills with 1px borders. Cards are #FFFDF8 with the 1px crumb border. Icons are 1.75px-stroke rounded-line icons in ink, never filled, never duotone. The wilaya select and inputs are 56px tall with visible labels above, terracotta focus ring 2px.
@@ -136,3 +136,5 @@ House temptations to resist: no "chaleureux" beige gradients over photos (light 
 - "Mat'am El Kbir" — home & kitchen. Story-hook hero opening on the table set for twelve; how-it-works-steps, unboxing-gallery, whatsapp-proof (two pills), price-anchor with family math, bundle trio flagged "الأكثر طلبا", order-steps, faq, trust-footer; three-small-steps wizard. Mood: feast logistics, calm hands.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

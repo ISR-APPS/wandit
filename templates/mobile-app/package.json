@@ -12,7 +12,7 @@
 		"web": "expo start --web --port 8081",
 		"export:web": "expo export --platform web",
 		"typecheck": "tsc --noEmit && node scripts/check-effects.mjs",
-		"lint": "biome check --error-on-warnings .",
+		"lint": "biome check --write --error-on-warnings .",
 		"allow-list": "node scripts/allow-list.mjs",
 		"pack": "node scripts/pack.mjs",
 		"smoke": "node scripts/smoke.mjs"

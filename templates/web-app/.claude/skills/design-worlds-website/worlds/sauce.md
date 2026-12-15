@@ -80,7 +80,9 @@ One photograph, one stack, six layers or fewer.
 - Ground rhythm: cream · cream-with-a-band · ACCENT · SUPPORT · cream · cream · ACCENT · ink. Never two accent fields adjacent, never more than two cream sections running without a photograph or a coloured plate.
 
 ## Motion identity — FLICK SERVE
-GOVERNING LAW: every hidden state is set in JS, NEVER in CSS. Gate the block on `(gsap && ScrollTrigger && !prefers-reduced-motion)`. With JS dead the page is complete: all type visible, the explode already exploded with its labels, every photograph lit.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GOVERNING LAW: every hidden state is set in JS, NEVER in CSS. Gate the block on `(CSS / <Reveal> && IntersectionObserver (<Reveal>) && !prefers-reduced-motion)`. With JS dead the page is complete: all type visible, the explode already exploded with its labels, every photograph lit.
 - Entrances: `x:±34px, opacity:0 → 0.35s power3.out`, stagger 0.055, trigger "top 88%". Direction ALTERNATES per group (`data-fx="l"` / `data-fx="r"`): the page serves left, then right, then left. Nothing moves on y, nothing fades up from 20px.
 - Photographs CUT IN: opacity 0 → 1, 0.3s power2.out at "top 92%". No scale, no Ken-Burns, no bloom — generique owns the photo scrub, eclat the 0.96 scale-bloom.
 - Exactly ONE scrubbed showpiece. No second scrub, no parallax, no marquee, no loop: with the page still, the page is still.

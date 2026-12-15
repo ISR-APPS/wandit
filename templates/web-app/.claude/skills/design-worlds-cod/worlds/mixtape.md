@@ -204,7 +204,7 @@ Tape roll: entrances slide 24-32px with 0.4s power2.out plus a 0.05s linear tail
 tape-drag). Reels: the signature — the hero cassette's two reels spin up once on load (0 to
 4s-linear loop for 2 turns, then stop; under reduced-motion they never move). Play-keys
 depress 2px on press with a 0.12s steps(2) clack. Counters count once. NO parallax, no
-glow pulses, no marquees, no overshoot. Dual-visibility law absolute: gsap.set only, page
+glow pulses, no marquees, no overshoot. Dual-visibility law absolute: <Reveal> / JS state only, page
 complete without JS.
 
 12. BAN LIST
@@ -251,3 +251,5 @@ contrast. Refused blocks restated: ingredients-infographic, size-guide, lottery-
   instead. Mood: waking up in 1994, on purpose.
 These show the range. NEVER copy one — remix their choices or invent a new variation in the
 same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

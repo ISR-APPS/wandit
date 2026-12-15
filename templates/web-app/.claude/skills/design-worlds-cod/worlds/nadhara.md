@@ -210,7 +210,7 @@ land row by row top to bottom (90ms stagger, part of standard entrance, not a si
 The ONE signature moment: the hero focus-pull — blur 8px to 0 with scale 1.02 to 1, 0.9s,
 power2.out, once. Variant-chip label sharpening is a 0.15s micro-transition, permitted.
 No loops, no parallax, no overshoot, no fog (telj's), no shine (rimel's). Reduced motion:
-hero sharp from the start, everything visible. All motion gated on gsap + ScrollTrigger;
+hero sharp from the start, everything visible. all motion respects prefers-reduced-motion;
 the page reads fully without JavaScript.
 
 12. BAN LIST
@@ -255,3 +255,5 @@ ingredients-infographic, delivery-map.
   trust-footer; Two Lenses wizard. Mood: the upgrade that clips on.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

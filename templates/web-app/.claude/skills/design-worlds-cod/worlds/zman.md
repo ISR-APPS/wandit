@@ -221,8 +221,7 @@ Poster press: entrances slide as whole slabs — 24 to 32px, 0.45s, firm ease-ou
 ribbon unfurls once (clip-path wipe along its curve, 0.9s) as the page opens. Band edges,
 paintings and chips never animate; suns fill once in ratings. Banned motion: parallax between
 painting layers, loops, overshoot, page-long scroll scrubbing, any Ken-Burns drift on
-paintings. Under prefers-reduced-motion: everything visible, ribbon pre-unfurled. All motion
-gated on gsap + ScrollTrigger; content never hidden in CSS.
+paintings. Under prefers-reduced-motion: everything visible, ribbon pre-unfurled. all motion respects prefers-reduced-motion; content never hidden in CSS.
 
 12. BAN LIST
 
@@ -263,3 +262,5 @@ Refused blocks restated: whatsapp-proof, video-testimonial, stock-urgency, spec-
   wizard. Mood: three posters, one welcome.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

@@ -206,7 +206,7 @@ spell), spec-table (the drama never reads a datasheet aloud).
 Drama fades: entrances 0.9s power1.out with 12px rises, staggered 120ms — scenes dissolve
 in, nothing snaps. Curtains and glows are static. The ONE signature moment: subtitle
 strips reveal line 1, then line 2 (0.5s apart), once per strip. Numbers settle once, no
-counting races. Reduced motion: all visible, no tweens. Gated per DEMO-LAWS; gsap.set
+counting races. Reduced motion: all visible, no tweens. Gated on `prefers-reduced-motion`; <Reveal> / JS state
 only for hiding; the season is fully readable with JavaScript off.
 
 12. BAN LIST
@@ -253,3 +253,5 @@ lottery-contest, stock-urgency, spec-table.
   narrowest, episodes counted ١ through ٥ across the majors only.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

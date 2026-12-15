@@ -733,7 +733,23 @@ describe("pre-tool-use hook", () => {
 
 	describe("allowed commands", () => {
 		it.each([
+			"pnpm run build",
 			"pnpm build",
+			"pnpm build 2>&1 | tail -20",
+			"git status && pnpm build",
+			"if pnpm build; then echo ok; fi",
+			"vite build",
+			"pnpm exec vite build",
+			"npx vite build",
+			"pnpm run smoke",
+			"pnpm smoke",
+		])("denies production build or smoke command: %s", (command) => {
+			expectDenied(bash(command));
+		});
+
+		it.each([
+			"pnpm run typecheck",
+			"pnpm run lint",
 			"pnpm install --frozen-lockfile",
 			"pnpm add react",
 			"pnpm add -D typescript",
@@ -743,11 +759,11 @@ describe("pre-tool-use hook", () => {
 			"npm test",
 			"npx tsc --noEmit",
 			"git commit -m x",
-			"git status && pnpm build",
+			"git status && pnpm run typecheck",
 			"echo x > src/out.txt",
 			"echo x > /tmp/log",
 			"ls > /dev/null 2>&1",
-			"pnpm build 2>&1 | tail -20",
+			"pnpm run typecheck 2>&1 | tail -20",
 			'grep -r "x" src',
 			"cp src/a.ts src/b.ts",
 			"cat .claude/settings.json",
@@ -756,7 +772,7 @@ describe("pre-tool-use hook", () => {
 			"tee /tmp/log",
 			"curl -sS https://registry.npmjs.org/react",
 			"node scripts/pack.mjs",
-			"if pnpm build; then echo ok; fi",
+			"if pnpm run typecheck; then echo ok; fi",
 			'git commit -m "fix config loading"',
 			"git add src/config.ts",
 			"git add vite.config.ts",

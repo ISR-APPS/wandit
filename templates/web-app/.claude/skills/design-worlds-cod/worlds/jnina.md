@@ -217,7 +217,7 @@ bottom, plus fade, 0.5s, sine.out, staggered 90ms; NO overshoot ever (a sprout d
 bounce). The ONE signature moment: a stake row sprouts in sequence — each stake's leaf
 unfolding (scale 0 to 1 at the stake tip) with 140ms stagger, once, on entry. Rim bands
 and packets arrive whole. No loops, no parallax, no sway. Reduced motion: everything
-static, leaves grown. All motion gated on gsap + ScrollTrigger; the page reads fully
+static, leaves grown. all motion respects prefers-reduced-motion; the page reads fully
 without JavaScript.
 
 12. BAN LIST
@@ -264,3 +264,5 @@ video-testimonial.
   order-steps. Mood: a deck of springs.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

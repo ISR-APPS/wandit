@@ -222,8 +222,8 @@ Refused blocks:
 Lunar drift: entrances are 1.2s sine fades with at most 10px rise; staggers 120ms;
 nothing ever pops. The signature: ONE moon-phase strip fills phase-by-phase (steps(n),
 0.15s per phase) when it first enters. The hero smoke thread draws upward once (1.6s,
-sine.inOut) on load. Facet frames and everything else stand still. All gated on gsap +
-ScrollTrigger + no reduced-motion; with JS off the moon strip shows its final phase and
+sine.inOut) on load. Facet frames and everything else stand still. All gated on CSS / <Reveal> +
+IntersectionObserver (<Reveal>) + no reduced-motion; with JS off the moon strip shows its final phase and
 the page is complete. Banned: pulsing, floating loops, parallax, glow ramps, star
 twinkle, rotation of any kind.
 
@@ -270,3 +270,5 @@ connected star patterns.
   twice, drawn once.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

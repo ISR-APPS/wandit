@@ -68,8 +68,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FIXED CLOSING (contact law): the boarding-pass form beside a practical column (adresse, téléphone, agrément, horaires) and one photo; then the wordmark footer crossed by the accent rule.
 - FREE MIDDLE — compose 3–5, never two adjacent alike in ground OR skeleton: (1) the DESTINATION GRID (geste LES TROIS DÉPARTS); (2) the SHOWPIECE strip or rail; (3) the DEEP DATA BAND; (4) the STEPS PANEL (geste LE VOLET); (5) the PROOF ROW — one static quote in the display serif with a square photo and three hairline numbers, the only social proof on the page; (6) the AIR BREAK (geste LA MARGE HAUTE).
 
-## Motion identity (GSAP 3 + ScrollTrigger, CDN; gate everything)
-GLIDE-OVER is the personality: long, level, unhurried movement, like watching a coast pass a window. Gate everything on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by gsap.set — never opacity:0 in CSS.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GLIDE-OVER is the personality: long, level, unhurried movement, like watching a coast pass a window. Gate everything on (!matchMedia('(prefers-reduced-motion: reduce)').matches). Every hidden state is set by <Reveal> / JS state — never opacity:0 in CSS.
 - Easings: power1.out for entrances (the long glide), power2.out for small furniture, sine.inOut for crossfades. 1.2–1.5s lifts, 0.5–0.7s chips and rows, 0.22s CSS hovers. Overshoot is banned wave-wide; nothing bounces, nothing snaps.
 - Entrances: y +28 → 0 with opacity, 1.4s, stagger 0.09. Headline lines rise from a 100% offset inside an overflow-hidden mask. EVERY accent rule — hero, mobile band, footer cross — enters by scaleX 0 → 1 from transformOrigin left over 1.1s power2.out: the line always draws BEFORE the content it divides.
 - Photo entrances: a clip-path WIPE — inset(0 0 100% 0) → inset(0 0 0% 0) over 1.4s power1.out (the window opening). NEVER a scale, NEVER a pan: Ken-Burns is another world's.
@@ -77,7 +79,7 @@ GLIDE-OVER is the personality: long, level, unhurried movement, like watching a 
 - Micro: chips stagger 0.06; data-matrix cells fade in on a left-to-right grid sweep of 0.012 per column (the year passing) — a fade, never a filling meter; the photo-brighten and underline-extend hovers of Signature art always carry keyboard parity.
 - Reduced motion: everything at its final composed state, the strip hand-scrollable — still, not blank.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - ATLAS's dotted travel route drawing itself, inked passport stamps and postmarks, topographic contours, compass rose — and beyond the tics: NO MAP OF ANY KIND, drawn, dotted or photographed from above with pins. Any rail HORIZON draws is a RULER, never a route: straight, horizontal, stop ticks and numbers only — no drawn path, no curve, no pins, no marker travelling along it. The moment a line acquires a destination it belongs to ATLAS.
 - PROMENADE's awning-stripe canopies, ceramic street plaques, citrus-slice and parasol motifs.
 - GENERIQUE's letterboxed 21:9 crops with hard black bars, Ken-Burns scrub, champagne foil small caps.

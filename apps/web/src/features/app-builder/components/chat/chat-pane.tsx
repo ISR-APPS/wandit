@@ -48,6 +48,7 @@ import {
 	MEMBER_LIMIT_TURN_ERROR_CODE,
 	type PreviewTarget,
 	type ProjectChat,
+	TURN_LIMIT_ERROR_CODE,
 	type TurnQuestionAnswer,
 	type TurnStreamPhase,
 } from "@wandit/contracts";
@@ -283,8 +284,10 @@ export function ChatPane({
 		!outOfCredits &&
 		otherBusyChatId === null &&
 		!isStarterTemplateApplying;
-	// Retry is a send too, so it locks on the same rule.
-	const retryInput = canSend ? retryInputOf(messages) : null;
+	// Retry or Continue is a send too, so it locks on the same rule.
+	const retryAction = canSend
+		? retryActionOf(messages, t("appBuilder.chat.continueMessage"))
+		: null;
 
 	// The tray shows the open questions of the last reply. A rejected answer
 	// removes its user bubble, so that reply stays the last reply and its questions stay open.
@@ -497,9 +500,12 @@ export function ChatPane({
 							onOpenSecrets={onOpenSecrets}
 							onOpenSecurityReport={onOpenSecurityReport}
 							onRetry={
-								message.id === lastMessageId && retryInput !== null
-									? () => onSend(retryInput)
+								message.id === lastMessageId && retryAction !== null
+									? () => onSend(retryAction.input)
 									: undefined
+							}
+							isContinueRetry={
+								message.id === lastMessageId && retryAction?.isContinue === true
 							}
 							// One active turn per project. The card stays clickable while a
 							// turn runs, so the pane drops a second send. A viewer cannot send.
@@ -727,24 +733,22 @@ function isSettledReply(message: BuilderMessage): boolean {
 }
 
 /**
- * The message that the Retry button of the last reply sends again, or null.
- * The last reply must hold an error, and the message before it must be the
- * user message of that turn. An approval answer has no user bubble, so its
- * failed reply gets no Retry. A stopped turn has no error: no Retry either.
- * The daily AI limit gets no Retry: a resend fails until 00:00 UTC. The
- * monthly member limit gets no Retry: a resend fails until an admin raises
- * the limit. A stop on no credits gets Retry only after a top-up: until then `canSend` hides
- * it, and the out-of-credits banner owns the upgrade action. A failed
- * security scan sends `mode: "security_scan"` again.
+ * The action that the Retry or Continue button of the last reply sends, or null.
+ * When the interrupted turn already saved progress or ran tool steps, returns
+ * `isContinue: true` so the next turn resumes from where it stopped instead of
+ * replaying the original prompt from scratch. When no progress was made, replays
+ * the preceding user message as a classic Retry.
+ * The daily AI limit and monthly member limit get no button. A stop on no
+ * credits gets Continue after a top-up (`canSend` hides it until then).
  */
-function retryInputOf(
+function retryActionOf(
 	messages: readonly BuilderMessage[],
-): SendBuilderMessageInput | null {
+	continueText: string,
+): { input: SendBuilderMessageInput; isContinue: boolean } | null {
 	const reply = messages.at(-1);
-	const userMessage = messages.at(-2);
-	if (reply?.role !== "assistant" || userMessage?.role !== "user") return null;
-	// Every other failure can be sent again, also a stop on a project credit
-	// cap: the agent then continues from the committed files.
+	if (reply?.role !== "assistant") return null;
+	// Every other failure can resume or retry, including a stop after a top-up
+	// or cap increase: the agent then continues from the committed wip files.
 	const error = reply.parts.find((part) => part.type === "data-error");
 	if (
 		error === undefined ||
@@ -753,19 +757,43 @@ function retryInputOf(
 	) {
 		return null;
 	}
+	const isContinue =
+		error.data.canContinue === true ||
+		error.data.code === "turn_timeout" ||
+		error.data.code === TURN_LIMIT_ERROR_CODE ||
+		reply.parts.some(isActivityPart);
+	if (isContinue) {
+		return {
+			isContinue: true,
+			input: {
+				text: continueText,
+				files: [],
+				// Preserve build or scan mode so Continue does not fall into Plan mode.
+				...(error.data.mode === "security_scan" || error.data.mode === "build"
+					? { mode: error.data.mode }
+					: {}),
+			},
+		};
+	}
+	const userMessage = messages.at(-2);
+	if (userMessage?.role !== "user") return null;
 	return {
-		text: userMessage.parts
-			.flatMap((part) => (part.type === "text" ? [part.text] : []))
-			.join("\n\n"),
-		files: userMessage.parts.filter(
-			(part): part is FileUIPart => part.type === "file",
-		),
-		// The @-tag goes again too, so a failed clone retries as a clone.
-		action: userMessage.parts.find((part) => part.type === "data-action")?.data,
-		// A failed scan retries as a scan. With no mode, the toggle makes it a
-		// build turn with write tools. Other modes keep the toggle: a build approves an open plan.
-		...(error.data.mode === "security_scan"
-			? { mode: "security_scan" as const }
-			: {}),
+		isContinue: false,
+		input: {
+			text: userMessage.parts
+				.flatMap((part) => (part.type === "text" ? [part.text] : []))
+				.join("\n\n"),
+			files: userMessage.parts.filter(
+				(part): part is FileUIPart => part.type === "file",
+			),
+			// The @-tag goes again too, so a failed clone retries as a clone.
+			action: userMessage.parts.find((part) => part.type === "data-action")
+				?.data,
+			// A failed scan retries as a scan. With no mode, the toggle makes it a
+			// build turn with write tools. Other modes keep the toggle: a build approves an open plan.
+			...(error.data.mode === "security_scan"
+				? { mode: "security_scan" as const }
+				: {}),
+		},
 	};
 }

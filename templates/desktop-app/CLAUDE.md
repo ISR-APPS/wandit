@@ -336,6 +336,7 @@ vite-plugins/          host files: dev-only source tags for click-to-edit
   Never use `pl-`, `pr-`, `ml-`, `mr-`, `left-`, `right-`, `text-left`, `text-right`.
   Then Arabic works without a rewrite.
 - Arabic: `config.ts` gives `dir="rtl"`. Directional icons get `rtl:rotate-180`. Arabic text uses no italics.
+- Algerian Darija: load the `darijadz` skill ONLY when the user writes in Arabic or Darija (or asks for Algerian Darija copy). Never load it for non-Arabic requests.
 - User-generated content renders with `dir="auto"`.
 
 ## Ask the user

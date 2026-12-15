@@ -77,7 +77,9 @@ Photography is LAW: this world's imagery is warm lifestyle clinic photography, g
   · LA PAROLE — ONE pull-quote from a patient or the practitioner, serif at 1.6–2.2rem, tiny photo beside — never a carousel.
 
 ## Motion identity (bloom drift)
-GSAP 3.12.x + ScrollTrigger, gated on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). Hidden states set ONLY via gsap.set — CSS never hides; the page reads complete with JS dead.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+CSS / <Reveal> 3.12.x + IntersectionObserver (<Reveal>), gated on (!prefers-reduced-motion). Hidden states set ONLY via <Reveal> / JS state — CSS never hides; the page reads complete with JS dead.
 - EASING: sine.inOut for drifts, power1.out–power2.out for blooms. NOTHING snaps, nothing bounces — back.out and any overshoot are GUIMAUVE's; hard cuts are MANIFESTE's.
 - ENTRANCES: gentle scale-blooms from 0.96 + fade, 1.2–1.6s, staggers 120–180ms; translation budget max 24px. Sections bloom as composed groups (photo first, then claim, then badges), not element-by-element rain.
 - THE DRIFT: orbit photos and floating photos ride continuous sine parallax, amplitude 8–20px, period 6–10s, each element phase-offset by 0.8–1.5s so no two move together. The drift is idle-state life, not scroll-driven.
@@ -86,7 +88,7 @@ GSAP 3.12.x + ScrollTrigger, gated on (window.gsap && window.ScrollTrigger && !p
 - REDUCED MOTION: the orbit holds its most composed frame, badges and photos visible, no pin, no drift — a still page that looks art-directed, never blank.
 - Mobile: no pinning; the orbit becomes a composed cluster (claim + 3 photos) with drift only; blooms shorten to 0.9–1.1s.
 
-## Ban list (the global ban list applies; these are ÉCLAT-specific)
+## Ban list
 1. Boxed drop caps, double-filet rules, and the italic accent word inside a roman headline — VELIN's tics.
 2. Arch geometry (arch frames, arch pills), plaster grain overlays, and brass hairlines in the #A87E3F–#B08D57 register — MATIÈRE's tics.
 3. Letterboxed 21:9 crops with black bars, champagne-foil small caps, Ken-Burns scrubs, and ANY dark ground — GENERIQUE's tics; ÉCLAT has no night section.

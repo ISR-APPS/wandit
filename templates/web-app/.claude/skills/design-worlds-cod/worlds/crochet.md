@@ -209,7 +209,7 @@ row stays on the hook. Entrances rise 16px with 0.5s sine.out, gentle 80ms stagg
 moment: the yarn-loop border KNITS across the offer card once (clip-path wipe left-to-right,
 1.1s, sine.inOut — reads as loops appearing). Wool balls pop in with a 3° roll settle.
 Granny squares fade with a tiny scale from 0.97. NO loops, no bounce, no overshoot, no
-parallax; under prefers-reduced-motion everything is static and complete. gsap.set only —
+parallax; under prefers-reduced-motion everything is static and complete. <Reveal> / JS state only —
 the page reads perfectly without JS.
 
 12. BAN LIST
@@ -257,3 +257,5 @@ comparison-table.
   wrapped against December.
 These show the range. NEVER copy one — remix their choices or invent a new variation in the
 same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

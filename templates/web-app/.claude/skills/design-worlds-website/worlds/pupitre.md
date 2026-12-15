@@ -66,8 +66,10 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE (compose 3–5, never two adjacent alike): le programme réglé (numbered syllabus list with hairline rows + sticky marginalia) · le cursus gravé (the pinned diagram showpiece) · l'épigraphe (the one oxblood inversion, cited and footnoted) · les fiches (offset grid of plates with framed initials) · l'attestation (display-scale statistics with methodology footnotes + the slate rule) · le barème (the finely set table with its bourse footnote).
 - Vertical rhythm: section padding clamp(4.5rem,10vh,7.5rem) top and bottom; container max 1180px with clamp(1.25rem,4vw,3rem) side padding; text columns cap at 62–70ch.
 
-## Motion identity (GSAP 3 + ScrollTrigger, cdnjs UMD)
-PAGE-SETTLE: elements settle onto the paper like sheets laid down — gentle y (14–22px) and LONG fades. Gate every animation on (window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches); all hidden states set by gsap.set, NEVER in CSS — the dead-CDN page is complete and fully readable.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+PAGE-SETTLE: elements settle onto the paper like sheets laid down — gentle y (14–22px) and LONG fades. Gate every animation on (!matchMedia('(prefers-reduced-motion: reduce)').matches); all hidden states set by <Reveal> / JS state, NEVER in CSS — the reduced motion page is complete and fully readable.
 - Easings: power2.out for settles, power1.inOut for rule draws; durations 0.9–1.4s; staggers 90–140ms. NOTHING bounces, overshoots, scales up or parallaxes.
 - Rules DRAW: scaleX 0→1 from the left (Oxford stubs 0.8–1.1s); the trunk of a diagram draws scaleY from the top.
 - FOOTNOTES SETTLE LAST: each section's footnote block waits +0.25s after the section's main settle — the apparatus signs the page.
@@ -75,7 +77,7 @@ PAGE-SETTLE: elements settle onto the paper like sheets laid down — gentle y (
 - HOVERS: link underlines thicken 1px→2px (0.2s), buttons deepen fill (0.25s), plates lift NOTHING — no translate, no shadow. Keyboard and touch get identical states.
 - REDUCED MOTION: everything composed and legible, the diagram fully engraved, zero movement.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 - The boxed drop cap with folio, the italic accent word in a headline, and thin+thick double-filet pairs — that is VELIN's language; PUPITRE rules are triple thin-thick-thin and its emphasis is small caps.
 - Arabesque ornament frames, eight-point star glyphs, illuminated medallion-and-gilded-rule openers — DIWAN's language.
 - Masthead furniture (datelines, edition numbers, jump lines), halftone-dot imagery, justified broadsheet columns — GAZETTE's language.

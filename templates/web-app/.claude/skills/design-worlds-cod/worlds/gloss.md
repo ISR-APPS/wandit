@@ -126,7 +126,7 @@ Refused blocks:
 
 11. MOTION IDENTITY
 
-Showtime ignition. Entrances: opacity + y:20, power3.out, 0.3s, staggered 0.06s. The signature moment — once per page: the hero bulb frame ignites bulb-by-bulb on load (each bulb a 3-frame steps() flicker, 80ms apart, then held). Panel bulb rails ignite when their panel enters view (same flicker, no re-trigger). Stat numbers count up once, 0.6s. Smear selection swaps outline instantly (no tween). NOTHING overshoots — no back.out, no elastic; nothing sweeps across imagery (the shine sweep belongs to Rimel). Continuous motion is limited to a barely-visible 4s glow breathing on the primary CTA. All motion gated on gsap + ScrollTrigger + no prefers-reduced-motion; reduced-motion shows every bulb lit, everything visible.
+Showtime ignition. Entrances: opacity + y:20, power3.out, 0.3s, staggered 0.06s. The signature moment — once per page: the hero bulb frame ignites bulb-by-bulb on load (each bulb a 3-frame steps() flicker, 80ms apart, then held). Panel bulb rails ignite when their panel enters view (same flicker, no re-trigger). Stat numbers count up once, 0.6s. Smear selection swaps outline instantly (no tween). NOTHING overshoots — no back.out, no elastic; nothing sweeps across imagery (the shine sweep belongs to Rimel). Continuous motion is limited to a barely-visible 4s glow breathing on the primary CTA. all motion respects prefers-reduced-motion; reduced-motion shows every bulb lit, everything visible.
 
 12. BAN LIST
 
@@ -142,3 +142,5 @@ Generic slop: purple-blue gradients, glassmorphism, emoji as design, Poppins-eve
 - "عنابي" (Annabi) — beauty & cosmetics, a single-shade icon lipstick. Showtime Offer Card hero; problem-free sprint: photo-reviews, stats-band, stock-urgency, price-anchor, order-steps, faq, trust-footer; Three-Mirror Wizard opened at step 2 (shade fixed). Mood: the classic that needs no menu. Emphasis: one shade, one smear, held like a signature.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

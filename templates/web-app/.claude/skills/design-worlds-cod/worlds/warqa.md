@@ -207,7 +207,7 @@ Paper theater: entrances slide layers by 2-6px with 0.5s sine.out (sheets settli
 table), staggered by depth — pale first, kraft last. The ONE signature moment: the offer
 card's lifted corner folds open once (rotateX at the corner, 0.6s) revealing the price
 line beneath; static-open under reduced motion. Tabs fold with a 0.3s flap when selected.
-Nothing loops, nothing bounces (overshoot banned). Gated per DEMO-LAWS; gsap.set only for
+Nothing loops, nothing bounces (overshoot banned). Gated on `prefers-reduced-motion`; <Reveal> / JS state only for
 hiding; the book reads perfectly with JavaScript off.
 
 12. BAN LIST
@@ -255,3 +255,5 @@ Refused blocks restated: countdown, whatsapp-proof, video-testimonial.
   the form, and the fold-lift revealing "وصفة العايلة محفوظة" under the offer corner.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

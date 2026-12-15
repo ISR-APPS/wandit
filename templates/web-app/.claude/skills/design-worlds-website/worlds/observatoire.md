@@ -70,8 +70,10 @@ COMPONENTS:
 - FIXED CLOSING: le registre des nuits (spec above) beside the practical facts (address, phone, season, access as hairline rows with tabular numerals); then the footer as LA DERNIÈRE OBSERVATION: the horizon silhouette closes the page, the wordmark at clamp(2.2rem,6vw,4.5rem) above it, one final caption giving the place's REAL coordinates in small caps (30° 55′ N · 2° 02′ O — Taghit register), small print 12px at 55% moonlight.
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: la carte du ciel (the pinned showpiece) · les fiches d'observation (offer cards, offset columns) · l'orbite (an orbital diagram framing one center) · l'éphéméride (the night hour by hour) · le lever de lune (the one zenith-deep band) · la magnitude (statement numerals row).
 
-## Motion identity (GSAP 3 + ScrollTrigger via cdnjs; CDN dead → a complete, fully-charted sky)
-THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every animation on (window.gsap && window.ScrollTrigger && !prefers-reduced-motion). The markup always contains the FINISHED chart — constellations connected, labels placed, bodies resting; JS winds it back, then charts it again.
+## Motion identity (CSS transitions + <Reveal> from ~/shared/ui/reveal; native scroll — no external motion library)
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+THE LAW: hidden states exist only via <Reveal> / JS state — never in CSS. Gate every animation on (!prefers-reduced-motion). The markup always contains the FINISHED chart — constellations connected, labels placed, bodies resting; JS winds it back, then charts it again.
 - PERSONALITY: STELLAR DRIFT + CONSTELLATION CONNECT. Two speeds exist: the GEOLOGIC (loops — orbital bodies 24–48s linear, twinkle 3–6s sine at ±0.25 opacity on 6–10 stars, trail arcs 120–240s linear) and the OBSERVED (entrances — slow fades with 12–20px rises, 1–1.2s, power1.out, staggers 120–180ms). Nothing between: no mid-tempo bounces, no snappy reveals. Entrance sequences OVERLAP, never queue: type begins rising ≤0.3s after its trigger while the starfield is still resolving (per-star field staggers ≤8ms), and a hero or chart is fully charted — labels inked — within 3–4.5s. A viewport left empty while beats wait in line is a failure.
 - CONSTELLATION CONNECT: hairlines draw dot-to-dot via strokeDashoffset, sequentially — one segment completes before the next begins (0.3–0.5s each in entrance timelines; arc-length fractions in scrubs); the reached star's ring scales 0.6→1 as the line arrives; the label fades in last.
 - THE SHOWPIECE (exactly one per page, scrubbed): LA CARTE DU CIEL — a full-bleed sky pinned 250–320vh, scrub 1. Beats: the starfield resolves first (staggered opacity); then each constellation connects dot-to-dot in sequence; as each figure completes, its label inks in and the content it names reveals in a fiche panel. Desktop ≥900px: pin + scrub. Below 900px: no pin — each constellation connects as it enters view, fiches stacked beneath the sky.
@@ -80,7 +82,7 @@ THE LAW: hidden states exist only via gsap.set — never in CSS. Gate every anim
 - HOVERS: named stars pulse their ring once (scale 1→1.5, fade, 0.6s); links underline with a 1px starlight hairline sliding in 250ms; cards brighten borders. All 200–300ms, keyboard and touch parity always.
 - REDUCED MOTION: the page is the finished atlas — every constellation connected, bodies resting at their apogee ticks, the moon risen. A composed plate, not a blank.
 
-## Ban list (the global ban list applies; in addition)
+## Ban list
 1. Neon-tube glow, multi-layer text-shadow, electric beams, glowing-border glass panels, backdrop-blur — VOLTAGE's electricity. One blurred bloom collapses this world.
 2. Chrome orbit rings, lens-flare sparkles, glossy orbs, metallic bevels — AN2000's gloss. These orbits are dashed, labeled with periods, and carry a moving body: science, never decoration.
 3. Land cartography — contour grounds, passport stamps, dotted travel routes with traveling markers, compass roses — ATLAS's territory. These lines connect stars, never draw a journey across land.

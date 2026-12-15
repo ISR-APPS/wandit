@@ -219,8 +219,7 @@ Spring clean: entrances rise 16px with fade, 0.35s power2.out, staggers 70ms. Th
 rail glides with momentum (native scroll, no hijack). Signature moment: in the hero
 headline, the Arabic words settle first and the violet Latin word slides in LAST (0.3s,
 from the logical end side) — the code-switch lands like a wink, once. Ribbon digits tick
-by opacity swap. Selected states transition 0.2s. All gated on gsap + ScrollTrigger + no
-reduced-motion; page complete with JS off. Banned: overshoot, parallax, marquees, card
+by opacity swap. Selected states transition 0.2s. All gated on prefers-reduced-motion; page complete with JS off. Banned: overshoot, parallax, marquees, card
 tilts on scroll, continuous loops of any kind.
 
 12. BAN LIST
@@ -266,3 +265,5 @@ more than one countdown, badge clutter, English words beyond the single code-swi
   "WIFI"; the rail is absent and the lilac panels carry the calm.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

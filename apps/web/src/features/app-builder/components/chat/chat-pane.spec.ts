@@ -325,6 +325,41 @@ describe("ChatPane", () => {
 		});
 	});
 
+	it("shows Continue and resumes saved work instead of replaying the original prompt", () => {
+		const { onSend } = renderPane({
+			messages: [
+				{
+					id: "u1",
+					role: "user",
+					parts: [{ type: "text", text: "Build a full CRM" }],
+				},
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{
+							type: "data-error",
+							id: "e1",
+							data: {
+								canContinue: true,
+								code: "turn_limit",
+								message: "Step limit",
+								mode: "build",
+								retryable: true,
+							},
+						},
+					],
+				},
+			],
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onSend).toHaveBeenCalledWith({
+			text: "Continue from where you stopped.",
+			files: [],
+			mode: "build",
+		});
+	});
+
 	it("locks the composer while the chat id is unknown", () => {
 		renderPane({ isReady: false });
 		const textarea = screen.getByRole("textbox");

@@ -208,8 +208,8 @@ implied, never counted), comparison-table (a house never names rivals), before-a
 Warm settle: entrances 1s power1.out fades with 10px rises, staggered 120ms; the room
 breathes slowly. Blooms and watermarks are static. The ONE signature moment: the note
 pyramid assembles tier-by-tier — base, heart, top — 0.4s each, once, on entry. Numbers
-settle once. Reduced motion: everything visible, pyramid complete. Gated per DEMO-LAWS;
-gsap.set only for hiding; the chamber reads fully with JavaScript off.
+settle once. Reduced motion: everything visible, pyramid complete. Gated on `prefers-reduced-motion`;
+<Reveal> / JS state only for hiding; the chamber reads fully with JavaScript off.
 
 12. BAN LIST
 
@@ -257,3 +257,5 @@ comparison-table, before-after.
   a three-line provenance note on brass rules.
 
 These show the range. NEVER copy one — remix their choices or invent a new variation in the same spirit.
+
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.

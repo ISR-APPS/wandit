@@ -86,15 +86,17 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - Rhythm inside a section: head → `clamp(40px,5vw,72px)` → body grid. Nothing is centred but the reply card.
 
 ## Motion identity — VEIL LIFT
-Gate everything on `(window.gsap && window.ScrollTrigger && !matchMedia('(prefers-reduced-motion: reduce)').matches)`. NEVER hide anything in CSS — only `gsap.set()` hides. With the CDN dead the page is composed: every rule drawn, every field visible, petals in a believable scatter.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+Gate everything on `(!matchMedia('(prefers-reduced-motion: reduce)').matches)`. NEVER hide anything in CSS — only `<Reveal>` hides. With JS off or reduced motion the page is composed: every rule drawn, every field visible, petals in a believable scatter.
 - ENTRANCES (the veil): `opacity 0 → 1, y 26 → 0, 1.2s "sine.out", stagger 0.09`, per section at `top 82%`. Photographs lift slower: `y 34 → 0, scale 1.012 → 1, 1.5s sine.out` at `top 90%`.
 - THE SCRIPT WORD WRITES ITSELF ONCE: a left-to-right reveal over 1.75s `power1.inOut` — `clip-path: inset(-45% 100% -45% -8%) → inset(-45% -12% -45% -8%)` (negative insets so swashes are never clipped). The hero word runs on load after 0.45s; later words on their own trigger. Once — no loop, no replay.
-- THE SCRUBBED SHOWPIECE — LA CARTE-RÉPONSE S'ASSEMBLE: trigger the card, `start "top 94%"`, `end "top 24%"`, `scrub 0.55`. The outer gold rect draws (`strokeDashoffset → 0`, 0 → .46), the inner follows at +0.07, the ampersand fades and scales .9 → 1 at .28, the fields settle (`opacity 0 → 1, y 16 → 0`, stagger .032) from .38. The frame is an SVG sized in JS from the card's `clientWidth/clientHeight`; the JS-dead fallback is the CSS double hairline, swapped out by a class when GSAP takes over. DO NOT PIN IT — a pinned reply card parks a blank plate at a resting scroll position; the assembly must finish as the card climbs into view.
+- THE SCRUBBED SHOWPIECE — LA CARTE-RÉPONSE S'ASSEMBLE: trigger the card, `start "top 94%"`, `end "top 24%"`, `scrub 0.55`. The outer gold rect draws (`strokeDashoffset → 0`, 0 → .46), the inner follows at +0.07, the ampersand fades and scales .9 → 1 at .28, the fields settle (`opacity 0 → 1, y 16 → 0`, stagger .032) from .38. The frame is an SVG sized in JS from the card's `clientWidth/clientHeight`; the JS-dead fallback is the CSS double hairline, swapped out by a class when CSS / <Reveal> takes over. DO NOT PIN IT — a pinned reply card parks a blank plate at a resting scroll position; the assembly must finish as the card climbs into view.
 - SUPPORTING SCRUBS (at most two): the deep-panel photograph settles `yPercent -3 → 3` at scrub 0.8 (never a Ken-Burns zoom); the petals drift as specified.
 - HOVER: 0.3s colour and border swaps only — no lift, scale or shadow — keyboard parity via `:focus-visible` (2px rose outline, offset 3px).
-- REDUCED MOTION / no CDN: a designed still — petals at 42% of their drift with rotations applied, the reply card fully ruled, nothing at zero opacity.
+- REDUCED MOTION / JS off: a designed still — petals at 42% of their drift with rotations applied, the reply card fully ruled, nothing at zero opacity.
 
-## Ban list (in addition to the global ban list)
+## Ban list
 - GUIMAUVE's blob containers, `back.out(≥1.7)` overshoot, squash-and-stretch and candy-stripe dividers. Its pink is candy; ours is bridal and still.
 - ECLAT's photo-orbit, capsule glyph-badges and 28–48px deep-rounded warm-grade masks — ours are square-cornered with an engraved gold margin.
 - POUDRE's macro interludes, shade-dot rows retinting a swatch panel and oval portrait masks; AQUARELLE's wash grounds, pigment-bloom masks and self-painting underpainting.

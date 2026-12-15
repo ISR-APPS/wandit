@@ -65,13 +65,15 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE (compose 3–5, never two adjacent alike): the mirrored split (prose + a framed drawn scene, ornaments mirrored across the axis) · the fan showpiece (pinned scrub — see Motion) · the bill of fare (two columns of items on a center gold spine with gems; name + detail + tabular gold price) · the loges row (three ziggurat cards) · the noir interlude (one grand line under a half-sunburst on the noir plane) · the hour spine (a centered vertical gold rule with time gems, moments alternating left/right).
 
 ## Motion identity
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
 The verb of this world is UNFOLD-BY-ROTATION: things open like a fan, rotating from a shared pivot into place. Nothing bounces, nothing flickers, nothing drifts sideways.
 - Easings: power2.out for entrances (0.7–1.0s); power1.inOut for scrub segments; CSS transitions 160–240ms ease.
 - Entrances: rises of 28–36px with 70–110ms staggers; every section-title crest fans its rays open (rotation from 0 to each ray's angle around the pivot, 50–70ms stagger); dividers scale center-out (scaleX 0→1, transform-origin center); framed scenes rise as one object.
 - THE SHOWPIECE (exactly one per page, scrubbed): THE FAN — a pinned viewport where a giant fan of 5–9 blades (blade length 260–340px desktop, spread ±54–66°, stepped ziggurat blade tips, alternating gold-duotone and outlined-emerald fills) opens blade by blade on scrub. Blades start stacked closed at one side and sweep chronologically into place; each blade carries a time or name at its tip and reveals one programme/menu item in a swap-caption at the pivot. Pin length 1600–2200px, scrub 0.5–0.8, one blade per beat, captions crossfading 0.3–0.4s. Alternative scrub scenes (pick ONE per page, never two): the curtain (mirrored panels rotate apart center-out revealing depth planes) · the staircase (content descends stepped setbacks one beat per step) · the hour spine (the rule draws down while time gems light in order) · the chandelier (tiers and gem drops assemble top-down).
 - BELOW 768px: never pin — the showpiece renders composed (fan fully open) with a one-shot rotational entrance, and its items read as a vertical gem-bulleted list.
 - HOVERS: gem rotates 45°, underline grows center-out, button faces fill bottom-to-top — 160–240ms, with keyboard/touch parity.
-- REDUCED MOTION: every scene at its most-open composed state; no pin, no scrub, instant reveals. JS dead: the page is fully open and readable — every hidden state is set via gsap.set, never in CSS.
+- REDUCED MOTION: every scene at its most-open composed state; no pin, no scrub, instant reveals. JS dead: the page is fully open and readable — every hidden state is set via <Reveal> / JS state, never in CSS.
 
 ## Ban list (in addition to the global one)
 - Gold hairline engravings that draw themselves on scroll, filigree corner flourishes, the gilded page-edge line — that is ORFEVRE's language (1px gold on black); FOLIES gold is flat geometry on emerald, strokes 1.5px+, and never strokeDashoffset draw-ons.

@@ -61,13 +61,15 @@ The host sets this world's palette and fonts in src/styles/theme.json. Use token
 - FREE MIDDLE — compose 3–5 from this vocabulary, never two adjacent alike: la distribution (the staggered cast legend: shape + role name + doctrine line, each row indented further) · les rangées (offer/program rows on hairlines, indent stepping 0/6/12%, price bars in role colors) · l'ardoise (the single ink interlude, stats at display scale) · les têtes (geometric-head gallery, offset grid) · l'escalier (a 3-step diagonal staircase of cards linked by a 2px ink stair line) · la frise (a figure band: 3–4 big tabular numbers, each on its role bar).
 
 ## Motion identity
-GEOMETRIC CHOREOGRAPHY — parts translate and rotate INTO PLACE, an assembly on a drafting table. Order of arrival is law: shape docks first, bar slides second (scaleX 0→1 from left, 0.5–0.7s), words rise last. GSAP 3 + ScrollTrigger via CDN; every hidden state set by gsap.set, never in CSS; gate everything on (gsap && ScrollTrigger && !prefers-reduced-motion); with JS dead the page stands fully assembled.
+V2 motion note: do not load GSAP, ScrollTrigger, or any animation script from a CDN. Use `<Reveal>` from `~/shared/ui/reveal`, CSS transitions/keyframes, and `IntersectionObserver` for scroll reveals, always keeping SSR markup visible and respecting `prefers-reduced-motion`.
+
+GEOMETRIC CHOREOGRAPHY — parts translate and rotate INTO PLACE, an assembly on a drafting table. Order of arrival is law: shape docks first, bar slides second (scaleX 0→1 from left, 0.5–0.7s), words rise last. <Reveal> and CSS transitions; every hidden state set by <Reveal> / JS state, never in CSS; gate everything on (CSS / <Reveal> && IntersectionObserver (<Reveal>) && !prefers-reduced-motion); with JS dead the page stands fully assembled.
 - Easings: power3.out for entrances, power2.inOut for docking and rotations. Durations 0.55–0.9s; staggers 80–140ms. Rotations always land on 45°/90° multiples. NOTHING bounces, nothing overshoots, nothing squashes.
 - The badge turns 360° per 24–32s, linear, infinite — the page's clock.
 - THE SHOWPIECE — LA COMPOSITION: one pinned stage (220–320vh of scroll) where the cast travels and rotates across the viewport and ASSEMBLES the client's emblem — monogram, year numeral, product diagram — while the claim and its baseline bars slide in beneath during the final 40–50% of the scrub (never later — the words must already be arriving while the last shape lands). The assembled state IS the CSS resting state; the scrub decomposes backward from it. One per page, always meaningful, never abstract ballet.
 - Hovers: bar thickens + glyph rotates 90°, 0.25–0.35s power2.inOut, with keyboard and touch parity (:focus-visible mirrors every hover). Reduced motion: everything pre-assembled, badge parked, pins released — a composed poster, not a blank.
 
-## Ban list (world-specific, atop the global ban list)
+## Ban list
 - Exposed page-wide grid column rules — that is GRILLE's exposed grid.
 - ONE oversized lone circle as the page's single compositional anchor — GRILLE's red circle. BAUPLAN's circle is one character among three and never appears without its castmates' system.
 - The extreme flush-left axis with vast right whitespace as law — GRILLE again; BAUPLAN composes asymmetrically in ANY direction.
