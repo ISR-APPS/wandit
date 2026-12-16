@@ -1,12 +1,11 @@
 /**
- * "CIB / Edahabia" tab of the top-up dialog: one SlickPay payment in DZD buys one wallet top-up or the Starter pass.
+ * The CIB / Edahabia form takes a SlickPay payment in DZD for a top-up or the Starter pass.
  * Collects the name, phone, and city for the SlickPay invoice. The dialog gives the amount in USD.
  * Rendered by topup-dialog.tsx. Calls useStartSlickpayCheckout, then sends the browser to the SlickPay page.
  * SlickPay sends the buyer back to /billing/slickpay (pages/slickpay-return-page.tsx).
  */
 import type { ProductEventSurface } from "@wandit/contracts";
 import { startSlickpayCheckoutBodySchema } from "@wandit/contracts";
-import { Button } from "@wandit/ui/components/button";
 import { DialogFooter } from "@wandit/ui/components/dialog";
 import {
 	Field,
@@ -22,9 +21,9 @@ import { type FormEvent, useState } from "react";
 import { useStartSlickpayCheckout } from "@/features/billing/api/billing.mutations";
 import { completeSlickpayCheckoutStart } from "@/features/billing/lib/checkout-product-events";
 import { formatLocalPrice } from "@/features/billing/lib/price-format";
+import { KeycapButton } from "@/features/landing";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { useDictionary, useTranslation } from "@/lib/i18n";
-import { TopupCreditsLine } from "./topup-receipt";
 
 type ContactValues = {
 	fullName: string;
@@ -119,24 +118,21 @@ export function SlickpayCheckoutPanel({
 	};
 
 	return (
-		<form className="flex flex-col gap-5" noValidate onSubmit={submit}>
+		<form className="flex flex-col gap-2.5" noValidate onSubmit={submit}>
 			<div>
-				<h3 className="font-display font-semibold tracking-tight">
+				<h3 className="font-grotesk font-semibold tracking-tight [@media(max-height:45rem)]:sr-only">
 					{slickpay.formTitle}
 				</h3>
-				<p className="mt-1 text-muted-foreground text-sm">
+				<p className="mt-1 text-muted-foreground text-xs [@media(max-height:45rem)]:mt-0">
 					{slickpay.description} {slickpay.formDescription}
 				</p>
-				{/* In pass mode, StarterPassSummary above the tabs shows the pass credits. This quote uses the top-up rate. */}
-				{starterPass ? null : (
-					<div className="mt-2">
-						<TopupCreditsLine amountUsd={amountUsd} />
-					</div>
-				)}
 			</div>
 
-			<FieldGroup className="grid gap-4 sm:grid-cols-2">
-				<Field data-invalid={Boolean(contactErrors.fullName)}>
+			<FieldGroup className="grid gap-2.5 min-[350px]:grid-cols-[1.2fr_1fr] [&>[data-slot=field]]:gap-1.5 [@media(max-height:45rem)]:gap-y-2">
+				<Field
+					className="min-[350px]:col-span-2"
+					data-invalid={Boolean(contactErrors.fullName)}
+				>
 					<FieldLabel htmlFor="slickpay-full-name">
 						{offline.form.fullNameLabel}
 					</FieldLabel>
@@ -158,7 +154,7 @@ export function SlickpayCheckoutPanel({
 					</FieldError>
 				</Field>
 
-				<Field data-invalid={Boolean(contactErrors.phone)}>
+				<Field className="min-w-0" data-invalid={Boolean(contactErrors.phone)}>
 					<FieldLabel htmlFor="slickpay-phone">
 						{offline.form.phoneLabel}
 					</FieldLabel>
@@ -170,7 +166,7 @@ export function SlickpayCheckoutPanel({
 						maxLength={32}
 						required
 						autoComplete="tel"
-						className="text-start"
+						className="text-start placeholder:text-sm"
 						placeholder={offline.form.phonePlaceholder}
 						aria-invalid={Boolean(contactErrors.phone)}
 						aria-describedby={
@@ -188,10 +184,7 @@ export function SlickpayCheckoutPanel({
 					</FieldError>
 				</Field>
 
-				<Field
-					className="sm:col-span-2"
-					data-invalid={Boolean(contactErrors.city)}
-				>
+				<Field className="min-w-0" data-invalid={Boolean(contactErrors.city)}>
 					<FieldLabel htmlFor="slickpay-city">{slickpay.cityLabel}</FieldLabel>
 					<Input
 						id="slickpay-city"
@@ -220,8 +213,13 @@ export function SlickpayCheckoutPanel({
 			) : null}
 
 			<DialogFooter>
-				<Button type="submit" disabled={isRedirecting || amountUsd === null}>
-					<CreditCard data-icon="inline-start" aria-hidden />
+				<KeycapButton
+					type="submit"
+					size="md"
+					className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 focus-visible:outline-ember"
+					disabled={isRedirecting || amountUsd === null}
+				>
+					<CreditCard className="size-4 shrink-0" aria-hidden />
 					{isRedirecting
 						? slickpay.redirecting
 						: amountUsd === null
@@ -229,7 +227,7 @@ export function SlickpayCheckoutPanel({
 							: t("billing.topup.slickpay.pay", {
 									amount: formatLocalPrice(amountUsd, locale, dzdPerUsdRate),
 								})}
-				</Button>
+				</KeycapButton>
 			</DialogFooter>
 		</form>
 	);
