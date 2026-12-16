@@ -80,8 +80,6 @@
 		"loadErrorTitle": "Impossible de charger les options de recharge",
 		"loadErrorBody": "Fermez cette fenêtre et réessayez.",
 		"pausedBody": "Vos crédits restent disponibles. Réessayez plus tard.",
-		"amountLabel": "Montant",
-		"customAmountLabel": "Autre montant en dollars US",
 		"customAmountHint": "Un nombre entier de {min} à {max}.",
 		"amountErrors": {
 			"empty": "Choisissez ou saisissez un montant.",
@@ -95,19 +93,19 @@
 		"heldCredits": "Réservés par des générations en cours",
 		"methodsLabel": "Mode de paiement",
 		"methods": {
-			"card": "Carte",
+			"card": "Carte Visa",
 			"slickpay": "CIB / Edahabia",
 			"offline": "Espèces / virement"
 		},
 		"card": {
-			"description": "Payez en dollars US sur la page sécurisée de Stripe. Vous payez une seule fois.",
+			"description": "Paiement unique et sécurisé via Stripe.",
 			"redirecting": "Ouverture de Stripe…",
 			"dzdEstimate": "Cela fait environ {amount}. Stripe débite des dollars US."
 		},
 		"slickpay": {
-			"description": "Payez en dinars algériens sur la page sécurisée de SlickPay. Vous payez une seule fois.",
+			"description": "Paiement unique en DZD via SlickPay.",
 			"formTitle": "Informations de paiement",
-			"formDescription": "SlickPay affiche ces informations sur votre facture.",
+			"formDescription": "Ces informations figurent sur la facture.",
 			"cityLabel": "Ville ou wilaya",
 			"cityPlaceholder": "ex. Alger",
 			"cityError": "Indiquez votre ville ou votre wilaya.",
@@ -125,8 +123,8 @@
 				"fullNameLabel": "Nom complet",
 				"fullNamePlaceholder": "Saisissez votre nom complet",
 				"phoneLabel": "Numéro de téléphone",
-				"phonePlaceholder": "ex. +213 555 12 34 56",
-				"phoneHint": "Indiquez l’indicatif du pays.",
+				"phonePlaceholder": "+213 555 123 456",
+				"phoneHint": "Avec l’indicatif du pays.",
 				"companyLabel": "Entreprise",
 				"companyPlaceholder": "Nom de l’entreprise",
 				"countryLabel": "Pays",
@@ -173,10 +171,6 @@
 		"amountInputLabel": "Montant en dollars US",
 		"presetsLabel": "Montants rapides",
 		"bonusLabel": "+{percent} %",
-		"bonusTrack": {
-			"label": "Bonus de volume",
-			"base": "Tarif de base"
-		},
 		"receipt": {
 			"label": "Votre recharge",
 			"youPay": "Vous payez",

@@ -1,9 +1,8 @@
 /**
- * The top-up dialog: one amount in whole USD, its receipt, then a payment tab (card, CIB / Edahabia, or cash / transfer).
- * While the wallet says `starterPassRequired`, it sells only the Starter pass: a fixed price, card and CIB / Edahabia only.
- * BillingModalProvider mounts it once for the whole app. It names the wallet that gets the credits.
- * Reads the wallet, the public settings, and the DZD rate. The card tab calls useCreateBillingTopupCheckout.
- * The credits on screen come from topupQuoteForUsd, or STARTER_PASS_CREDITS for the pass. The server grants the same count.
+ * BillingModalProvider opens this dialog for wallet top-ups and the fixed-price Starter pass.
+ * The wallet and public settings control which payment methods can appear.
+ * The selector stays above the scrollable amount, receipt and provider forms.
+ * The card action starts Stripe checkout. The other panels handle their own submissions.
  */
 import {
 	type CreateBillingTopupBody,
@@ -23,14 +22,9 @@ import {
 	DialogTitle,
 } from "@wandit/ui/components/dialog";
 import { Skeleton } from "@wandit/ui/components/skeleton";
-import {
-	Tabs,
-	TabsContent,
-	TabsList,
-	TabsTrigger,
-} from "@wandit/ui/components/tabs";
-import { CreditCard, HandCoins } from "lucide-react";
-import { useState } from "react";
+import { cn } from "@wandit/ui/lib/utils";
+import { Check, CreditCard, LockKeyhole } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { useSession } from "@/features/auth";
 import { useCreateBillingTopupCheckout } from "@/features/billing/api/billing.mutations";
@@ -61,7 +55,7 @@ import { StarterPassSummary } from "./starter-pass-card";
 import { TopupAmountPicker } from "./topup-amount-picker";
 import { TopupReceipt } from "./topup-receipt";
 
-/** Payment tabs. The `upgrade_clicked` product event uses the same values as its `method`. */
+/** The checkout events use these method IDs in every language. */
 type TopupPaymentMethod = "card" | "slickpay" | "offline";
 
 // Card comes first: Stripe checkout works for every visitor.
@@ -87,7 +81,7 @@ type TopupDialogProps = {
 	askOwnerForStarterPass?: boolean;
 };
 
-/** Mounted once by BillingModalProvider. The body remounts on each open, so the amount and the forms start empty. */
+/** Each open resets the forms and selects the supplied amount or the amount that covers the shortfall. */
 export function TopupDialog({
 	open,
 	onOpenChange,
@@ -99,11 +93,22 @@ export function TopupDialog({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			{open ? (
 				<DialogContent
-					className="max-h-[min(860px,calc(100dvh-2rem))] overflow-y-auto sm:max-w-[560px]"
+					className={cn(
+						"flex max-h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-3xl p-4 shadow-menu sm:max-h-[min(860px,calc(100dvh-2rem))] sm:max-w-[520px] sm:gap-4 sm:p-6 [@media(max-height:45rem)]:gap-2",
+						// Anchor the payment choices. A taller form must not move them under the buyer's finger.
+						"[--payment-top:max(0.5rem,50dvh_-_22rem)] has-[>fieldset]:top-(--payment-top) has-[>fieldset]:max-h-[min(860px,100dvh_-_var(--payment-top)_-_0.5rem)] has-[>fieldset]:translate-y-0",
+						"[&>[data-slot=dialog-close]]:end-3 [&>[data-slot=dialog-close]]:top-3 [&>[data-slot=dialog-close]]:grid [&>[data-slot=dialog-close]]:size-8 [&>[data-slot=dialog-close]]:place-items-center [&>[data-slot=dialog-close]]:rounded-full [&>[data-slot=dialog-close]]:hover:bg-muted",
+					)}
 					overlayClassName="bg-night/50"
+					// Focus the dialog first. A focus ring on a payment option can look like a second selection.
+					onOpenAutoFocus={(event) => {
+						if (event.currentTarget instanceof HTMLElement) {
+							event.preventDefault();
+							event.currentTarget.focus();
+						}
+					}}
 					closeLabel={t("common.close")}
 				>
-					<CreditsElsewhereNotice onSwitched={() => onOpenChange(false)} />
 					<TopupDialogBody {...bodyProps} onClose={() => onOpenChange(false)} />
 				</DialogContent>
 			) : null}
@@ -147,6 +152,7 @@ function TopupDialogBody({
 	const [selectedMethod, setSelectedMethod] =
 		useState<TopupPaymentMethod | null>(null);
 	const [cardError, setCardError] = useState<string | null>(null);
+	const detailsRef = useRef<HTMLDivElement>(null);
 
 	// A purchase credits the active workspace, so the dialog names it. A member cannot fund a team wallet.
 	const walletText = isPersonal
@@ -156,24 +162,30 @@ function TopupDialogBody({
 	// The pool must buy the Starter pass first. A wallet from an older API has no flag: the normal top-up shows.
 	const starterMode = walletQuery.data?.starterPassRequired === true;
 
+	const elsewhere = <CreditsElsewhereNotice onSwitched={onClose} />;
 	const header = (
-		<DialogHeader>
+		<DialogHeader className="shrink-0 gap-1 pe-9 text-start">
 			<DialogTitle className="font-bold font-grotesk text-xl tracking-[-0.03em]">
 				{starterMode ? starterCopy.dialogTitle : copy.title}
 			</DialogTitle>
-			<DialogDescription>{walletText}</DialogDescription>
+			<DialogDescription className="text-[13px] [overflow-wrap:anywhere]">
+				{walletText}
+			</DialogDescription>
 		</DialogHeader>
 	);
 
 	// Only the owner of the pool can buy its pass. The viewer must ask the owner.
 	if (askOwnerForStarterPass || (!actorCanManageBilling && starterMode)) {
 		return (
-			<DialogHeader>
-				<DialogTitle className="font-bold font-grotesk text-xl tracking-[-0.03em]">
-					{starterCopy.dialogTitle}
-				</DialogTitle>
-				<DialogDescription>{starterCopy.askOwner}</DialogDescription>
-			</DialogHeader>
+			<>
+				<DialogHeader className="pe-9 text-start">
+					<DialogTitle className="font-bold font-grotesk text-xl tracking-[-0.03em]">
+						{starterCopy.dialogTitle}
+					</DialogTitle>
+					<DialogDescription>{starterCopy.askOwner}</DialogDescription>
+				</DialogHeader>
+				{elsewhere}
+			</>
 		);
 	}
 
@@ -181,6 +193,7 @@ function TopupDialogBody({
 		return (
 			<>
 				{header}
+				{elsewhere}
 				<p className="text-muted-foreground text-sm">
 					{t("workspaces.billing.ownerOnlyBody")}
 				</p>
@@ -191,6 +204,7 @@ function TopupDialogBody({
 	const loading = (
 		<>
 			{header}
+			{elsewhere}
 			<div className="grid gap-3" aria-hidden>
 				<Skeleton className="h-24 w-full rounded-2xl" />
 				<Skeleton className="h-48 w-full rounded-2xl" />
@@ -206,6 +220,7 @@ function TopupDialogBody({
 		return (
 			<>
 				{header}
+				{elsewhere}
 				<DialogNotice title={copy.loadErrorTitle} body={copy.loadErrorBody}>
 					<Button type="button" variant="outline" onClick={onClose}>
 						{copy.close}
@@ -223,10 +238,11 @@ function TopupDialogBody({
 		// Cash on delivery never buys the Starter pass (founder rule). The API offline body also needs 10 USD or more.
 		offline: !starterMode && settingsQuery.data.manualPaymentsEnabled,
 	};
+	const methods = PAYMENT_METHOD_ORDER.filter((item) => available[item]);
 	const method =
 		selectedMethod && available[selectedMethod]
 			? selectedMethod
-			: (PAYMENT_METHOD_ORDER.find((item) => available[item]) ?? null);
+			: (methods[0] ?? null);
 
 	const picker = (
 		<TopupAmountPicker
@@ -244,7 +260,7 @@ function TopupDialogBody({
 		<TopupReceipt
 			amountUsd={amountUsd}
 			tone="paper"
-			size="compact"
+			size={method === null ? "compact" : "dialog"}
 			localPriceLabel={
 				amountUsd !== null && dzdPerUsdRate !== null
 					? formatLocalPrice(amountUsd, locale, dzdPerUsdRate)
@@ -264,6 +280,7 @@ function TopupDialogBody({
 		return (
 			<>
 				{header}
+				{elsewhere}
 				<StarterPassSummary
 					promoCredits={walletQuery.data.balance.settledPromo}
 				/>
@@ -284,6 +301,7 @@ function TopupDialogBody({
 		return (
 			<>
 				{header}
+				{elsewhere}
 				{picker}
 				{receipt}
 				<DialogNotice title={copy.openSoon} body={copy.pausedBody}>
@@ -326,88 +344,128 @@ function TopupDialogBody({
 	return (
 		<>
 			{header}
-
-			{/* In the Starter pass mode the pool can have credits. The shortfall numbers would not explain the refusal. */}
-			{!starterMode &&
-			requiredCredits !== undefined &&
-			availableCredits !== undefined ? (
-				<div className="grid grid-cols-2 gap-3 rounded-2xl bg-ember/[0.06] p-3.5 ring-1 ring-ember/25">
-					{/* An old server or a cached 402 can give no shortfall. The metrics below then stand alone. */}
-					{shortfallCredits !== null && shortfallCredits > 0 ? (
-						<p className="col-span-2 font-grotesk font-semibold text-sm">
-							{t("billing.topup.shortfall", {
-								credits: t("credits.creditUnit", {
-									count: shortfallCredits,
-									countDisplay: formatCreditAmount(shortfallCredits, locale),
-								}),
-								amount: formatUsd(
-									smallestTopupCovering(shortfallCredits),
-									locale,
-								),
-							})}
-						</p>
-					) : null}
-					<RequirementMetric
-						label={copy.requiredCredits}
-						value={formatCreditAmount(requiredCredits, locale)}
-					/>
-					{/* An old server or a cached 402 can send a value below zero. The dialog never prints it. */}
-					<RequirementMetric
-						label={copy.availableCredits}
-						value={formatCreditBalance(Math.max(0, availableCredits), locale)}
-					/>
-					{heldCredits !== undefined && heldCredits > 0 ? (
-						<RequirementMetric
-							className="col-span-2"
-							label={copy.heldCredits}
-							value={formatCreditAmount(heldCredits, locale)}
-						/>
-					) : null}
-				</div>
-			) : null}
-
-			{starterMode ? (
-				<StarterPassSummary
-					promoCredits={walletQuery.data.balance.settledPromo}
-				/>
-			) : (
-				<>
-					{picker}
-					{receipt}
-				</>
-			)}
-
-			<Tabs
-				value={method}
-				onValueChange={(value) => {
-					if (value === "card" || value === "slickpay" || value === "offline") {
-						setSelectedMethod(value);
-					}
-				}}
+			<fieldset className="@container/methods flex min-w-0 shrink-0 flex-wrap gap-2">
+				<legend className="sr-only">{copy.methodsLabel}</legend>
+				{methods.map((item) => {
+					const selected = item === method;
+					// Stripe charges USD. The other methods use the same local price as their forms.
+					const price =
+						payAmountUsd === null
+							? "—"
+							: item === "card"
+								? formatUsd(payAmountUsd, locale)
+								: formatLocalPrice(payAmountUsd, locale, dzdPerUsdRate);
+					return (
+						<label
+							key={item}
+							className={cn(
+								"relative flex min-w-0 flex-1 basis-30 cursor-pointer flex-col justify-center gap-0.5 rounded-2xl border px-2.5 py-2 font-grotesk outline-offset-2 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-ember motion-reduce:transition-none sm:px-3 sm:py-2.5",
+								selected
+									? "border-night bg-night text-paper shadow-key dark:border-spark"
+									: "border-border bg-card text-foreground hover:border-ember/60",
+							)}
+						>
+							<input
+								type="radio"
+								name="topup-method"
+								aria-label={`${copy.methods[item]} · ${price}`}
+								value={item}
+								checked={selected}
+								className="sr-only"
+								onChange={() => {
+									setSelectedMethod(item);
+									// A long contact form can leave the next method scrolled past the amount.
+									if (detailsRef.current) detailsRef.current.scrollTop = 0;
+								}}
+							/>
+							<span className="flex items-center justify-between gap-1 font-semibold @min-[310px]/methods:text-[13px] text-xs leading-tight">
+								<bdi>{copy.methods[item]}</bdi>
+								<span
+									aria-hidden
+									className={cn(
+										"grid size-4 shrink-0 place-items-center rounded-full",
+										selected
+											? "bg-spark text-night"
+											: "border border-foreground/25",
+									)}
+								>
+									{selected ? (
+										<Check className="size-3" strokeWidth={3} />
+									) : null}
+								</span>
+							</span>
+							<bdi
+								className={cn(
+									"font-bold @min-[310px]/methods:text-lg text-base tabular-nums leading-tight",
+									selected && "text-spark",
+								)}
+							>
+								{price}
+							</bdi>
+						</label>
+					);
+				})}
+			</fieldset>
+			{/* On very short screens the minimum form height lets the whole dialog scroll. */}
+			<div
+				ref={detailsRef}
+				className="-mx-4 -mb-4 flex min-h-32 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-5 sm:-mx-6 sm:-mb-6 sm:gap-4 sm:px-6 sm:pb-6 [@media(max-height:45rem)]:gap-2 [@media(max-height:45rem)]:pb-4"
 			>
-				<TabsList className="w-full" aria-label={copy.methodsLabel}>
-					{available.card ? (
-						<TabsTrigger value="card" className="flex-1">
-							<CreditCard aria-hidden />
-							{copy.methods.card}
-						</TabsTrigger>
-					) : null}
-					{available.slickpay ? (
-						<TabsTrigger value="slickpay" className="flex-1">
-							<CreditCard aria-hidden />
-							{copy.methods.slickpay}
-						</TabsTrigger>
-					) : null}
-					{available.offline ? (
-						<TabsTrigger value="offline" className="flex-1">
-							<HandCoins aria-hidden />
-							{copy.methods.offline}
-						</TabsTrigger>
-					) : null}
-				</TabsList>
-				{available.card ? (
-					<TabsContent value="card" className="flex flex-col gap-4 pt-2">
-						<p className="text-muted-foreground text-sm">
+				{elsewhere}
+				{/* In the Starter pass mode the pool can have credits. The shortfall numbers would not explain the refusal. */}
+				{!starterMode &&
+				requiredCredits !== undefined &&
+				availableCredits !== undefined ? (
+					<div className="grid grid-cols-2 gap-3 rounded-2xl bg-ember/[0.06] p-3.5 ring-1 ring-ember/25">
+						{/* An old server or a cached 402 can give no shortfall. The metrics below then stand alone. */}
+						{shortfallCredits !== null && shortfallCredits > 0 ? (
+							<p className="col-span-2 font-grotesk font-semibold text-sm">
+								{t("billing.topup.shortfall", {
+									credits: t("credits.creditUnit", {
+										count: shortfallCredits,
+										countDisplay: formatCreditAmount(shortfallCredits, locale),
+									}),
+									amount: formatUsd(
+										smallestTopupCovering(shortfallCredits),
+										locale,
+									),
+								})}
+							</p>
+						) : null}
+						<RequirementMetric
+							label={copy.requiredCredits}
+							value={formatCreditAmount(requiredCredits, locale)}
+						/>
+						{/* An old server or a cached 402 can send a value below zero. The dialog never prints it. */}
+						<RequirementMetric
+							label={copy.availableCredits}
+							value={formatCreditBalance(Math.max(0, availableCredits), locale)}
+						/>
+						{heldCredits !== undefined && heldCredits > 0 ? (
+							<RequirementMetric
+								className="col-span-2"
+								label={copy.heldCredits}
+								value={formatCreditAmount(heldCredits, locale)}
+							/>
+						) : null}
+					</div>
+				) : null}
+
+				{starterMode ? (
+					<StarterPassSummary
+						promoCredits={walletQuery.data.balance.settledPromo}
+					/>
+				) : (
+					<>
+						{picker}
+						{receipt}
+					</>
+				)}
+
+				{method === "card" ? (
+					<div className="flex flex-col gap-3">
+						<p className="flex items-center justify-center gap-1.5 text-muted-foreground text-xs">
+							<LockKeyhole aria-hidden className="size-3.5 shrink-0" />
 							{copy.card.description}
 						</p>
 						{cardError ? (
@@ -423,7 +481,7 @@ function TopupDialogBody({
 							<KeycapButton
 								type="button"
 								size="md"
-								className="focus-visible:outline-ember"
+								className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 focus-visible:outline-ember"
 								disabled={payAmountUsd === null || isRedirecting}
 								onClick={payByCard}
 							>
@@ -445,7 +503,7 @@ function TopupDialogBody({
 						</DialogFooter>
 						{/* The DZD price is an estimate at the live rate. The line says that Stripe charges USD. */}
 						{payAmountUsd !== null && dzdPerUsdRate !== null ? (
-							<p className="text-end text-muted-foreground text-xs">
+							<p className="text-center text-muted-foreground text-xs">
 								<bdi>
 									{t("billing.topup.card.dzdEstimate", {
 										amount: formatLocalPrice(
@@ -457,15 +515,11 @@ function TopupDialogBody({
 								</bdi>
 							</p>
 						) : null}
-					</TabsContent>
+					</div>
 				) : null}
-				{/* forceMount keeps the typed SlickPay and offline forms when the user switches tabs. */}
+				{/* Keep the contact forms mounted so a payment change preserves their fields. */}
 				{dzdPerUsdRate !== null ? (
-					<TabsContent
-						value="slickpay"
-						forceMount
-						className="pt-2 data-[state=inactive]:hidden"
-					>
+					<div hidden={method !== "slickpay"}>
 						<SlickpayCheckoutPanel
 							amountUsd={payAmountUsd}
 							starterPass={starterMode}
@@ -473,14 +527,10 @@ function TopupDialogBody({
 							defaultFullName={defaultFullName}
 							surface={surface}
 						/>
-					</TabsContent>
+					</div>
 				) : null}
 				{available.offline ? (
-					<TabsContent
-						value="offline"
-						forceMount
-						className="pt-2 data-[state=inactive]:hidden"
-					>
+					<div hidden={method !== "offline"}>
 						<ManualPaymentRequestPanel
 							amountUsd={amountUsd}
 							defaultFullName={defaultFullName}
@@ -488,9 +538,9 @@ function TopupDialogBody({
 							onClose={onClose}
 							surface={surface}
 						/>
-					</TabsContent>
+					</div>
 				) : null}
-			</Tabs>
+			</div>
 		</>
 	);
 }
