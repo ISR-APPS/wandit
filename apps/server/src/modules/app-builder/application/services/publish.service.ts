@@ -5,7 +5,7 @@
  * and start the `publish-app` Trigger task. `unpublish` takes the app down at once.
  * It refuses a suspended project, a phishing slug (WANDIT-181), and a non-paid owner.
  * It calls the publish and V1 deployments repositories, the KV pointer writer, and the W4P client.
- * It also calls the commits repository, the credits balance, paid owners, the task starter, and the audit trail.
+ * It also calls the commits repository, the payer credit gate, paid owners, the task starter, and the audit trail.
  */
 import {
 	ConflictException,
@@ -38,11 +38,7 @@ import { getErrorMessage } from "@wandit/observability/error";
 import { isR2Configured } from "../../../../infrastructure/storage/r2";
 import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
-import {
-	creditPayerOf,
-	subjectPayer,
-} from "../../../credits/domain/credit-owner";
-import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
 import type { ProjectDomainHook } from "../../../domains/domain/ports/project-domain-hook.port";
 import { DomainRoutingService } from "../../../domains/infrastructure/cloudflare/domain-routing.service";
 import { isProjectOwner } from "../../../projects";
@@ -113,7 +109,7 @@ export class PublishService {
 			"findBranch" | "findScopedProject"
 		>,
 		@Inject(CreditsService)
-		private readonly credits: Pick<CreditsService, "getSettledBalance">,
+		private readonly credits: Pick<CreditsService, "assertPayerCanSpend">,
 		@Inject(DomainRoutingService)
 		private readonly routing: Pick<
 			DomainRoutingService,
@@ -173,7 +169,7 @@ export class PublishService {
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
-		await this.assertBalanceNotNegative(scope);
+		await this.assertPayerHasCredits(scope);
 		// The task builds the saved head of `main`. An app with no saved
 		// version has nothing to publish.
 		const commitSha = (await this.appCommits.findBranch(projectId))?.headSha;
@@ -249,7 +245,7 @@ export class PublishService {
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
-		await this.assertBalanceNotNegative(scope);
+		await this.assertPayerHasCredits(scope);
 		const build = await this.queue(scope, projectId, {
 			commitSha: target.commitSha,
 			gateOverride: false,
@@ -317,7 +313,7 @@ export class PublishService {
 		await this.assertPublishable(projectId);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
-		await this.assertBalanceNotNegative(scope);
+		await this.assertPayerHasCredits(scope);
 		// The audit row comes first: the override is the risky decision, and
 		// it must stay on record even when the start below fails.
 		await this.audit.record({
@@ -558,19 +554,15 @@ export class PublishService {
 		}
 	}
 
-	// Product rule of WANDIT-178: a publish costs no credits, but a payer
-	// with a negative settled balance cannot publish.
-	private async assertBalanceNotNegative(scope: ProjectScope): Promise<void> {
-		const payer = subjectPayer(meteringSubjectFrom(scope));
-		const balance = await this.credits.getSettledBalance(payer);
-		if (balance.settledBalance < 0) {
-			throw new InsufficientCreditsError(
-				0,
-				balance.balance,
-				balance.settledBalance,
-				creditPayerOf(payer, scope.actorUserId),
-			);
-		}
+	// Product rule: a publish costs no credits, but a live app costs hosting money
+	// each day. So a payer with a settled balance of 0 or less cannot publish.
+	private async assertPayerHasCredits(scope: ProjectScope): Promise<void> {
+		await this.credits.assertPayerCanSpend(
+			subjectPayer(meteringSubjectFrom(scope)),
+			scope.actorUserId,
+			// 1 centi-credit: the rule only asks for a balance above 0, and the 402 contract refuses 0.
+			1,
+		);
 	}
 
 	// A V1 project, a mobile app, or a project of another workspace answers

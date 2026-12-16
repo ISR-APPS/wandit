@@ -5,7 +5,6 @@ import {
 	type SupabaseRegion,
 } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
-
 import type { SandboxLogger } from "../modules/app-builder/domain/ports/sandbox-provider";
 import type {
 	AppBackendFailure,
@@ -30,6 +29,10 @@ import {
 	SupabaseManagementClient,
 	SupabaseManagementError,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
+import {
+	type CreditOwner,
+	orgOwner,
+} from "../modules/credits/domain/credit-owner";
 import {
 	instanceSizeFromEnv,
 	type ProvisionBackendDeps,
@@ -116,6 +119,7 @@ function createBackendsFake(row: AppBackendRow | null) {
 	};
 	return {
 		failures,
+		rows,
 		secretIds,
 		findByProjectId: vi.fn(
 			async (projectId: string) => rows.get(projectId) ?? null,
@@ -268,6 +272,11 @@ function setup(
 		tags: { projectId: string; ref: string | null };
 	}[] = [];
 	const client = createClientFake(options.statuses ?? []);
+	/** The zero-credit checks, with the row status that each one sees. */
+	const pauseChecks: {
+		payer: CreditOwner;
+		status: AppBackendRow["status"] | undefined;
+	}[] = [];
 	const logger: SandboxLogger = {
 		error: (message, fields) => {
 			logs.push({ level: "error", message, fields });
@@ -315,6 +324,14 @@ function setup(
 			sleeps.push(ms);
 			fakeNow += ms;
 		},
+		zeroCreditPause: {
+			dispatchIfOutOfCredits: async (payer: CreditOwner) => {
+				pauseChecks.push({
+					payer,
+					status: backends.rows.get(PROJECT_ID)?.status,
+				});
+			},
+		},
 	} satisfies ProvisionBackendDeps;
 
 	return {
@@ -324,6 +341,7 @@ function setup(
 		client,
 		deps,
 		logs,
+		pauseChecks,
 		sandboxes,
 		secrets,
 		sleeps,
@@ -331,6 +349,19 @@ function setup(
 }
 
 describe("runProvisionBackend", () => {
+	// The pause run of a debit during the create skips a `creating` row.
+	it("checks the credits of the payer after the row is active, not after a failed create", async () => {
+		const created = setup(backendRow(), { statuses: ["ACTIVE_HEALTHY"] });
+		await runProvisionBackend(created.deps, INPUT);
+		expect(created.pauseChecks).toEqual([
+			{ payer: orgOwner("org-1"), status: "active" },
+		]);
+
+		const failed = setup(backendRow(), { noClient: true });
+		await runProvisionBackend(failed.deps, INPUT);
+		expect(failed.pauseChecks).toEqual([]);
+	});
+
 	it("creates the project, polls to healthy, and marks the row active", async () => {
 		const { audits, backends, client, deps, logs, secrets, sleeps } = setup(
 			backendRow(),

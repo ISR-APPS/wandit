@@ -933,6 +933,13 @@ Grace rule, after the debits of a run:
 - A suspended app answers 410 at the edge, so its Worker costs nothing. A publish answers 403
   `PROJECT_SUSPENDED` with the text "This app is offline because the credit balance is 0 or less".
 
+Zero-credit rule: a debit or a revoke that leaves a settled balance of 0 or less starts the task
+`zero-credit-pause`. It suspends the live apps of that payer at once, with no grace. The grace rule
+above applies only when that task did not run or failed. A top-up during a stop takes back that stop.
+A publish and a rollback answer 402 at a settled balance of 0 or less, or with no Starter pass. The
+same task also starts when a publish goes live, when a new backend becomes active, and when a project
+moves to another payer, if that payer has a settled balance of 0 or less.
+
 Lift rule: each run lifts a `billing` suspension that the task made when the payer balance is
 above 0 again. The app then comes back in one hour or less. A staff suspension stays.
 
@@ -949,14 +956,14 @@ A running V2 backend pays one `backend_hosting` debit per UTC day. The daily `ba
 - Only the time in `active` on the row clock is billed. The cursor is
   `app_backends.compute_billed_through`. The event key is `backend-hosting:<ref>:<window start ISO>`.
 - Egress, logs, and the time outside `active` are a platform cost.
-- A payer with a settled balance of 0 or less loses each running backend at the next daily sweep.
-  There is no grace period. `POST cloud/backend` and `POST cloud/backend/restore` refuse that payer
+- A payer with a settled balance of 0 or less loses each running backend a short time after the debit
+  (task `zero-credit-pause`). The daily sweep is the fallback. There is no grace period. `POST cloud/backend` and `POST cloud/backend/restore` refuse that payer
   with 402 (`CreditsService.assertPayerCanSpend`).
 - The Trigger.dev DEVELOPMENT environment never debits and never deletes.
 
 Both hosting operations are root operations with no parent. They do not count against the monthly
-limit of a team member: hosting is a cost of the pool. The difference between the two grace rules
-is on purpose: a running backend costs about 0.72 USD per day, an idle Worker about 0.0007 USD.
+limit of a team member: hosting is a cost of the pool. The difference between the two fallback grace
+rules is on purpose: a running backend costs about 0.72 USD per day, an idle Worker about 0.0007 USD.
 
 ### Deploy
 

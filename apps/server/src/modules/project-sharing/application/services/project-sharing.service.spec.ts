@@ -1,7 +1,9 @@
+import { ConflictException } from "@nestjs/common";
 import type { ProjectMember, ProjectMemberRole } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
 import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import type { ResolvedProjectAccess } from "../../../projects";
 import {
 	type InviteLinksRepository,
@@ -57,10 +59,14 @@ function setup(input: {
 	destinationRole?: string;
 	/** True when the turn cancel after a downgrade throws. */
 	cancelFails?: boolean;
+	/** The answer of the move transaction. Default: `moved`. */
+	moveResult?: Awaited<ReturnType<ProjectSharingRepository["moveProject"]>>;
 }) {
 	/** Roles that `updateMemberRole` wrote, in call order. */
 	const roleWrites: ProjectMemberRole[] = [];
 	const movedProjectIds: string[] = [];
+	/** The zero-credit checks, with the number of moves committed before each one. */
+	const pauseChecks: { movesBefore: number; payer: CreditOwner }[] = [];
 
 	const sharing: Pick<
 		ProjectSharingRepository,
@@ -69,7 +75,7 @@ function setup(input: {
 		findMemberRole: async () => "editor",
 		moveProject: async ({ projectId }) => {
 			movedProjectIds.push(projectId);
-			return { kind: "moved" };
+			return input.moveResult ?? { kind: "moved" };
 		},
 		updateMemberRole: async (_projectId, _userId, role) => {
 			roleWrites.push(role);
@@ -115,9 +121,14 @@ function setup(input: {
 		// SAFETY: these cases never move into the personal workspace.
 		{} as WorkspacesService,
 		paidOwners,
+		{
+			dispatchIfOutOfCredits: async (payer) => {
+				pauseChecks.push({ movesBefore: movedProjectIds.length, payer });
+			},
+		},
 	);
 
-	return { movedProjectIds, roleWrites, service };
+	return { movedProjectIds, pauseChecks, roleWrites, service };
 }
 
 describe("ProjectSharingService.move", () => {
@@ -150,6 +161,41 @@ describe("ProjectSharingService.move", () => {
 			}),
 		).rejects.toBeInstanceOf(WorkspacePermissionDeniedError);
 		expect(movedProjectIds).toEqual([]);
+	});
+
+	// A live app that moves to a payer with no credits gets no debit, so nothing else stops it.
+	it.each([
+		{
+			moveResult: { kind: "moved" },
+			pauseChecks: [
+				{
+					movesBefore: 1,
+					payer: { organizationId: "org_destination", type: "org" },
+				},
+			],
+		},
+		{ moveResult: { kind: "changed" }, pauseChecks: [] },
+	] as const)("checks the credits of the new payer after a move that answers $moveResult.kind", async ({
+		moveResult,
+		pauseChecks: expected,
+	}) => {
+		const { pauseChecks, service } = setup({ moveResult });
+
+		const outcome = service.move({
+			access: teamProjectAccess(["owner"]),
+			actor: ACTOR,
+			body: {
+				destinationWorkspaceId: "org_destination",
+				keepCollaborators: false,
+			},
+		});
+
+		if (moveResult.kind === "moved") {
+			await outcome;
+		} else {
+			await expect(outcome).rejects.toBeInstanceOf(ConflictException);
+		}
+		expect(pauseChecks).toEqual(expected);
 	});
 });
 

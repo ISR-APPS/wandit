@@ -3,6 +3,7 @@
  * UserReferralsController calls `getSummary` and `claim`. The Trigger task `user-referral-sweep` calls `runSweep`.
  * It reads and writes through UserReferralsRepository, grants and revokes through CreditsService,
  * and reads the switches and the amounts from ProductSettingsService.
+ * After a revoke it calls ZeroCreditPauseDispatcher, which stops the hosting of an empty payer.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
@@ -16,6 +17,7 @@ import {
 
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import { userOwner } from "../../../credits/domain/credit-owner";
+import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { ProductSettingsService } from "../../../settings/application/services/product-settings.service";
 import { UserReferralsDisabledError } from "../../domain/errors/user-referrals-disabled.error";
 import {
@@ -73,6 +75,7 @@ export type UserReferralSweepResult = {
 /** The counters of a sweep in progress. `failed` counts the steps that threw. */
 type SweepProgress = UserReferralSweepResult & { failed: number };
 
+/** Pays each reward at most one time: a stamp on the referral row and a ledger key guard it. */
 @Injectable()
 export class UserReferralsService {
 	private readonly logger = new Logger(UserReferralsService.name);
@@ -87,6 +90,11 @@ export class UserReferralsService {
 		>,
 		@Inject(ProductSettingsService)
 		private readonly settings: Pick<ProductSettingsService, "get">,
+		@Inject(ZeroCreditPauseDispatcher)
+		private readonly zeroCreditPause: Pick<
+			ZeroCreditPauseDispatcher,
+			"dispatchIfOutOfCredits"
+		>,
 	) {}
 
 	/**
@@ -471,6 +479,10 @@ export class UserReferralsService {
 			try {
 				if (await this.revokePaidReward(referral.id)) {
 					progress.revoked += 1;
+					await this.zeroCreditPause.dispatchIfOutOfCredits(
+						userOwner(referral.referrerUserId),
+						`user-referral-revoke:${referral.id}`,
+					);
 				}
 			} catch (error) {
 				this.logSweepFailure(

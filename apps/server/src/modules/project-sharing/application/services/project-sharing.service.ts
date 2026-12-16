@@ -4,7 +4,9 @@
  * ProjectSharingController calls it. It writes through ProjectSharingRepository and InviteLinksRepository,
  * and reads through ProjectInvitationsRepository, WorkspaceMembersRepository, and PaidOwnerRepository.
  * It stops turns through MembershipCleanupService and finds the personal workspace through WorkspacesService.
+ * After a move it calls ZeroCreditPauseDispatcher, which stops the hosting of an empty destination payer.
  */
+import { randomUUID } from "node:crypto";
 import {
 	BadRequestException,
 	ConflictException,
@@ -28,6 +30,7 @@ import {
 import { backendLimitFor } from "../../../app-builder/domain/backend-lifecycle";
 import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { ownerFromIds } from "../../../credits/domain/credit-owner";
+import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import {
 	projectRoleAtLeast,
 	type ResolvedProjectAccess,
@@ -82,6 +85,11 @@ export class ProjectSharingService {
 		/** Decides if the destination payer is a paid owner; that decides its backend slots. */
 		@Inject(PaidOwnerRepository)
 		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		@Inject(ZeroCreditPauseDispatcher)
+		private readonly zeroCreditPause: Pick<
+			ZeroCreditPauseDispatcher,
+			"dispatchIfOutOfCredits"
+		>,
 	) {}
 
 	/** The Share dialog state. A viewer gets no invitations and no link token. */
@@ -361,6 +369,13 @@ export class ProjectSharingService {
 		if (result.kind === "changed") {
 			throw ownerChangedError();
 		}
+		// Product rule: a payer with no credits hosts nothing, also not a project that moves in.
+		// The call comes after the commit, because the run lists the projects of the new payer.
+		await this.zeroCreditPause.dispatchIfOutOfCredits(
+			destinationPayer,
+			// A project can come back to the same payer later, so each move is its own cause.
+			`project-move:${source.id}:${randomUUID()}`,
+		);
 	}
 
 	/**

@@ -2,6 +2,7 @@
  * Offline billing for the admin app: request queue, "Record top-up", "Reverse top-up", and the receipt list.
  * AdminManualBillingController calls it. Manual plans from before pricing v8 stay readable as history.
  * It writes credits through CreditsService, and rows through the receipt, request, and Starter pass repositories.
+ * After a reversal it calls ZeroCreditPauseDispatcher, which stops the hosting of an empty payer.
  */
 import {
 	BadRequestException,
@@ -41,6 +42,7 @@ import {
 	ownerFromIds,
 	userOwner,
 } from "../../../credits/domain/credit-owner";
+import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { lifecycleEventIdempotencyKey } from "../../../lifecycle-events/domain/lifecycle-event";
 import { ProductSettingsService } from "../../../settings/application/services/product-settings.service";
@@ -137,6 +139,11 @@ export class ManualSubscriptionsService {
 		private readonly starterPasses: Pick<
 			StarterPassesRepository,
 			"grantIfAbsent" | "revokeOrMoveForReceipt"
+		>,
+		@Inject(ZeroCreditPauseDispatcher)
+		private readonly zeroCreditPause: Pick<
+			ZeroCreditPauseDispatcher,
+			"dispatchIfOutOfCredits"
 		>,
 	) {}
 
@@ -406,6 +413,11 @@ export class ManualSubscriptionsService {
 					tx,
 				);
 			},
+		);
+		// The call comes after the commit, because it reads the new balance on its own connection.
+		await this.zeroCreditPause.dispatchIfOutOfCredits(
+			owner,
+			`topup-reverse:${receipt.id}`,
 		);
 
 		return this.getTopupReceipt(receipt.id);

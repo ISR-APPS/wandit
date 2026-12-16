@@ -39,12 +39,15 @@ function appTarget(
 
 function setup({
 	target,
+	kvConfigured = true,
 	kvFails = false,
 	domainsFailOnce = false,
 	concurrentWrite = {},
 	staffWriteBeforeCompare = {},
 }: {
 	target: AdminSuspensionTargetRow | null;
+	/** False: a Cloudflare KV env value is unset. Then the real routing service skips each write. */
+	kvConfigured?: boolean;
 	kvFails?: boolean;
 	/** True: the first `refreshProjectDomains` call throws, after the slug pointer is written. */
 	domainsFailOnce?: boolean;
@@ -95,7 +98,7 @@ function setup({
 			},
 		},
 		{
-			isKvConfigured: () => true,
+			isKvConfigured: () => kvConfigured,
 			putHostPointer: async (host, pointer) => {
 				if (kvFails) {
 					throw new Error("Cloudflare domain routing request failed");
@@ -395,6 +398,45 @@ describe("PublicationSuspensionService", () => {
 				metadata: { reasonCode: "billing", source: "app-hosting" },
 			},
 		});
+	});
+
+	// Without KV, the edge keeps its old pointer. A stored `billing` reason then says
+	// "stopped" for an app that still serves, and no later run selects it again.
+	it.each([
+		{
+			name: "suspendForBilling",
+			target: appTarget(),
+			run: (service: PublicationSuspensionService) =>
+				service.suspendForBilling(PROJECT_ID, "auto: grace period over"),
+		},
+		{
+			name: "liftBillingSuspension",
+			target: appTarget({ suspendedReasonCode: "billing" }),
+			run: (service: PublicationSuspensionService) =>
+				service.liftBillingSuspension(PROJECT_ID),
+		},
+	])("rejects $name without KV and writes nothing", async ({ run, target }) => {
+		const { service, writes } = setup({ kvConfigured: false, target });
+
+		await expect(run(service)).rejects.toThrow("KV");
+		expect(writes).toEqual([]);
+	});
+
+	// A local admin panel has no KV, and staff must still be able to test a suspend.
+	it("still stores a staff suspend without KV", async () => {
+		const { readRow, service } = setup({
+			kvConfigured: false,
+			target: appTarget(),
+		});
+
+		await service.suspend(
+			ACTOR,
+			PROJECT_ID,
+			{ reasonCode: "abuse_phishing" },
+			IP,
+		);
+
+		expect(readRow()?.suspendedReasonCode).toBe("abuse_phishing");
 	});
 
 	// The next meter run selects only the reverted reason, so a half-done write must

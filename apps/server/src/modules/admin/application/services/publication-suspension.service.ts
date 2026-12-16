@@ -1,7 +1,7 @@
 /**
  * The take-down switch of a V2 app (WANDIT-181). `AdminPublicationsController`
- * calls `suspend` and `unsuspend` for staff. The `app-hosting` Trigger task
- * calls `suspendForBilling` and `liftBillingSuspension` for a payer with no credits.
+ * calls `suspend` and `unsuspend` for staff. The `app-hosting` and `zero-credit-pause`
+ * Trigger tasks call `suspendForBilling` and `liftBillingSuspension` for a payer with no credits.
  * Each call writes the project columns through `AdminRepository`. Then it
  * rewrites the KV host pointers through `DomainRoutingService`. A suspend with
  * a reason other than `billing` withdraws the desktop release: it clears the
@@ -40,7 +40,7 @@ import {
 
 /**
  * The staff member who clicks the switch. The audit row names this user id.
- * The billing methods take no actor: the `app-hosting` task writes a null actor.
+ * The billing methods take no actor: the two Trigger tasks write a null actor.
  */
 type SuspensionActor = { id: string };
 
@@ -70,7 +70,7 @@ export const r2DesktopReleaseObjects: DesktopReleaseObjects = {
 /** The admin dialog shows this text in its error toast. */
 const PROJECT_GONE_MESSAGE = "The project does not exist or is deleted";
 
-/** The `source` of the audit rows that the `app-hosting` task causes. */
+/** The `source` of the audit rows of both billing tasks. The note of a suspend names its rule. */
 const BILLING_AUDIT_SOURCE = "app-hosting";
 
 /**
@@ -161,9 +161,10 @@ export class PublicationSuspensionService {
 	}
 
 	/**
-	 * Stops a live V2 app with reason `billing` when the grace period of its payer
-	 * is over. False when the project is gone, is a V1 page, or has a reason.
+	 * Stops a live V2 app with reason `billing`: the payer has no credits left, or
+	 * its grace period is over. False when the project is gone, is a V1 page, or has a reason.
 	 * Rejects when a pointer write fails, after it clears the state and rewrites the pointers.
+	 * Rejects before any write when KV is not configured.
 	 */
 	async suspendForBilling(projectId: string, note: string): Promise<boolean> {
 		const target = await this.adminRepository.findSuspensionTarget(projectId);
@@ -176,6 +177,7 @@ export class PublicationSuspensionService {
 		) {
 			return false;
 		}
+		this.assertKvConfigured();
 
 		const suspension: AdminProjectSuspension = {
 			reasonCode: "billing",
@@ -195,8 +197,8 @@ export class PublicationSuspensionService {
 		try {
 			await this.writeSuspensionEffects(projectId, suspension);
 		} catch (error) {
-			// The next hourly run selects only projects with no reason. The revert
-			// lets that run suspend the app again and write every pointer.
+			// The next run of a billing task selects only projects with no reason. The
+			// revert lets that run suspend the app again and write every pointer.
 			await this.revertBillingWrite(projectId, null, "billing");
 			throw error;
 		}
@@ -219,6 +221,7 @@ export class PublicationSuspensionService {
 	 * gone or its reason is not `billing`: a staff reason stays. Staff can also
 	 * set `billing`, so the caller lifts only projects with `hosting_unpaid_since` set.
 	 * Rejects when a pointer write fails, after it sets reason `billing` and rewrites the pointers.
+	 * Rejects before any write when KV is not configured.
 	 */
 	async liftBillingSuspension(projectId: string): Promise<boolean> {
 		const target = await this.adminRepository.findSuspensionTarget(projectId);
@@ -230,6 +233,7 @@ export class PublicationSuspensionService {
 		) {
 			return false;
 		}
+		this.assertKvConfigured();
 
 		// False when staff changed the reason between the read and this write.
 		const written = await this.adminRepository.setProjectSuspensionIf(
@@ -345,6 +349,16 @@ export class PublicationSuspensionService {
 				targetId: projectId,
 				targetType: "project",
 			});
+		}
+	}
+
+	// Without KV, the row says one state and the edge serves the other. The billing
+	// tasks skip a row that already has its state, so no later run repairs it.
+	private assertKvConfigured(): void {
+		if (!this.routing.isKvConfigured()) {
+			throw new Error(
+				"Cloudflare KV is not configured, so the hosts cannot follow a billing change",
+			);
 		}
 	}
 

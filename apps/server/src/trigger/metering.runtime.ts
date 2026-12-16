@@ -1,3 +1,8 @@
+/**
+ * Builds the metering graph of the Trigger.dev tasks by hand, without Nest.
+ * The builder turn, the hosting meters, and the recovery tasks call it.
+ * Each function takes the database pool of one run.
+ */
 import type { createDb } from "@wandit/db";
 import type { AnalyticsService } from "../infrastructure/analytics/analytics.service";
 import { createProviderMeteringGateway } from "../modules/ai-provider/infrastructure/metering-provider-gateway";
@@ -5,6 +10,7 @@ import { ConnectorGenerationRecoveryService } from "../modules/connector-generat
 import { ConnectorGenerationsRepository } from "../modules/connector-generations/infrastructure/persistence/connector-generations.repository";
 import { CreditsService } from "../modules/credits/application/services/credits.service";
 import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { LifecycleEventsService } from "../modules/lifecycle-events/application/services/lifecycle-events.service";
 import { LifecycleEventsRepository } from "../modules/lifecycle-events/infrastructure/persistence/lifecycle-events.repository";
 import { MeteringService } from "../modules/metering/application/services/metering.service";
@@ -22,7 +28,11 @@ const triggerModelPricingCache: ModelPricingCache = new Map();
 type TriggerAnalytics = Pick<AnalyticsService, "capture">;
 
 /** Hand-wires the same metering graph for Trigger.dev's non-Nest runtime. */
-export function createTriggerMetering(db: TriggerDatabase): MeteringService {
+export function createTriggerMetering(
+	db: TriggerDatabase,
+	/** Called after each debit. The `zero-credit-pause` task passes a no-op, so its own debit starts no second run. */
+	zeroCreditPause?: Pick<ZeroCreditPauseDispatcher, "dispatchIfOutOfCredits">,
+): MeteringService {
 	const credits = new CreditsService(new CreditsRepository(db));
 	const pricing = createTriggerModelPricing(db);
 
@@ -33,6 +43,7 @@ export function createTriggerMetering(db: TriggerDatabase): MeteringService {
 		createProviderMeteringGateway(),
 		new OrganizationLimitsRepository(db),
 		new LifecycleEventsService(new LifecycleEventsRepository(db)),
+		zeroCreditPause ?? new ZeroCreditPauseDispatcher(credits),
 	);
 }
 

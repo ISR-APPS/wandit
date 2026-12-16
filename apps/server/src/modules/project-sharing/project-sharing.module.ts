@@ -9,6 +9,7 @@ import { Module } from "@nestjs/common";
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { AppBackendsRepository } from "../app-builder/infrastructure/persistence/app-backends.repository";
 import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
+import { CreditsModule } from "../credits/credits.module";
 import { EmailModule } from "../email/email.module";
 import { ProjectsModule } from "../projects/projects.module";
 import { ProjectInvitationsService } from "./application/services/project-invitations.service";
@@ -21,7 +22,7 @@ import { ProjectSharingController } from "./presentation/http/controllers/projec
 /** Not global: nothing outside this module calls its services. */
 @Module({
 	controllers: [ProjectInvitationsController, ProjectSharingController],
-	imports: [DatabaseModule, EmailModule, ProjectsModule],
+	imports: [CreditsModule, DatabaseModule, EmailModule, ProjectsModule],
 	providers: [
 		// The move counts the destination backends under the same lock as a backend insert.
 		AppBackendsRepository,

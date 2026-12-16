@@ -76,6 +76,8 @@ class InMemoryMeteringRepository {
 	transactionCalls = 0;
 	/** The next N transaction() calls throw before they run, like a lost connection. */
 	failNextTransactions = 0;
+	/** True while a transaction callback runs. */
+	isInTransaction = false;
 	private transactionQueue: Promise<void> = Promise.resolve();
 	private readonly transactionClient = {} as MeteringTransaction;
 
@@ -100,6 +102,7 @@ class InMemoryMeteringRepository {
 		const evidenceSnapshot = new Map(this.evidence);
 
 		try {
+			this.isInTransaction = true;
 			return await fn(this.transactionClient);
 		} catch (error) {
 			this.events.clear();
@@ -116,6 +119,7 @@ class InMemoryMeteringRepository {
 			}
 			throw error;
 		} finally {
+			this.isInTransaction = false;
 			release();
 		}
 	}
@@ -753,6 +757,13 @@ function setup(balance = 10_000, signupGrantCentiCredits = 700) {
 		resolveSignupGrantCentiCredits: vi.fn(async () => signupGrantCentiCredits),
 	} as unknown as LifecycleEventsRepository);
 	credits.setBalance(USER_ID, balance);
+	/** The zero-credit checks, with the balance that each one sees. */
+	const pauseChecks: {
+		balance: number | undefined;
+		cause: string;
+		isInTransaction: boolean;
+		payer: CreditOwner;
+	}[] = [];
 	const service = new MeteringService(
 		repository as unknown as MeteringRepository,
 		credits as unknown as CreditsService,
@@ -760,6 +771,16 @@ function setup(balance = 10_000, signupGrantCentiCredits = 700) {
 		gateway,
 		organizationLimits,
 		lifecycle,
+		{
+			dispatchIfOutOfCredits: async (payer, cause) => {
+				pauseChecks.push({
+					balance: credits.balances.get(USER_ID),
+					cause,
+					isInTransaction: repository.isInTransaction,
+					payer,
+				});
+			},
+		},
 	);
 
 	return {
@@ -768,6 +789,7 @@ function setup(balance = 10_000, signupGrantCentiCredits = 700) {
 		lifecycleEnqueue,
 		lifecycleRows,
 		organizationLimits,
+		pauseChecks,
 		pricing,
 		repository,
 		service,
@@ -775,6 +797,51 @@ function setup(balance = 10_000, signupGrantCentiCredits = 700) {
 }
 
 describe("MeteringService", () => {
+	// A check inside the transaction reads the old ledger sum and misses the zero.
+	it("checks for a zero balance after the commit of each debit of a turn", async () => {
+		const { pauseChecks, service } = setup(1_500);
+		await service.reserve("agent_session", USER_SUBJECT, {
+			credits: 1_000,
+			eventId: CHAT_EVENT_ID,
+			idempotencyKey: "agent:zero-credit",
+			projectId: "proj-1",
+		});
+		// 500 micros are one centi-credit. This total stays inside the margin, so it debits nothing.
+		await service.checkpoint(CHAT_EVENT_ID, {
+			costUsdMicrosSoFar: 100 * 500,
+			modelId: "anthropic/claude-sonnet-5",
+			n: 1,
+		});
+		expect(pauseChecks).toEqual([]);
+
+		await service.checkpoint(CHAT_EVENT_ID, {
+			costUsdMicrosSoFar: 1_500 * 500,
+			modelId: "anthropic/claude-sonnet-5",
+			n: 2,
+		});
+		await service.settle(CHAT_EVENT_ID, {
+			costUsdMicros: 1_600 * 500,
+			finalCredits: 1_600,
+			pricing: "direct",
+			pricingSnapshot: { source: "llm_proxy_rows", usdMicrosPerCredit: 50_000 },
+			rawUsage: { proxy: "rows" },
+		});
+		await service.reconcileAgentSession(CHAT_EVENT_ID, {
+			costUsdMicros: 1_700 * 500,
+			rawUsage: [],
+		});
+
+		const check = {
+			isInTransaction: false,
+			payer: { type: "user", userId: USER_ID },
+		};
+		expect(pauseChecks).toEqual([
+			{ ...check, balance: 0, cause: `checkpoint:2:${CHAT_EVENT_ID}` },
+			{ ...check, balance: -100, cause: `settle:${CHAT_EVENT_ID}` },
+			{ ...check, balance: -200, cause: `reconcile:${CHAT_EVENT_ID}` },
+		]);
+	});
+
 	it("trusts only the exact internal project-title unmetered marker", () => {
 		expect(
 			isBundledUnmeteredStepUsage(
@@ -2685,7 +2752,7 @@ describe("MeteringService", () => {
 			debited,
 			requested,
 		}) => {
-			const { credits, repository, service } = setup(10);
+			const { credits, pauseChecks, repository, service } = setup(10);
 			const usage = {
 				attemptRef: "sb_ref_1",
 				credits: requested,
@@ -2736,6 +2803,15 @@ describe("MeteringService", () => {
 				}),
 			]);
 			expect(credits.balances.get(USER_ID)).toBe(10 - debited);
+			// The replay checks again with the same cause, which covers a crash after the first commit.
+			expect(pauseChecks).toEqual(
+				Array.from({ length: 2 }, () => ({
+					balance: 10 - debited,
+					cause: `postpaid:${first.event.id}`,
+					isInTransaction: false,
+					payer: { type: "user", userId: USER_ID },
+				})),
+			);
 			expect([...repository.evidence.values()]).toEqual([
 				expect.objectContaining({ usageEventId: first.event.id }),
 			]);
