@@ -4,7 +4,8 @@
  * provider cost, debits post-paid hosting usage, and returns the live budget
  * of a running hold. Called by controllers, the chat and generation
  * services, and the Trigger tasks. Writes rows through `MeteringRepository`
- * and ledger entries through `CreditsService`.
+ * and ledger entries through `CreditsService`. After each committed debit it
+ * calls `ZeroCreditPauseDispatcher`, which stops the hosting of an empty payer.
  */
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -25,6 +26,7 @@ import {
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import { MemberCreditLimitError } from "../../../credits/domain/errors/member-credit-limit.error";
 import { FIXED_PRICE_BUILD_OPERATIONS } from "../../../credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { OrganizationLimitsRepository } from "../../../workspaces/infrastructure/persistence/organization-limits.repository";
 import { snapshotCheckpointProgress } from "../../domain/checkpoint-progress";
@@ -191,6 +193,7 @@ type DecimalDollars = {
 	scale: number;
 };
 
+/** The only writer of usage debits. Each debit can take the settled balance below 0, because the work is already done. */
 @Injectable()
 export class MeteringService {
 	private readonly logger = new Logger(MeteringService.name);
@@ -208,6 +211,11 @@ export class MeteringService {
 		private readonly organizationLimits: OrganizationLimitsRepository,
 		@Inject(LifecycleEventsService)
 		private readonly lifecycleEvents: LifecycleEventsService,
+		@Inject(ZeroCreditPauseDispatcher)
+		private readonly zeroCreditPause: Pick<
+			ZeroCreditPauseDispatcher,
+			"dispatchIfOutOfCredits"
+		>,
 	) {}
 
 	async findByIdempotencyKey(
@@ -964,6 +972,21 @@ export class MeteringService {
 		);
 	}
 
+	/**
+	 * Starts the zero-credit pause when the payer of `event` has no credits left.
+	 * Call it after the commit; it never throws, so a paid debit stays a success.
+	 */
+	private pauseIfOutOfCredits(
+		event: AiUsageEvent,
+		/** The ledger phase of the debit; with the event id it names one cause. */
+		phase: string,
+	): Promise<void> {
+		return this.zeroCreditPause.dispatchIfOutOfCredits(
+			this.eventPayer(event),
+			`${phase}:${event.id}`,
+		);
+	}
+
 	/** A personal key stays the raw user id, the same as before payer_user_id. */
 	private eventPayerKey(event: AiUsageEvent): string {
 		return this.payerKey(this.eventPayer(event));
@@ -1017,7 +1040,7 @@ export class MeteringService {
 		// replay check and writes nothing.
 		for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
 			try {
-				return await this.repository.transaction((transaction) =>
+				const settled = await this.repository.transaction((transaction) =>
 					this.lockAndSettlePreparedEvent(
 						eventId,
 						settlement,
@@ -1025,6 +1048,8 @@ export class MeteringService {
 						transaction,
 					),
 				);
+				await this.pauseIfOutOfCredits(settled, "settle");
+				return settled;
 			} catch (error) {
 				// A state conflict is final: the hold is refunded or failed, and a
 				// repeat cannot change it.
@@ -1063,7 +1088,7 @@ export class MeteringService {
 
 		// The ledger row and the row update commit together, so a crash cannot
 		// debit twice or lose the count.
-		return this.repository.transaction(async (transaction) => {
+		const outcome = await this.repository.transaction(async (transaction) => {
 			await this.lockEvent(eventId, transaction);
 			const event = await this.requireEvent(eventId, transaction);
 
@@ -1158,6 +1183,11 @@ export class MeteringService {
 
 			return { debitedCredits: debit, event: updated };
 		});
+		// A lost worker never settles, so the checkpoint debit must start the pause too.
+		if (outcome.debitedCredits > 0) {
+			await this.pauseIfOutOfCredits(outcome.event, `checkpoint:${input.n}`);
+		}
+		return outcome;
 	}
 
 	/**
@@ -1177,7 +1207,7 @@ export class MeteringService {
 	): Promise<{ deltaCredits: number; event: AiUsageEvent }> {
 		this.assertOptionalCost(input.costUsdMicros);
 
-		return this.repository.transaction(async (transaction) => {
+		const outcome = await this.repository.transaction(async (transaction) => {
 			await this.lockEvent(eventId, transaction);
 			const event = await this.requireEvent(eventId, transaction);
 
@@ -1252,6 +1282,8 @@ export class MeteringService {
 				event: updated,
 			};
 		});
+		await this.pauseIfOutOfCredits(outcome.event, "reconcile");
+		return outcome;
 	}
 
 	/**
@@ -1344,6 +1376,7 @@ export class MeteringService {
 
 			return this.settleLockedEvent(event, settlement, prepared, transaction);
 		});
+		await this.pauseIfOutOfCredits(settled, "settle");
 
 		return settled;
 	}
@@ -1416,6 +1449,8 @@ export class MeteringService {
 
 			return { child: settledChild, parent: settledParent };
 		});
+		// The child has the same payer, so one check after the commit covers both debits.
+		await this.pauseIfOutOfCredits(outcome.parent, "settle");
 
 		return outcome;
 	}
@@ -1523,6 +1558,8 @@ export class MeteringService {
 
 			return { child: settledChild, parent: settledParent };
 		});
+		// The child has the same payer, so one check after the commit covers both debits.
+		await this.pauseIfOutOfCredits(outcome.parent, "settle");
 
 		return outcome;
 	}
@@ -1615,16 +1652,27 @@ export class MeteringService {
 	): Promise<AiUsageGenerationRef | null> {
 		this.assertCompletedFixedUnits(completedUnits);
 
-		return this.repository.transaction(async (transaction) => {
+		const outcome = await this.repository.transaction(async (transaction) => {
 			await this.lockEvent(eventId, transaction);
 			const event = await this.requireEvent(eventId, transaction);
 
-			return this.upgradeFixedGenerationUnitsLocked(
+			return {
 				event,
-				completedUnits,
-				transaction,
-			);
+				ref: await this.upgradeFixedGenerationUnitsLocked(
+					event,
+					completedUnits,
+					transaction,
+				),
+			};
 		});
+		// Only a late completion of a reconciled event debits here.
+		if (outcome.event.status === "reconciled") {
+			await this.pauseIfOutOfCredits(
+				outcome.event,
+				`completion:${completedUnits}`,
+			);
+		}
+		return outcome.ref;
 	}
 
 	/**
@@ -1768,7 +1816,7 @@ export class MeteringService {
 		const eventId = randomUUID();
 		const now = new Date();
 
-		return this.repository.transaction(async (transaction) => {
+		const outcome = await this.repository.transaction(async (transaction) => {
 			const event = await this.repository.insertEvent(
 				{
 					attemptRef: usage.attemptRef,
@@ -1828,6 +1876,8 @@ export class MeteringService {
 
 			return { event, replayed: false };
 		});
+		await this.pauseIfOutOfCredits(outcome.event, "postpaid");
+		return outcome;
 	}
 
 	/** Durable provider receipts of one event (read-only). */
@@ -2023,7 +2073,7 @@ export class MeteringService {
 				customerBillableOnly: true,
 			});
 		this.assertOptionalCost(reconciledCostUsdMicros);
-		return this.repository.transaction(async (transaction) => {
+		const outcome = await this.repository.transaction(async (transaction) => {
 			await this.lockEvent(eventId, transaction);
 			const event = await this.requireEvent(eventId, transaction);
 
@@ -2191,6 +2241,8 @@ export class MeteringService {
 				reconciledCostUsdMicros,
 			};
 		});
+		await this.pauseIfOutOfCredits(outcome.event, "reconcile");
+		return outcome;
 	}
 
 	/**
@@ -3327,7 +3379,7 @@ export class MeteringService {
 	async terminalizeReconciliationFailure(
 		eventId: string,
 	): Promise<AiUsageEvent> {
-		return this.repository.transaction(async (transaction) => {
+		const failed = await this.repository.transaction(async (transaction) => {
 			await this.lockEvent(eventId, transaction);
 			const event = await this.requireEvent(eventId, transaction);
 
@@ -3423,6 +3475,12 @@ export class MeteringService {
 
 			return updated;
 		});
+		// Only the dead-letter charge closes the hold. The attempt count keeps its cause unique.
+		await this.pauseIfOutOfCredits(
+			failed,
+			`reconcile-failed:${failed.reconcileAttempts}`,
+		);
+		return failed;
 	}
 
 	/**

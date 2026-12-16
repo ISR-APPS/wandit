@@ -49,6 +49,7 @@ import {
 	ownerFromIds,
 } from "../src/modules/credits/domain/credit-owner";
 import { CreditsRepository } from "../src/modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../src/modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainsRepository } from "../src/modules/domains/infrastructure/persistence/domains.repository";
 import { OrderRefundsService } from "../src/modules/orders/application/services/order-refunds.service";
 import { PaymentOrdersRepository } from "../src/modules/orders/infrastructure/persistence/payment-orders.repository";
@@ -479,6 +480,7 @@ async function main(): Promise<void> {
 			),
 			stripeProvider,
 			new StarterPassesRepository(database),
+			new ZeroCreditPauseDispatcher(credits),
 		),
 		new FinancialReconciliationOutboxRepository(database),
 	);

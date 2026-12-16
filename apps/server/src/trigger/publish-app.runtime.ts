@@ -8,7 +8,8 @@
  * through the W4P client, write the KV pointers of the slug host and of the
  * custom domains, and promote the `deployments` row. Next, they delete the
  * stored outputs in R2 that no rollback target uses, write an audit row,
- * and queue the sync of the backend login URLs.
+ * and queue the sync of the backend login URLs. Last, they start the
+ * zero-credit pause when the payer ran out of credits during the publish.
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -61,6 +62,8 @@ import type {
 import type { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import type { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
 import { startSandboxWithoutTurn } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
+import { ownerFromIds } from "../modules/credits/domain/credit-owner";
+import type { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainProviderError } from "../modules/domains/domain/errors/domain.errors";
 import type { ProjectDomainHook } from "../modules/domains/domain/ports/project-domain-hook.port";
 import type { DomainRoutingService } from "../modules/domains/infrastructure/cloudflare/domain-routing.service";
@@ -167,6 +170,8 @@ export type PublishAppDeps = {
 	audit: Pick<AuditEventsService, "record">;
 	/** Queues the sync of the backend login URLs after the app goes live. */
 	authUrlSync: ProjectDomainHook;
+	/** Starts the pause run of a payer with no credits. It never throws. */
+	zeroCreditPause: Pick<ZeroCreditPauseDispatcher, "dispatchIfOutOfCredits">;
 	/** `env.SITES_DOMAIN`: the zone of the `{slug}.{domain}` host. */
 	sitesDomain: string;
 	/** `env.SITES_SLUG_SUFFIX`: `"-stg"` on staging. A first publish puts it at the end of the new slug. */
@@ -389,6 +394,12 @@ export async function runPublishApp(
 			targetType: "app_build",
 		});
 		await syncAuthUrls(deps, row.projectId);
+		// The credits can run out during the build. The pause run of that debit saw no
+		// live app, so this app needs its own check.
+		await deps.zeroCreditPause.dispatchIfOutOfCredits(
+			ownerFromIds(project.userId, project.organizationId),
+			`publish:${row.id}`,
+		);
 		return { errorCode: null, outcome: "published" };
 	} catch (error) {
 		const errorCode = errorCodeOf(error);

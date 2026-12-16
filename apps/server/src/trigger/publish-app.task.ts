@@ -44,6 +44,9 @@ import {
 	supabaseWorkerClientFromEnv,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
 import { TriggerSyncBackendAuthUrlsTaskStarter } from "../modules/app-builder/infrastructure/trigger/trigger-sync-backend-auth-urls-task-starter";
+import { CreditsService } from "../modules/credits/application/services/credits.service";
+import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainRoutingService } from "../modules/domains/infrastructure/cloudflare/domain-routing.service";
 import { DomainsRepository } from "../modules/domains/infrastructure/persistence/domains.repository";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
@@ -181,5 +184,8 @@ function composeDeps(
 				}
 			: null,
 		workers: workersForPlatformsClientFromEnv(env, Sentry.logger),
+		zeroCreditPause: new ZeroCreditPauseDispatcher(
+			new CreditsService(new CreditsRepository(db)),
+		),
 	};
 }

@@ -10,10 +10,11 @@
  * config, with the sender of the sign-up code email when the worker and the
  * template have it. Mark active, or pause the project when a delete moved
  * the row to `deleting`. Write the `.env` of a running sandbox.
- * Write the audit row. It calls `AppBackendsRepository`,
+ * Write the audit row. Start the zero-credit pause when the payer ran out
+ * of credits during the run. It calls `AppBackendsRepository`,
  * `SupabaseManagementClient`, `ProjectSecretsService`,
  * `AppPublishRepository.findProject`, `SandboxProvider.findRunning`,
- * `AuditEventsRepository`, and Sentry. `provision-backend.task.ts` calls it
+ * `AuditEventsRepository`, `ZeroCreditPauseDispatcher`, and Sentry. `provision-backend.task.ts` calls it
  * through `createProvisionBackendRuntime`; the spec runs
  * `runProvisionBackend` on fakes. No Nest here: Trigger workers compose
  * dependencies by hand.
@@ -71,6 +72,10 @@ import {
 	SupabaseManagementError,
 	supabaseWorkerClientFromEnv,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
+import { CreditsService } from "../modules/credits/application/services/credits.service";
+import { ownerFromIds } from "../modules/credits/domain/credit-owner";
+import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { systemProjectScope } from "../modules/projects/domain/project-scope";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
 
@@ -111,6 +116,8 @@ export type ProvisionBackendDeps = {
 	secrets: Pick<ProjectSecretsService, "set">;
 	/** Append-only writer of the `backend.provisioned` audit row. */
 	auditEvents: Pick<AuditEventsRepository, "insert">;
+	/** Starts the pause run of a payer with no credits. It never throws. */
+	zeroCreditPause: Pick<ZeroCreditPauseDispatcher, "dispatchIfOutOfCredits">;
 	/** Finds the project's sandbox only when it runs now; a stopped one stays stopped. */
 	sandboxes: Pick<SandboxProvider, "findRunning">;
 	/**
@@ -609,6 +616,12 @@ export async function runProvisionBackend(
 			ref,
 			elapsedMs: String(deps.now() - startedAt),
 		});
+		// The credits can run out during the 10 minutes of a create. The pause run of that
+		// debit skips a `creating` row, so this backend needs its own check.
+		await deps.zeroCreditPause.dispatchIfOutOfCredits(
+			ownerFromIds(row.userId, row.organizationId),
+			`backend-active:${requestKey}`,
+		);
 		return { outcome: "active", failureCode: null };
 	} catch (error) {
 		return fail(deps, {
@@ -806,6 +819,9 @@ export function createProvisionBackendRuntime(db: TriggerDatabase): {
 					// A 5 s wait does not checkpoint, so the machine bills during the poll.
 					// LIMIT: at most 600 s of small-1x, about $0.02 for each backend. Upgrade: a poll interval above 5 s.
 					sleep: (ms) => wait.for({ seconds: ms / 1000 }),
+					zeroCreditPause: new ZeroCreditPauseDispatcher(
+						new CreditsService(new CreditsRepository(db)),
+					),
 				},
 				input,
 			),

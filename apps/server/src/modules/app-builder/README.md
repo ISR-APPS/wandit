@@ -997,15 +997,16 @@ warning. Every audit row of these routes goes through `AuditEventsService`
 - `POST /` with `{ requestKey }` answers 202 and a `queued` build of the
   head of `main`. Without the W4P client or R2 it answers 503
   `V2_ENV_MISSING`; without KV (and without `ALLOW_PUBLISH_WITHOUT_KV`)
-  503 `PUBLISH_UNAVAILABLE`; with a negative settled balance 402; with no
+  503 `PUBLISH_UNAVAILABLE`; with a settled balance of 0 or less 402; with no
   saved version 409 `PUBLISH_NO_VERSION`; with a live build 409
   `PUBLISH_ACTIVE`. The publish action costs no credits. The hourly
   `app-hosting` task bills a live app after the fact. It debits one
   `app_hosting` event per live app and UTC day, at the Cloudflare cost
-  plus 20 percent (`docs/v2/runbook.md`, "Hosting meter"). A payer with
-  no credits gets 7 days of grace. Then the task suspends the app with the
-  reason `billing`. A newest billed day of 1 credit or more suspends it at
-  once. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
+  plus 20 percent (`docs/v2/runbook.md`, "Hosting meter"). When a debit
+  leaves a balance of 0 or less, the task `zero-credit-pause` suspends the
+  app at once with the reason `billing`. The hourly task is the fallback.
+  It gives 7 days of grace, or none when the newest billed day cost 1
+  credit or more. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
   that asks for credits. After a top-up, the next hourly run lifts it.
 - `POST /rollback` with `{ deploymentId, requestKey }` answers 202 and a
   `queued` build whose `sourceBuildId` names the stored output to upload
