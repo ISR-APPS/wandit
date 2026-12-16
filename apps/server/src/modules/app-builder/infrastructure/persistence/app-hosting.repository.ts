@@ -2,8 +2,8 @@
  * Reads and writes of the Cloudflare hosting meter (cloudflare D1, D8): the
  * live V2 apps with their stored build bytes and custom hostnames, the owners
  * of usage rows, the grace period column, and the billing suspensions.
- * The `app-hosting` Trigger runtime composes it with the Trigger database,
- * like `ProjectLivenessRepository`.
+ * The `app-hosting` and `zero-credit-pause` Trigger runtimes compose it with
+ * the Trigger database, like `ProjectLivenessRepository`.
  */
 import { Inject, Injectable } from "@nestjs/common";
 import type { SuspendedReasonCode } from "@wandit/contracts";
@@ -17,6 +17,7 @@ import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
+import type { CreditOwner } from "../../../credits/domain/credit-owner";
 
 /** One live V2 app: a project row that is not deleted, with an `active` deployment of kind `app`. */
 export type LiveAppRow = {
@@ -48,6 +49,7 @@ export type HostingOwner = {
 // A second name for `deployments`, so the first-publish subquery does not read the joined live row.
 const publishHistory = alias(deployments, "publish_history");
 
+/** It writes only `hosting_unpaid_since`. The suspension columns belong to `AdminRepository`. */
 @Injectable()
 export class AppHostingRepository {
 	constructor(@Inject(DATABASE) private readonly db: Database) {}
@@ -55,8 +57,12 @@ export class AppHostingRepository {
 	/**
 	 * Every live V2 app with the facts of its fixed fees, suspended apps too.
 	 * The unique index `deployments_active_project_uq` gives one row per project.
+	 * The zero-credit pause passes one payer and gets only the apps of that payer.
 	 */
-	async listLiveApps(): Promise<LiveAppRow[]> {
+	async listLiveApps(
+		/** The pool whose apps to read; the hourly meter omits it and reads every pool. */
+		payer?: CreditOwner,
+	): Promise<LiveAppRow[]> {
 		// The first app deployment that went live: `superseded` and `unpublished` rows were live once.
 		const firstPublish = this.db
 			.select({ at: sql`min(${publishHistory.createdAt})` })
@@ -89,6 +95,16 @@ export class AppHostingRepository {
 					inArray(domains.status, ["configuring", "active"]),
 				),
 			);
+		// A personal payer owns only rows with no org: an org row keeps its creator in `user_id`.
+		const payerPredicate =
+			payer === undefined
+				? undefined
+				: payer.type === "user"
+					? and(
+							eq(projects.userId, payer.userId),
+							isNull(projects.organizationId),
+						)
+					: eq(projects.organizationId, payer.organizationId);
 		// LIMIT: one query loads every live app into the memory of one run. Upgrade: page by project id.
 		return this.db
 			.select({
@@ -114,7 +130,13 @@ export class AppHostingRepository {
 					eq(deployments.status, "active"),
 				),
 			)
-			.where(and(isNull(projects.deletedAt), eq(projects.engine, "v2_app")));
+			.where(
+				and(
+					isNull(projects.deletedAt),
+					eq(projects.engine, "v2_app"),
+					payerPredicate,
+				),
+			);
 	}
 
 	/**

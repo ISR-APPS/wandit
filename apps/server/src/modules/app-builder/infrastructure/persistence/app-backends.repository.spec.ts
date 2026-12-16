@@ -698,6 +698,37 @@ describe("AppBackendsRepository.listLifecycleCandidates", () => {
 
 		expect(await repository.listLifecycleCandidates()).toEqual([]);
 	});
+
+	// Without the filter, one empty pool pauses the backends of every payer.
+	it.each([
+		{
+			owned: [
+				'"app_backends"."user_id" = $1',
+				'"app_backends"."organization_id" is null',
+			],
+			ownerId: "user-1",
+			payer: { type: "user" as const, userId: "user-1" },
+		},
+		{
+			owned: ['"app_backends"."organization_id" = $1'],
+			ownerId: "org-1",
+			payer: { organizationId: "org-1", type: "org" as const },
+		},
+	])("reads only the rows of the $payer.type payer", async ({
+		owned,
+		ownerId,
+		payer,
+	}) => {
+		const { repository, where } = setupList([]);
+
+		await repository.listLifecycleCandidates(payer);
+
+		const predicate = compile(where.mock.calls[0]?.[0]);
+		expect(predicate.params[0]).toBe(ownerId);
+		for (const condition of owned) {
+			expect(predicate.sql).toContain(condition);
+		}
+	});
 });
 
 describe("AppBackendsRepository.countActiveForOwner", () => {

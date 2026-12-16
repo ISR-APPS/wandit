@@ -91,6 +91,7 @@ function buildService(setup: LimitsSetup) {
 		{} as MeteringGateway,
 		limits,
 		{ enqueueCreditThresholds: vi.fn() } as unknown as LifecycleEventsService,
+		{ dispatchIfOutOfCredits: async () => undefined },
 	);
 
 	return { consumeCalls, credits, insertedEvents, limits, service };

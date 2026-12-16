@@ -6,7 +6,7 @@ import {
 import type { PublishGateFinding } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SettledCreditBalance } from "../../../credits/application/services/credits.service";
+import { userOwner } from "../../../credits/domain/credit-owner";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
 import {
 	type ProjectScope,
@@ -172,21 +172,6 @@ function deploymentRow(
 	};
 }
 
-// A settled balance snapshot in centi-credits; only the two totals matter here.
-function balance(settledBalance: number): SettledCreditBalance {
-	return {
-		balance: settledBalance,
-		plan: 0,
-		promo: 0,
-		settledBalance,
-		settledPlan: 0,
-		settledPromo: 0,
-		settledTopup: settledBalance,
-		starterPassRequired: false,
-		topup: settledBalance,
-	};
-}
-
 function setup() {
 	const order: string[] = [];
 	const publish = {
@@ -261,7 +246,7 @@ function setup() {
 		),
 	};
 	const credits = {
-		getSettledBalance: vi.fn(async () => balance(500)),
+		assertPayerCanSpend: vi.fn(async (): Promise<void> => undefined),
 	};
 	const routing = {
 		deleteHostPointer: vi.fn(async (_host: string) => {
@@ -401,19 +386,29 @@ describe("PublishService.publishHead", () => {
 		).resolves.toMatchObject({ status: "queued" });
 	});
 
-	it("answers 402 on a negative settled balance and publishes on zero", async () => {
-		const { credits, publish, service } = setup();
-		credits.getSettledBalance.mockResolvedValueOnce(balance(-120));
+	// An app that goes live at 0 credits hosts for free until the next hourly run.
+	it("answers 402 and writes nothing when the payer cannot spend", async () => {
+		const { credits, publish, service, starter } = setup();
+		credits.assertPayerCanSpend.mockRejectedValue(
+			new InsufficientCreditsError(1, 0, 0, {
+				isActor: true,
+				kind: "user",
+				organizationId: null,
+			}),
+		);
 
 		await expect(
 			service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
 		).rejects.toBeInstanceOf(InsufficientCreditsError);
-		expect(publish.insertQueued).not.toHaveBeenCalled();
 
-		credits.getSettledBalance.mockResolvedValueOnce(balance(0));
-		await expect(
-			service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
-		).resolves.toMatchObject({ status: "queued" });
+		// The web app opens its billing window only for a required amount above 0.
+		expect(credits.assertPayerCanSpend).toHaveBeenCalledWith(
+			userOwner("user-1"),
+			"user-1",
+			1,
+		);
+		expect(publish.insertQueued).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
 	});
 
 	it("answers 409 PUBLISH_NO_VERSION without a saved head", async () => {

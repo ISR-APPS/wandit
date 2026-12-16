@@ -771,8 +771,12 @@ export class AppBackendsRepository {
 	 * `creating`, `restoring`, and `deleting` row, the `error` rows the sweep
 	 * has not marked stopped, every row with unbilled hosting time, and every
 	 * row of a soft-deleted project. Without a ref no Supabase project exists.
+	 * The zero-credit pause passes one payer and gets only the rows of that payer.
 	 */
-	async listLifecycleCandidates(): Promise<BackendLifecycleRow[]> {
+	async listLifecycleCandidates(
+		/** The pool whose backends to read; the daily sweep omits it and reads every pool. */
+		payer?: CreditOwner,
+	): Promise<BackendLifecycleRow[]> {
 		// LIMIT: one query reads every running backend and every candidate row.
 		// Upgrade: page by id when the backends reach tens of thousands.
 		const rows = await this.db
@@ -806,6 +810,7 @@ export class AppBackendsRepository {
 			.innerJoin(projects, eq(projects.id, appBackends.projectId))
 			.where(
 				and(
+					payer === undefined ? undefined : this.ownerPredicate(payer),
 					sql`${appBackends.ref} IS NOT NULL`,
 					or(
 						eq(appBackends.status, "active"),
@@ -895,15 +900,6 @@ export class AppBackendsRepository {
 		/** The pool, or the transaction of `writeCreatingWithinLimit`. */
 		client: AppBackendsClient = this.db,
 	): Promise<number> {
-		// Same owner split as `SubscriptionsRepository.findActiveByOwner`: a
-		// personal count must not see the rows of an org the user created.
-		const ownerPredicate =
-			owner.type === "user"
-				? and(
-						eq(appBackends.userId, owner.userId),
-						isNull(appBackends.organizationId),
-					)
-				: eq(appBackends.organizationId, owner.organizationId);
 		const [row] = await client
 			.select({ total: sql<number>`count(*)::int` })
 			.from(appBackends)
@@ -913,8 +909,24 @@ export class AppBackendsRepository {
 				projects,
 				and(eq(projects.id, appBackends.projectId), isNull(projects.deletedAt)),
 			)
-			.where(and(ownerPredicate, inArray(appBackends.status, OWNED_STATUSES)));
+			.where(
+				and(
+					this.ownerPredicate(owner),
+					inArray(appBackends.status, OWNED_STATUSES),
+				),
+			);
 
 		return row?.total ?? 0;
+	}
+
+	// Same owner split as `SubscriptionsRepository.findActiveByOwner`: a
+	// personal read must not see the rows of an org the user created.
+	private ownerPredicate(owner: CreditOwner) {
+		return owner.type === "user"
+			? and(
+					eq(appBackends.userId, owner.userId),
+					isNull(appBackends.organizationId),
+				)
+			: eq(appBackends.organizationId, owner.organizationId);
 	}
 }

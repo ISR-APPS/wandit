@@ -436,7 +436,7 @@ export async function runBackendPauseSweep(
 	}
 
 	// Product rule: a payer with no credits keeps no running backend. The debit of the last day stays as a negative balance.
-	// LIMIT: the balance is read once a day, so a backend can run about 27 hours after its payer reaches zero. Upgrade: an hourly sweep.
+	// The `zero-credit-pause` task pauses these rows at the debit. This daily step covers a lost or failed run of it.
 	const outOfCredits = isBilling
 		? await selectOutOfCredits(deps, rows, result)
 		: [];
@@ -460,32 +460,10 @@ export async function runBackendPauseSweep(
 			? "no_credits"
 			: "idle";
 		try {
-			try {
-				await client.pauseProject(fields);
-			} catch (error) {
-				// Supabase can apply a pause and still fail the answer, and a row
-				// write that failed last run leaves an `active` row on a paused
-				// project. The status read keeps the row in step.
-				let status: SupabaseProjectStatus | null = null;
-				try {
-					status = (await client.getProject(fields)).status;
-				} catch (readError) {
-					deps.logger.warn("backend.pause-sweep.pause-check-failed", {
-						...fields,
-						error: getErrorMessage(readError),
-					});
-				}
-				if (status !== "INACTIVE" && status !== "PAUSING") {
-					throw error;
-				}
-			}
-			if (!(await deps.backends.markPaused(row.projectId))) {
-				// The row left `active` during the call, for example to `deleting`.
-				deps.logger.warn("backend.pause-sweep.row-moved", fields);
+			if (!(await pauseActiveBackend(deps, client, row, reason))) {
 				continue;
 			}
 			result.paused += 1;
-			deps.logger.info("backend.pause-sweep.paused", { ...fields, reason });
 		} catch (error) {
 			result.pauseFailed += 1;
 			deps.logger.warn("backend.pause-sweep.pause-failed", {
@@ -494,7 +472,6 @@ export async function runBackendPauseSweep(
 			});
 			continue;
 		}
-		await audit(deps, row, "backend.paused", reason);
 		if (isBilling) {
 			await closeHostingAtPause(deps, client, row, meterCursors, result);
 		}
@@ -580,6 +557,50 @@ export async function runBackendPauseSweep(
 		await audit(deps, row, "backend.deleted", null);
 	}
 	return result;
+}
+
+/**
+ * Pauses the Supabase project of one `active` row, moves the row to `paused`, and writes the audit row.
+ * This sweep and `zero-credit-pause.runtime.ts` call it. False when the row left `active` first.
+ * Rejects when Supabase refuses the pause or the row write fails; a second call is safe.
+ */
+export async function pauseActiveBackend(
+	deps: Pick<BackendPauseSweepDeps, "auditEvents" | "logger"> & {
+		/** Moves the row from `active` to `paused` with a compare-and-set. */
+		backends: Pick<AppBackendsRepository, "markPaused">;
+	},
+	client: Pick<SupabaseManagementClient, "getProject" | "pauseProject">,
+	row: BackendLifecycleRow,
+	reason: PauseReason,
+): Promise<boolean> {
+	const fields = { projectId: row.projectId, ref: row.ref };
+	try {
+		await client.pauseProject(fields);
+	} catch (error) {
+		// Supabase can apply a pause and still fail the answer, and a row
+		// write that failed last run leaves an `active` row on a paused
+		// project. The status read keeps the row in step.
+		let status: SupabaseProjectStatus | null = null;
+		try {
+			status = (await client.getProject(fields)).status;
+		} catch (readError) {
+			deps.logger.warn("backend.pause-sweep.pause-check-failed", {
+				...fields,
+				error: getErrorMessage(readError),
+			});
+		}
+		if (status !== "INACTIVE" && status !== "PAUSING") {
+			throw error;
+		}
+	}
+	if (!(await deps.backends.markPaused(row.projectId))) {
+		// The row left `active` during the call, for example to `deleting`.
+		deps.logger.warn("backend.pause-sweep.row-moved", fields);
+		return false;
+	}
+	deps.logger.info("backend.pause-sweep.paused", { ...fields, reason });
+	await audit(deps, row, "backend.paused", reason);
+	return true;
 }
 
 // The active rows of live projects whose payer has a settled balance of 0 or
