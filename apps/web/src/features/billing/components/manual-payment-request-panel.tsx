@@ -1,5 +1,5 @@
 /**
- * "Cash / transfer" tab of the top-up dialog: a contact form for an offline top-up request.
+ * The cash or transfer option in the top-up dialog collects contact details for an offline request.
  * Rendered by topup-dialog.tsx with the amount that the dialog parsed. Calls the manual-request queries and mutations.
  * An admin then calls the customer and records the top-up in the admin app.
  */
@@ -63,7 +63,6 @@ import { formatLocalPrice } from "@/features/billing/lib/price-format";
 import { usePurchaseSummary } from "@/features/billing/lib/purchase-summary";
 import { getApiErrorMessage, isApiClientError } from "@/lib/api-client";
 import { useDictionary, useTranslation } from "@/lib/i18n";
-import { TopupCreditsLine } from "./topup-receipt";
 
 const NO_METHOD_PREFERENCE = "none";
 
@@ -239,9 +238,6 @@ export function ManualPaymentRequestPanel({
 						{offline.localPriceNote}
 					</p>
 				) : null}
-				<div className="mt-2">
-					<TopupCreditsLine amountUsd={amountUsd} />
-				</div>
 			</div>
 
 			<FieldGroup className="grid gap-4 sm:grid-cols-2">

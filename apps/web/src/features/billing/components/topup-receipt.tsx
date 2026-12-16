@@ -1,10 +1,11 @@
 /**
  * Receipt of the top-up kit: a paper ticket with the price, the base credits, the bonus, and the total.
- * The wallet card, the top-up dialog, and /pricing render it. The SlickPay and offline tabs render TopupCreditsLine.
+ * The wallet and pricing page show the ticket. The dialog folds it under the credit total.
  * Every number comes from topupQuoteForUsd in the contracts. The server grants the same quote.
  */
-import { topupQuoteForUsd } from "@wandit/contracts";
+import { type TopupQuote, topupQuoteForUsd } from "@wandit/contracts";
 import { cn } from "@wandit/ui/lib/utils";
+import { ChevronDown } from "lucide-react";
 import {
 	motion,
 	useReducedMotion,
@@ -28,8 +29,8 @@ type TopupReceiptProps = {
 	amountUsd: number | null;
 	/** Ground around the ticket. The ticket itself is always paper. */
 	tone: TopupTone;
-	/** "full" on /pricing. "compact" in the dialog and on the wallet card. */
-	size: "full" | "compact";
+	/** "full" on /pricing. "compact" on the wallet card. "dialog" keeps the total above the folded ticket. */
+	size: "full" | "compact" | "dialog";
 	/** Price of the amount in DZD, from formatLocalPrice with the rate of useDzdPerUsdRate. Undefined when the rate is not known. */
 	localPriceLabel?: string;
 	/** Called by the nudge button with the first amount of the next bonus tier, in whole USD. */
@@ -53,7 +54,7 @@ const TICKET_EDGE_CLASS = {
 // A short spring: the total settles in about 0.4 s, so a fast drag on the meter never lags behind.
 const TOTAL_SPRING = { stiffness: 260, damping: 32, mass: 0.6 };
 
-/** The ticket and, under it, the nudge to the next bonus tier. */
+/** The next bonus tier stays available when the user folds the ticket. */
 export function TopupReceipt({
 	amountUsd,
 	tone,
@@ -69,86 +70,112 @@ export function TopupReceipt({
 	const bonusText = (percent: number) =>
 		t("billing.topup.bonusLabel", { percent: formatNumber(percent, locale) });
 
-	return (
-		<div className="flex flex-col gap-3">
-			<div className={TICKET_EDGE_CLASS[tone]}>
-				<section
-					aria-label={copy.receipt.label}
-					style={PERFORATED_EDGE_STYLE}
-					className={cn(
-						"rounded-b-2xl bg-paper font-grotesk text-night tabular-nums",
-						isFull ? "px-6 pt-7 pb-5" : "px-4 pt-5 pb-4",
-					)}
-				>
-					<dl className={cn("grid gap-2", isFull ? "text-[15px]" : "text-sm")}>
-						<ReceiptLine label={copy.receipt.youPay}>
-							{/* A receipt prints the cents: "$40.00". */}
-							<bdi>
-								{amountUsd === null
-									? "—"
-									: new Intl.NumberFormat(locale, {
-											style: "currency",
-											currency: "USD",
-										}).format(amountUsd)}
-							</bdi>
-							{localPriceLabel && amountUsd !== null ? (
-								<span className="block text-end font-normal text-night/55 text-xs">
-									{t("billing.topup.receipt.localPrice", {
-										price: localPriceLabel,
-									})}
-								</span>
-							) : null}
-						</ReceiptLine>
-						<ReceiptLine label={copy.receipt.credits}>
-							{quote === null ? "—" : formatNumber(quote.baseCredits, locale)}
-						</ReceiptLine>
-						{quote !== null && quote.bonusCredits > 0 ? (
-							<ReceiptLine
-								label={t("billing.topup.receipt.bonus", {
-									percent: bonusText(quote.bonusPercent),
+	// An invalid amount has no total. The picker shows its error in place of the summary.
+	if (size === "dialog" && !quote) return null;
+
+	const ticket = (
+		<div className={TICKET_EDGE_CLASS[tone]}>
+			<section
+				aria-label={copy.receipt.label}
+				style={PERFORATED_EDGE_STYLE}
+				className={cn(
+					"rounded-b-2xl bg-paper font-grotesk text-night tabular-nums",
+					isFull ? "px-6 pt-7 pb-5" : "px-4 pt-5 pb-4",
+				)}
+			>
+				<dl className={cn("grid gap-2", isFull ? "text-[15px]" : "text-sm")}>
+					<ReceiptLine label={copy.receipt.youPay}>
+						{/* A receipt prints the cents: "$40.00". */}
+						<bdi>
+							{amountUsd === null
+								? "—"
+								: new Intl.NumberFormat(locale, {
+										style: "currency",
+										currency: "USD",
+									}).format(amountUsd)}
+						</bdi>
+						{localPriceLabel && amountUsd !== null ? (
+							<span className="block text-end font-normal text-night/55 text-xs">
+								{t("billing.topup.receipt.localPrice", {
+									price: localPriceLabel,
 								})}
-								className="text-ember-deep"
-							>
-								<bdi>+{formatNumber(quote.bonusCredits, locale)}</bdi>
-							</ReceiptLine>
-						) : null}
-					</dl>
-					<div
-						aria-hidden
-						className="my-3.5 border-night/20 border-t border-dashed"
-					/>
-					<div
-						aria-live="polite"
-						className="flex items-baseline justify-between gap-3"
-					>
-						<span className="font-semibold text-night/70 text-sm">
-							{copy.receipt.youGet}
-						</span>
-						<span className="flex items-baseline gap-1.5">
-							<span
-								className={cn(
-									"font-bold leading-none tracking-[-0.04em]",
-									isFull ? "text-[2.5rem]" : "text-[1.75rem]",
-								)}
-							>
-								{quote === null ? (
-									"—"
-								) : (
-									<RollingCredits credits={quote.credits} locale={locale} />
-								)}
 							</span>
-							{quote === null ? null : (
-								<span className="font-semibold text-night/70 text-sm">
-									{t("billing.topup.receipt.totalUnit", {
-										count: quote.credits,
-									})}
-								</span>
+						) : null}
+					</ReceiptLine>
+					<ReceiptLine label={copy.receipt.credits}>
+						{quote === null ? "—" : formatNumber(quote.baseCredits, locale)}
+					</ReceiptLine>
+					{quote !== null && quote.bonusCredits > 0 ? (
+						<ReceiptLine
+							label={t("billing.topup.receipt.bonus", {
+								percent: bonusText(quote.bonusPercent),
+							})}
+							className="text-ember-deep"
+						>
+							<bdi>+{formatNumber(quote.bonusCredits, locale)}</bdi>
+						</ReceiptLine>
+					) : null}
+				</dl>
+				<div
+					aria-hidden
+					className="my-3.5 border-night/20 border-t border-dashed"
+				/>
+				<div
+					aria-live={size === "dialog" ? "off" : "polite"}
+					className="flex items-baseline justify-between gap-3"
+				>
+					<span className="font-semibold text-night/70 text-sm">
+						{copy.receipt.youGet}
+					</span>
+					<span className="flex items-baseline gap-1.5">
+						<span
+							className={cn(
+								"font-bold leading-none tracking-[-0.04em]",
+								isFull ? "text-[2.5rem]" : "text-[1.75rem]",
+							)}
+						>
+							{quote === null ? (
+								"—"
+							) : (
+								<RollingCredits credits={quote.credits} locale={locale} />
 							)}
 						</span>
-					</div>
-					<p className="mt-3 text-night/55 text-xs">{copy.receipt.footer}</p>
-				</section>
-			</div>
+						{quote === null ? null : (
+							<span className="font-semibold text-night/70 text-sm">
+								{t("billing.topup.receipt.totalUnit", {
+									count: quote.credits,
+								})}
+							</span>
+						)}
+					</span>
+				</div>
+				<p className="mt-3 text-night/55 text-xs">{copy.receipt.footer}</p>
+			</section>
+		</div>
+	);
+
+	return (
+		<div className={cn("flex flex-col", size === "dialog" ? "gap-2" : "gap-3")}>
+			{size === "dialog" && quote ? (
+				<details className="group/receipt">
+					<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-2xl bg-spark/15 px-3 py-2 text-night outline-offset-2 ring-1 ring-spark/30 hover:bg-spark/20 focus-visible:outline-2 focus-visible:outline-ember dark:text-foreground [&::-webkit-details-marker]:hidden">
+						<Spark className="size-4 text-ember-text" />
+						<span
+							aria-live="polite"
+							className="flex-1 font-grotesk font-semibold text-sm tabular-nums"
+						>
+							<TopupCreditsLine quote={quote} />
+						</span>
+						<ChevronDown
+							aria-hidden
+							className="size-4 shrink-0 group-open/receipt:rotate-180 motion-safe:transition-transform"
+						/>
+					</summary>
+					<div className="mt-2">{ticket}</div>
+				</details>
+			) : (
+				ticket
+			)}
 
 			{/* The nudge names the next tier each time one exists. A click moves the amount to it. */}
 			{nextTier && amountUsd !== null ? (
@@ -226,30 +253,18 @@ function RollingCredits({
 	);
 }
 
-/**
- * One line for the SlickPay and offline tabs: "You get 420 credits, with 20 bonus".
- * Renders nothing while the amount is not valid. The numbers come from topupQuoteForUsd.
- */
-export function TopupCreditsLine({ amountUsd }: { amountUsd: number | null }) {
+/** The collapsed ticket includes the bonus in the total. */
+function TopupCreditsLine({ quote }: { quote: TopupQuote }) {
 	const { locale, t } = useTranslation();
-
-	if (amountUsd === null) {
-		return null;
-	}
-	const quote = topupQuoteForUsd(amountUsd);
 	const credits = t("credits.creditUnit", {
 		count: quote.credits,
 		countDisplay: formatNumber(quote.credits, locale),
 	});
 
-	return (
-		<p className="font-grotesk font-semibold text-sm tabular-nums">
-			{quote.bonusCredits > 0
-				? t("billing.topup.youGetWithBonus", {
-						credits,
-						bonus: formatNumber(quote.bonusCredits, locale),
-					})
-				: t("billing.topup.creditsYouGet", { credits })}
-		</p>
-	);
+	return quote.bonusCredits > 0
+		? t("billing.topup.youGetWithBonus", {
+				credits,
+				bonus: formatNumber(quote.bonusCredits, locale),
+			})
+		: t("billing.topup.creditsYouGet", { credits });
 }

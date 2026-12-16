@@ -1,10 +1,10 @@
 /**
  * Amount picker of the top-up kit, in whole USD. Layout "meter" shows a big field and the Spark Meter slider.
- * Layout "compact" shows presets, a field, and a static bonus track. The wallet card and /pricing use "meter".
- * The top-up dialog uses "compact". The picker parses the text with parseTopupAmountUsd and reads TOPUP_BONUS_TIERS.
+ * The dialog shows each preset with its bonus. The wallet card and /pricing use "meter".
+ * The picker uses parseTopupAmountUsd and the shared top-up quote.
  * The min and max texts add the DZD price when useDzdPerUsdRate knows the rate.
  */
-import { TOPUP_BONUS_TIERS } from "@wandit/contracts";
+import { TOPUP_BONUS_TIERS, topupQuoteForUsd } from "@wandit/contracts";
 import { Slider } from "@wandit/ui/components/slider";
 import { cn } from "@wandit/ui/lib/utils";
 import {
@@ -45,13 +45,13 @@ type TopupAmountPickerProps = {
 	/** Whole USD, ascending. One text button for each. */
 	presetAmountsUsd: readonly number[];
 	tone: TopupTone;
-	/** "meter": big field and slider. "compact": presets, a field, and a static bonus track. No slider. */
+	/** "meter": big field and slider. "compact": a field and presets with their bonuses. */
 	layout: "meter" | "compact";
 	/** True when no top-up method is on. The picker shows the amount but refuses input. */
 	disabled?: boolean;
 };
 
-// The 0% band has no tier row. With no tier above 0%, the picker hides the bonus marks and the track.
+// The 0% band has no tier row. The meter only marks tiers above zero.
 const BONUS_TIERS = TOPUP_BONUS_TIERS.filter((tier) => tier.bonusPercent > 0);
 
 // Small grotesk capitals over a value. Arabic letters join, so `rtl:` removes the letter spacing.
@@ -62,7 +62,6 @@ const TONE_CLASS = {
 	night: {
 		text: "text-paper",
 		muted: "text-paper/60",
-		track: "bg-white/15",
 		chip: "text-paper/75 ring-white/15 hover:bg-white/10 hover:text-paper",
 		chipActive: "bg-spark text-night ring-spark",
 		focus: "focus-visible:outline-spark",
@@ -70,7 +69,6 @@ const TONE_CLASS = {
 	paper: {
 		text: "text-night dark:text-foreground",
 		muted: "text-night/60 dark:text-foreground/60",
-		track: "bg-night/[0.08] dark:bg-white/10",
 		chip: "text-night/70 ring-night/10 hover:bg-night/[0.04] hover:text-night dark:text-foreground/70 dark:ring-white/15 dark:hover:bg-white/[0.06] dark:hover:text-foreground",
 		chipActive:
 			"bg-night text-paper ring-night dark:bg-spark dark:text-night dark:ring-spark",
@@ -160,23 +158,48 @@ export function TopupAmountPicker({
 	);
 
 	const presets = (
-		<fieldset disabled={disabled} className="flex flex-wrap gap-1.5">
+		<fieldset disabled={disabled} className="flex min-w-0 flex-wrap gap-1.5">
 			<legend className="sr-only">{copy.presetsLabel}</legend>
-			{presetAmountsUsd.map((presetUsd) => (
-				<button
-					key={presetUsd}
-					type="button"
-					aria-pressed={amountUsd === presetUsd}
-					onClick={() => selectAmount(presetUsd)}
-					className={cn(
-						"h-8 rounded-full px-3 font-grotesk font-semibold text-[13px] tabular-nums outline-offset-2 ring-1 transition-colors focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
-						toneClass.focus,
-						amountUsd === presetUsd ? toneClass.chipActive : toneClass.chip,
-					)}
-				>
-					<bdi>{formatUsd(presetUsd, locale)}</bdi>
-				</button>
-			))}
+			{presetAmountsUsd.map((presetUsd) => {
+				// The meter already shows bonuses above the slider.
+				const bonus =
+					layout === "compact" ? topupQuoteForUsd(presetUsd).bonusPercent : 0;
+				const selected = amountUsd === presetUsd;
+				return (
+					<button
+						key={presetUsd}
+						type="button"
+						aria-pressed={selected}
+						onClick={() => selectAmount(presetUsd)}
+						className={cn(
+							"h-8 rounded-full px-3 font-grotesk font-semibold text-[13px] tabular-nums outline-offset-2 ring-1 transition-colors focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+							layout === "compact" &&
+								"flex h-12 grow flex-col items-center justify-center whitespace-nowrap rounded-xl px-1.5 text-[13px] leading-tight sm:text-sm",
+							toneClass.focus,
+							selected ? toneClass.chipActive : toneClass.chip,
+						)}
+					>
+						{/* The compact field names USD. The short dollar sign keeps five presets on one phone row. */}
+						{layout === "compact" ? (
+							<bdi dir="ltr">${formatNumber(presetUsd, locale)}</bdi>
+						) : (
+							<bdi>{formatUsd(presetUsd, locale)}</bdi>
+						)}
+						{bonus > 0 ? (
+							<bdi
+								className={cn(
+									"font-bold text-[11px]",
+									selected ? "text-spark dark:text-night" : "text-ember-text",
+								)}
+							>
+								{t("billing.topup.bonusLabel", {
+									percent: formatNumber(bonus, locale),
+								})}
+							</bdi>
+						) : null}
+					</button>
+				);
+			})}
 		</fieldset>
 	);
 
@@ -195,19 +218,18 @@ export function TopupAmountPicker({
 
 	if (layout === "compact") {
 		return (
-			<div className={cn("flex flex-col gap-3", toneClass.text)}>
-				<span className={cn(LABEL_CLASS, toneClass.muted)}>
-					{copy.amountLabel}
-				</span>
-				{presets}
-				<div className="flex flex-col gap-1.5">
-					<label htmlFor={fieldId} className="font-medium text-sm">
-						{copy.customAmountLabel}
+			<div className={cn("flex flex-col gap-2.5", toneClass.text)}>
+				<div className="flex items-center justify-between gap-3">
+					<label
+						htmlFor={fieldId}
+						className="font-grotesk font-semibold text-sm"
+					>
+						{copy.amountInputLabel}
 					</label>
 					<div
 						dir="ltr"
 						className={cn(
-							"flex h-10 items-center gap-1 rounded-xl px-3 ring-1 focus-within:ring-2",
+							"flex h-10 w-26 shrink-0 items-center gap-1 rounded-xl bg-card px-3 ring-1 focus-within:ring-2",
 							error
 								? "ring-destructive/60"
 								: "ring-night/15 focus-within:ring-ember dark:ring-white/15",
@@ -219,18 +241,12 @@ export function TopupAmountPicker({
 						</span>
 						<input
 							{...amountInputProps}
-							className="min-w-0 flex-1 bg-transparent font-grotesk font-semibold tabular-nums outline-none"
+							className="min-w-0 flex-1 bg-transparent font-grotesk font-semibold text-base tabular-nums outline-none"
 						/>
 					</div>
-					{fieldMessage}
 				</div>
-				{BONUS_TIERS.length > 0 ? (
-					<BonusTrack
-						amountUsd={amountUsd}
-						minAmountUsd={minAmountUsd}
-						tone={tone}
-					/>
-				) : null}
+				{presets}
+				{fieldMessage}
 			</div>
 		);
 	}
@@ -343,76 +359,6 @@ export function TopupAmountPicker({
 					)}
 				/>
 				<div className="mt-3">{presets}</div>
-			</div>
-		</div>
-	);
-}
-
-/**
- * Static bonus track of the compact layout: one band per tier, and the band of the amount is filled.
- * The bands below it keep a light fill, so the track reads as progress.
- */
-function BonusTrack({
-	amountUsd,
-	minAmountUsd,
-	tone,
-}: {
-	/** Whole USD, or null while the typed text is not valid. No band is filled then. */
-	amountUsd: number | null;
-	/** Start of the 0% band. */
-	minAmountUsd: number;
-	tone: TopupTone;
-}) {
-	const { locale, t } = useTranslation();
-	const copy = useDictionary().billing.topup.bonusTrack;
-	const bands = [{ minAmountUsd, bonusPercent: 0 }, ...BONUS_TIERS];
-	// The band of the amount is the last band that the amount reaches. The bands are in ascending order.
-	const activeIndex =
-		amountUsd === null
-			? -1
-			: bands.findLastIndex((band) => amountUsd >= band.minAmountUsd);
-	const toneClass = TONE_CLASS[tone];
-
-	return (
-		<div aria-hidden className="grid gap-1.5">
-			<span className={cn(LABEL_CLASS, toneClass.muted)}>{copy.label}</span>
-			<div className="flex gap-1">
-				{bands.map((band, index) => (
-					<div key={band.minAmountUsd} className="min-w-0 flex-1">
-						<div
-							className={cn(
-								"h-1.5 rounded-full transition-colors motion-reduce:transition-none",
-								index === activeIndex
-									? "bg-gradient-ember"
-									: index < activeIndex
-										? "bg-ember/30"
-										: toneClass.track,
-							)}
-						/>
-						<p
-							className={cn(
-								"mt-1.5 truncate font-grotesk font-semibold text-[11px] tabular-nums",
-								index === activeIndex ? "text-ember" : toneClass.muted,
-							)}
-						>
-							{band.bonusPercent === 0 ? (
-								copy.base
-							) : (
-								<bdi>
-									{t("billing.topup.bonusLabel", {
-										percent: formatNumber(band.bonusPercent, locale),
-									})}
-								</bdi>
-							)}
-						</p>
-						<p
-							className={cn("text-[11px] tabular-nums", toneClass.muted)}
-							dir="ltr"
-						>
-							{formatUsd(band.minAmountUsd, locale)}+
-						</p>
-					</div>
-				))}
 			</div>
 		</div>
 	);

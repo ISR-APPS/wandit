@@ -1,6 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
+import { type ComponentProps, createElement } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { publicSettingsQuery } from "@/features/settings";
+import { billingKeys } from "../api/billing.queries";
 import { canBuyForPayer } from "./billing-modal-provider";
+import { TopupDialog } from "./topup-dialog";
 
 vi.mock("@/features/auth", () => ({
 	useAuthModal: () => ({ open: vi.fn() }),
@@ -25,6 +34,63 @@ vi.mock(
 		};
 	},
 );
+
+afterEach(cleanup);
+
+it("keeps the price and contact details when the buyer switches methods above the amount", () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { enabled: false } },
+	});
+	client.setQueryData([...publicSettingsQuery.queryKey], {
+		topupsEnabled: true,
+		manualPaymentsEnabled: false,
+	});
+	client.setQueryData(billingKeys.localPricing(), { dzdPerUsdRate: 250 });
+	client.setQueryData(billingKeys.wallet(), {
+		topup: {
+			enabled: true,
+			minAmountUsd: 10,
+			maxAmountUsd: 1000,
+			presetAmountsUsd: [20, 40],
+		},
+	});
+	const language: ComponentProps<typeof I18nProvider> = {
+		locale: "en",
+		dictionary: fallbackDictionary,
+		setLocale: () => {},
+		children: createElement(TopupDialog, {
+			open: true,
+			onOpenChange: vi.fn(),
+			surface: "marketing_pricing",
+		}),
+	};
+	render(
+		createElement(
+			QueryClientProvider,
+			{ client },
+			createElement(I18nProvider, language),
+		),
+	);
+	const visa = screen.getByRole("radio", { name: /Visa card/ });
+	const cib = screen.getByRole("radio", { name: /CIB/ });
+	const amount = screen.getByRole("textbox", { name: "Amount in US dollars" });
+	expect(
+		cib.compareDocumentPosition(amount) & Node.DOCUMENT_POSITION_FOLLOWING,
+	).toBeTruthy();
+	fireEvent.change(amount, { target: { value: "43" } });
+	fireEvent.click(cib);
+	fireEvent.change(screen.getByRole("textbox", { name: "Full name" }), {
+		target: { value: "Leila Amari" },
+	});
+	fireEvent.click(visa);
+	expect(screen.queryByRole("textbox", { name: "Full name" })).toBeNull();
+	expect(screen.getByRole("button", { name: /Pay \$43/ })).toBeTruthy();
+	fireEvent.click(cib);
+	expect(screen.getByDisplayValue("Leila Amari")).toBeTruthy();
+	expect(
+		screen.getByRole("button", { name: /Pay 10\s?750\sDZD/ }),
+	).toBeTruthy();
+});
 
 describe("canBuyForPayer", () => {
 	const ownPool = {
