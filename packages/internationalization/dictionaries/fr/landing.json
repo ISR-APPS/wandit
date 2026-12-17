@@ -16,10 +16,14 @@
 		"backToTop": "Wandit — retour en haut",
 		"home": "Wandit — accueil"
 	},
-	"v2Banner": {
-		"title": "Wandit V2 arrive bientôt.",
-		"body": "Tu pourras créer des apps mobiles et web. Les clients qui rechargent y auront accès en priorité.",
-		"cta": "Voir les tarifs"
+	"v2Dialog": {
+		"title": "Wandit V2 est disponible",
+		"body": "Wandit V2 est ouvert à tous. Crée de vraies apps à partir d'un simple prompt.",
+		"featureWeb": "Crée des apps web complètes, prêtes à être publiées sur ton domaine.",
+		"featureDesktop": "Crée des apps de bureau pour Windows et macOS.",
+		"featureBackend": "Chaque app inclut un backend : base de données, connexion et IA.",
+		"mobileComingSoon": "Les apps mobiles pour iPhone et Android arrivent bientôt.",
+		"dismiss": "Commencer"
 	},
 	"hero": {
 		"leadStart": "Crée-moi une",

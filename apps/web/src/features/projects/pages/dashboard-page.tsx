@@ -5,7 +5,7 @@
  * grid. The grid grows by infinite scroll. The route file imports
  * it by path. Calls the projects queries, the V1 and V2 create hooks, and
  * the credits banners. From the landing it uses the key button, the platform
- * word, and the V2 strip. It owns the app type, the Plan chip, and the model
+ * word, and the V2 launch modal. It owns the app type, the Plan chip, and the model
  * menu with its thinking row of a V2 create. Below the grid, "Shared with me" lists the projects of
  * other workspaces that the user has a direct grant on (features/project-sharing).
  */
@@ -35,7 +35,7 @@ import {
 	KeycapButton,
 	nextTargetPlatform,
 	PlatformToken,
-	V2ComingSoonBanner,
+	V2RolloutDialog,
 } from "@/features/landing";
 import {
 	sharedProjectsQuery,
@@ -315,8 +315,8 @@ export default function DashboardPage() {
 	return (
 		<DashboardShell>
 			<div className="mx-auto w-full max-w-6xl px-4 pb-16 md:px-6">
-				{/* "/" sends signed-in users to the dashboard, so the dashboard repeats the V2 strip. */}
-				<V2ComingSoonBanner className="mt-4 rounded-2xl md:mt-6 dark:ring-1 dark:ring-white/10" />
+				{/* Product rule: announce the V2 launch once to every signed-in user. */}
+				<V2RolloutDialog />
 				<PendingInvitesBanner className="mt-6" />
 				{/* The prompt panel repeats the ember hero of the landing page. The first
 				    screen after sign-in then looks like the landing. */}

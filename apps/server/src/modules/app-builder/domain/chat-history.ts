@@ -287,14 +287,24 @@ function toBrowserContextPart(part: MessagePart): MessagePart {
 
 /**
  * The browser copy of one stored V2 message: internal parts filtered and
- * `metadata.usage` removed. The usage holds the token counts and the
- * credits of the turn; a sum over a chat would give its whole cost.
+ * internal metadata (`usage`, `harness`, `model`, `provider`, `gatewayGenerationId`,
+ * `rawFinishReason`) removed. Usage holds token counts and turn cost; the
+ * other fields expose internal stack details.
  */
 export function toV2HistoryMessage(message: ChatMessage): ChatMessage {
 	if (message.metadata === null) {
 		return { ...message, parts: filterInternalMessageParts(message.parts) };
 	}
-	const { usage: _usage, ...metadata } = message.metadata;
+	// Security: never expose harness, model, provider, or token usage on V2 history reload.
+	const {
+		gatewayGenerationId: _gatewayGenerationId,
+		harness: _harness,
+		model: _model,
+		provider: _provider,
+		rawFinishReason: _rawFinishReason,
+		usage: _usage,
+		...metadata
+	} = message.metadata;
 	return {
 		...message,
 		metadata,
