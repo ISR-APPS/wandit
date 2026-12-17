@@ -44,7 +44,7 @@ Production: `https://api.wandit.dev/api/mcp`. Staging: `https://api-staging.wand
 - `jwt()` runs with `disableSettingJwtHeader: true`. `/token` is in `disabledPaths`, so a cookie session cannot mint a JWT.
 - The API never enables the `bearer` or `device-authorization` plugins. They make session tokens into bearer credentials.
 - `main.ts` accepts `application/x-www-form-urlencoded` only on the OAuth token, revoke, and introspect paths, as a string, with a small body limit. All other paths keep the 415.
-- The consent page shows the signed-in email, the client name marked as "given by the app", the client id host, the redirect address when it is on another origin, and the access in plain words. It loads no logo from the client and no third-party script (Chatwoot is off on `/oauth/*`).
+- The consent page shows the signed-in email, the client name marked as "given by the app", the client id host, the redirect address when it is on another origin, and the access in plain words. It loads no logo from the client. PostHog runs on this page when `VITE_POSTHOG_KEY` is set, as on every page.
 - The Allow button becomes active 1 s after the page loads or gets focus again. This stops a double-click on another page from landing on Allow.
 
 ## MCP request rules

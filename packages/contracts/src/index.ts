@@ -94,8 +94,6 @@ export * from "./v1/shared/project-access";
 export * from "./v1/shared/project-engine";
 // Story-link campaign and analytics contracts.
 export * from "./v1/story-links";
-// Support (live chat identity) contracts.
-export * from "./v1/support";
 // Audio transcription contract.
 export * from "./v1/transcriptions";
 // Trophy catalog, levels, and routes. A trophy gives points only.
