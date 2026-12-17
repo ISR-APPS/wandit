@@ -21,7 +21,6 @@ import { AuthModalProvider, useSession } from "@/features/auth";
 import { BillingModalProvider } from "@/features/billing/components/billing-modal-provider";
 import { useConnectReturnToast } from "@/features/connectors/components/connect-return-toast";
 import { UtmCapture } from "@/features/story-links/lib/use-utm-capture";
-import { isChatwootConfigured } from "@/features/support";
 import {
 	readStoredInviteCode,
 	UserReferralCapture,
@@ -104,15 +103,7 @@ function RootProviders() {
 						</BillingModalProvider>
 					</WorkspaceProvider>
 				</AuthModalProvider>
-				{/* The live-chat launcher is fixed 64px + 20px from the bottom
-				    corner; lift toasts above it (Sonner does not mirror in RTL,
-				    so a bottom offset covers both directions). */}
-				<Toaster
-					richColors
-					dir={dir}
-					offset={isChatwootConfigured ? { bottom: 96 } : undefined}
-					mobileOffset={isChatwootConfigured ? { bottom: 96 } : undefined}
-				/>
+				<Toaster richColors dir={dir} />
 			</DirectionProvider>
 		</ThemeProvider>
 	);
