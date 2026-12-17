@@ -975,5 +975,5 @@ rules is on purpose: a running backend costs about 0.72 USD per day, an idle Wor
    so no debit covers the time before it.
 3. Delete `AI_USD_PER_CREDIT` from Railway and Trigger.dev. Add `CLOUDFLARE_ANALYTICS_TOKEN` to the
    Trigger.dev PRODUCTION and STAGING environments.
-4. Set `SLICKPAY_ENVIRONMENT=production` and `SLICKPAY_ACCOUNT_TYPE=merchant` in Railway production and
+4. Set `SLICKPAY_ENVIRONMENT=production` (and `SLICKPAY_ACCOUNT_TYPE` matching the key owner, `user` or `merchant`) in Railway production and
    in the Trigger.dev prod environment before the deploy (see `slickpay.md`).

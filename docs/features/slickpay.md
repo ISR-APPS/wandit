@@ -64,12 +64,12 @@ Set these variables in Railway (staging and production) and in the Trigger.dev d
 - `SLICKPAY_ENVIRONMENT`: `sandbox` (default, `devapi.slick-pay.com`) or `production` (`prodapi.slick-pay.com`).
 - `SLICKPAY_ACCOUNT_TYPE`: `merchant` (default, `merchants/invoices`) or `user` (`users/invoices`). The key must match it.
 
-Production: the Wandit merchant key, `SLICKPAY_ENVIRONMENT=production`, `SLICKPAY_ACCOUNT_TYPE=merchant`.
+Production: the Wandit production key, `SLICKPAY_ENVIRONMENT=production`, and `SLICKPAY_ACCOUNT_TYPE` matching that account (`user` or `merchant`).
 Staging: the shared test key from developers.slick-pay.com (Authentication page), `SLICKPAY_ENVIRONMENT=sandbox`, `SLICKPAY_ACCOUNT_TYPE=user`. No real money moves.
 
-Production guard (`slickpayProductionConfigIssue` in packages/env/src/server.ts). The sandbox host and the shared test key accept test cards, so a paid test invoice grants real credits.
-- With `SLICKPAY_PUBLIC_KEY` set, the API does not boot on Railway production (`RAILWAY_ENVIRONMENT_NAME=production`) unless the values are `production` and `merchant`.
-- With the key set, the `slickpay-payment-sweep` task fails on the Trigger.dev PRODUCTION environment unless the values are `production` and `merchant`. Sentry gets the failure.
+Production guard (`slickpayProductionConfigIssue` in packages/env/src/server.ts). The sandbox host accepts test cards, so a paid test invoice grants real credits.
+- With `SLICKPAY_PUBLIC_KEY` set, the API does not boot on Railway production (`RAILWAY_ENVIRONMENT_NAME=production`) unless `SLICKPAY_ENVIRONMENT=production`. Both `user` and `merchant` account types are allowed.
+- With the key set, the `slickpay-payment-sweep` task fails on the Trigger.dev PRODUCTION environment unless `SLICKPAY_ENVIRONMENT=production`. Sentry gets the failure.
 - Staging also runs `NODE_ENV=production`, so the guard reads the Railway environment name, not `NODE_ENV`.
 
 Deploy note: set both variables in Railway production and in the Trigger.dev prod environment before you deploy this guard.
