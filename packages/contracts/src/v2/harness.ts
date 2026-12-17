@@ -1,7 +1,7 @@
 /**
  * Shared contract for the V2 builder harness lifecycle.
  * The `builder-turn` task parses stored harness state and the turn spec
- * with these schemas; the web reads the assistant message metadata type.
+ * with these schemas. The task writes the assistant message metadata with them.
  */
 import { z } from "zod";
 
@@ -21,7 +21,6 @@ import {
 	turnApprovalAnswerSchema,
 	turnQuestionAnswerSchema,
 	turnSecretAnswerSchema,
-	turnUsageDataSchema,
 } from "./turns";
 
 /** The `builder_harness` db enum values, for JSON fields that carry one. */
@@ -156,17 +155,26 @@ export type HarnessResumeStatePayload = z.infer<
 
 /**
  * `messages.metadata` of a V2 turn assistant row. Written by
- * `insertTurnAssistantMessage`; the web parses the row with this later.
+ * `insertTurnAssistantMessage`. The admin conversation view reads `usage`.
+ * The history routes drop `usage`, because the browser gets no token counts.
  */
 export const turnAssistantMessageMetadataSchema = z.object({
-	usage: turnUsageDataSchema,
+	// The sums of the `llm_proxy_requests` rows of the turn.
+	usage: z.object({
+		inputTokens: z.int().nonnegative(),
+		outputTokens: z.int().nonnegative(),
+		cacheReadTokens: z.int().nonnegative(),
+		cacheWriteTokens: z.int().nonnegative(),
+		// Centi-credits (1 credit = 100 centi-credits).
+		credits: z.int().nonnegative(),
+	}),
 	model: z.string(),
 	harness: harnessKindSchema,
 	// code.storage commit the turn pushed; null when the commit step failed.
 	outputCommitSha: z.string().nullable(),
 });
 
-/** The `messages.metadata` value of a V2 assistant row, as the web parses it. */
+/** The `messages.metadata` value of a V2 assistant row, as the task writes it. */
 export type TurnAssistantMessageMetadata = z.infer<
 	typeof turnAssistantMessageMetadataSchema
 >;

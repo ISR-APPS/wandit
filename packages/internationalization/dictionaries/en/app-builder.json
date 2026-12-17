@@ -930,12 +930,10 @@
 		"stopped": "Stopped",
 		"compaction": {
 			"title": "Context compacted",
-			"detail": "Older messages were summarized to free space",
-			"tokens": "{before} → {after} tokens"
+			"detail": "Older messages were summarized to free space"
 		},
 		"context": {
 			"title": "Context {percent}% full",
-			"tokens": "{tokens} of {limit} tokens",
 			"hint": "When the context is full, Wandit compacts the conversation automatically. Older details become a short summary.",
 			"newConversation": "Start a new conversation"
 		},
@@ -946,8 +944,6 @@
 			"busy": "Another conversation is working on this project.",
 			"open": "Open it"
 		},
-		"receipt": "{credits} · {tokens} tokens",
-		"receiptCache": "cache: {read} read, {write} written",
 		"errors": {
 			"noCredits": "You have no credits left for this turn.",
 			"projectCap": "This project reached its credit cap.",
