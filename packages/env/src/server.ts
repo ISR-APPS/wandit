@@ -42,31 +42,27 @@ for (const envFile of new Set(envFileCandidates)) {
 /**
  * Tells why a SlickPay config is not safe for production, or returns null when it is safe.
  * The API env schema (refineServerEnv) and the Trigger.dev SlickPay sweep task call it.
- * The sandbox host and the shared test key accept test cards, so a paid test invoice grants real credits.
+ * The sandbox host accepts test cards, so a paid test invoice grants real credits.
  */
 export function slickpayProductionConfigIssue(values: {
 	SLICKPAY_PUBLIC_KEY?: string;
 	SLICKPAY_ENVIRONMENT?: string;
-	SLICKPAY_ACCOUNT_TYPE?: string;
 }): string | null {
 	// Without the key, SlickPay is off, so no invoice can grant credits.
 	if (values.SLICKPAY_PUBLIC_KEY === undefined) {
 		return null;
 	}
-	if (
-		values.SLICKPAY_ENVIRONMENT === "production" &&
-		values.SLICKPAY_ACCOUNT_TYPE === "merchant"
-	) {
+	if (values.SLICKPAY_ENVIRONMENT === "production") {
 		return null;
 	}
-	return "SlickPay on production needs SLICKPAY_ENVIRONMENT=production and SLICKPAY_ACCOUNT_TYPE=merchant";
+	return "SlickPay on production needs SLICKPAY_ENVIRONMENT=production";
 }
 
 /**
  * Cross-field rules the per-variable schemas cannot express. Exported so the
  * rules are unit-testable without booting createEnv against process.env.
  * With NODE_ENV=production, the API does not boot with billing off.
- * On Railway production, it also does not boot with a SlickPay sandbox host or a user key.
+ * On Railway production, it also does not boot with the SlickPay sandbox host.
  */
 export function refineServerEnv(
 	values: {
@@ -76,7 +72,6 @@ export function refineServerEnv(
 		RAILWAY_ENVIRONMENT_NAME?: string;
 		SLICKPAY_PUBLIC_KEY?: string;
 		SLICKPAY_ENVIRONMENT?: string;
-		SLICKPAY_ACCOUNT_TYPE?: string;
 	},
 	ctx: {
 		addIssue: (issue: {
@@ -287,8 +282,7 @@ export const env = createEnv({
 		// With a key, Railway production and the Trigger.dev PRODUCTION sweep refuse sandbox (slickpayProductionConfigIssue).
 		SLICKPAY_ENVIRONMENT: z.enum(["sandbox", "production"]).default("sandbox"),
 		// The type of the account that owns the key. It selects merchants/invoices or users/invoices.
-		// The Wandit production key is a merchant key. The shared sandbox test key is a user key.
-		// With a key, Railway production and the Trigger.dev PRODUCTION sweep refuse user.
+		// Production accepts either account type; the value must match the account that owns SLICKPAY_PUBLIC_KEY.
 		SLICKPAY_ACCOUNT_TYPE: z.enum(["merchant", "user"]).default("merchant"),
 		// Domain/Cloudflare settings are optional for chat-only flows.
 		// Sandbox is the safe default: switching to production requires one

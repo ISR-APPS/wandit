@@ -14,7 +14,7 @@ import { billingFinancialQueue } from "./billing-task-queues";
 
 /**
  * Cron "slickpay-payment-sweep", every 5 min in UTC. Without SLICKPAY_PUBLIC_KEY it opens no database and returns zero counts.
- * On the Trigger.dev PRODUCTION environment, a sandbox host or a user key fails the run before any database work.
+ * On the Trigger.dev PRODUCTION environment, the sandbox host fails the run before any database work.
  */
 export const slickpayPaymentSweepTask = schedules.task({
 	id: "slickpay-payment-sweep",
