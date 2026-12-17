@@ -2,7 +2,7 @@
  * Project sharing of V2 app projects (workspaces-sharing.md 2.2 and 5): the Share dialog state,
  * direct grants, Workspace access, the project invite link, transfer, and move.
  * ProjectSharingController calls it. It writes through ProjectSharingRepository and InviteLinksRepository,
- * and reads through ProjectInvitationsRepository, WorkspaceMembersRepository, and PaidOwnerRepository.
+ * and reads through ProjectInvitationsRepository and WorkspaceMembersRepository.
  * It stops turns through MembershipCleanupService and finds the personal workspace through WorkspacesService.
  * After a move it calls ZeroCreditPauseDispatcher, which stops the hosting of an empty destination payer.
  */
@@ -27,8 +27,6 @@ import {
 	projectInviteLinkRoleSchema,
 } from "@wandit/contracts";
 
-import { backendLimitFor } from "../../../app-builder/domain/backend-lifecycle";
-import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import { ownerFromIds } from "../../../credits/domain/credit-owner";
 import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import {
@@ -82,9 +80,6 @@ export class ProjectSharingService {
 		private readonly members: WorkspaceMembersRepository,
 		@Inject(WorkspacesService)
 		private readonly workspaces: WorkspacesService,
-		/** Decides if the destination payer is a paid owner; that decides its backend slots. */
-		@Inject(PaidOwnerRepository)
-		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 		@Inject(ZeroCreditPauseDispatcher)
 		private readonly zeroCreditPause: Pick<
 			ZeroCreditPauseDispatcher,
@@ -348,17 +343,12 @@ export class ProjectSharingService {
 			);
 		}
 
-		// LIMIT: a refund between the read and the move lock can pass one move. Upgrade: read isPaidOwner inside moveProject under the lock.
 		const destinationPayer = ownerFromIds(
 			destination.ownerColumns.userId,
 			destination.ownerColumns.organizationId,
 		);
 		const result = await this.sharing.moveProject({
 			destination: destination.ownerColumns,
-			destinationBackendLimit: backendLimitFor(
-				await this.paidOwners.isPaidOwner(destinationPayer),
-				destinationPayer,
-			),
 			keepCollaborators: body.keepCollaborators,
 			projectId: source.id,
 			source: { organizationId: source.organizationId, userId: source.userId },

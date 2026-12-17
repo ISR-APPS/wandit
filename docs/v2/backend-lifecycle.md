@@ -288,14 +288,7 @@ limit.
 | Paid personal owner | 1 |
 | Paid team | 10 |
 
-A paid owner has a subscription past its first payment, or one top-up of
-10 USD or more. Its net top-up credits must also be 100 credits or more
-(`PaidOwnerRepository.isPaidOwner`). A refund of the top-up makes the pool
-free again. The meter bills each running minute (section "Billing"). So
-the limit only caps the exposure. The task `zero-credit-pause` pauses the
-backends of a payer with no credits a short time after the debit. The daily
-sweep is the fallback.
-`BACKEND_LIMIT_OFF=true` skips the limit on staging and on a local API.
+Backend slot limits are disabled; payers are billed by credits, and the task `zero-credit-pause` pauses the backends of a payer with no credits a short time after the debit. The daily sweep is the fallback.
 
 At the limit the call throws `BackendLimitReachedError`: HTTP 403 with
 the code `BACKEND_LIMIT_REACHED` and the message `Backend limit reached:

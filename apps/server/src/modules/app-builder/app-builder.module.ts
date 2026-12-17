@@ -12,7 +12,6 @@ import { Sentry } from "@wandit/observability/nestjs";
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { chatGatewayFetch } from "../ai-chat/agent/gateway-fetch";
 import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
-import { StarterPassesRepository } from "../billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsModule } from "../credits/credits.module";
 import { DomainsModule } from "../domains/domains.module";
 import { GenerationModule } from "../generation/generation.module";
@@ -308,10 +307,9 @@ export function createCloudSupabaseClient(
 		SandboxSessionsRepository,
 		SandboxWakeService,
 		SecurityScansRepository,
-		// BillingModule keeps these private; DATABASE from DatabaseModule is
-		// all they need (the backend limit and the device minutes read them).
+		// BillingModule keeps this private; DATABASE from DatabaseModule is
+		// all it needs (model tier and device minutes read it).
 		PaidOwnerRepository,
-		StarterPassesRepository,
 		TemplateVersionService,
 		// `AppProjectsService` queues the starter template apply through it.
 		TriggerApplyStarterTemplateTaskStarter,

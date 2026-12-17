@@ -2,7 +2,6 @@ import { ConflictException } from "@nestjs/common";
 import type { ProjectMember, ProjectMemberRole } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
 import type { CreditOwner } from "../../../credits/domain/credit-owner";
 import type { ResolvedProjectAccess } from "../../../projects";
 import {
@@ -102,10 +101,6 @@ function setup(input: {
 			role: input.destinationRole ?? "owner",
 		}),
 	};
-	// A free destination: the backend slot check gets a limit of 0.
-	const paidOwners: Pick<PaidOwnerRepository, "isPaidOwner"> = {
-		isPaidOwner: async () => false,
-	};
 
 	const service = new ProjectSharingService(
 		// SAFETY: move and updateMember call only the three methods above.
@@ -120,7 +115,6 @@ function setup(input: {
 		members as WorkspaceMembersRepository,
 		// SAFETY: these cases never move into the personal workspace.
 		{} as WorkspacesService,
-		paidOwners,
 		{
 			dispatchIfOutOfCredits: async (payer) => {
 				pauseChecks.push({ movesBefore: movedProjectIds.length, payer });

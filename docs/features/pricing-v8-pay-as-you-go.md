@@ -325,8 +325,7 @@ The limits keep the unpaid exposure of one pool small.
   It reads no plan and starts no checkout.
 - Dev seed: one `CreditsService.topup` of 250 credits with key
   `dev-seed:topup:{userId}`, and one Starter pass (source `admin`, note
-  "dev seed"). No subscription row and no receipt. The dev account needs
-  `BACKEND_LIMIT_OFF=true` for more than one V2 backend.
+  "dev seed"). No subscription row and no receipt.
 - Lifecycle emails: "free" means "not a paid owner and no open offline request".
   `payload.plan` is `paid` or `free`. A paid owner gets no follow-up email of the
   four free-only events. A past customer whose top-ups are fully refunded is free
