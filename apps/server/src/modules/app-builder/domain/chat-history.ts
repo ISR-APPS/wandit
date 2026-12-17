@@ -1,11 +1,20 @@
 /**
  * Pure rules of the V2 chat history and turn stream (WANDIT-204): paging
- * `ChatHistoryService` rows and stripping internal harness tool calls
- * (`Skill`, `.claude/`, `/tmp/wandit/`, agent instruction files) before
- * chunks or stored messages reach the browser. `ChatHistoryService` and
- * `runBuilderTurn` call these helpers. No database and no HTTP here.
+ * `ChatHistoryService` rows, stripping internal harness tool calls
+ * (`Skill`, `.claude/`, `/tmp/wandit/`, agent instruction files), and
+ * removing token counts before chunks or stored messages reach the browser.
+ * `ChatHistoryService`, `ChatService`, and `runBuilderTurn` call these pure helpers.
  */
-import type { MessagePart } from "@wandit/contracts";
+import {
+	type ChatMessage,
+	HARNESS_COMPACTION_TOOL_NAME,
+	type HarnessCompactionOutput,
+	harnessCompactionOutputSchema,
+	type MessagePart,
+	type TurnContextData,
+	type TurnContextFillData,
+	turnContextDataSchema,
+} from "@wandit/contracts";
 import type { UIMessageChunk } from "ai";
 import { z } from "zod";
 
@@ -34,6 +43,45 @@ const storedPartHeadSchema = z.object({
 const storedPartInputSchema = z.object({
 	input: toolTargetInputSchema,
 });
+
+/**
+ * Tokens before the compaction point where the context ring starts its
+ * warning tone. Zack's rule: on the 450,000 point it starts at 400,000.
+ */
+const CONTEXT_NEAR_LIMIT_MARGIN_TOKENS = 50_000;
+
+/**
+ * Converts the context size of the harness to the browser shape: a percent
+ * and a warning flag, with no token count. `runBuilderTurn` calls it before
+ * it writes the `data-turn-context` part; the history read converts old rows.
+ */
+export function toTurnContextFill(
+	context: TurnContextData,
+): TurnContextFillData {
+	return {
+		// The harness can count past the point before it compacts, so the percent stops at 100.
+		percent: Math.min(
+			100,
+			Math.round((context.tokens / context.compactAtTokens) * 100),
+		),
+		// Product rule: the warning starts CONTEXT_NEAR_LIMIT_MARGIN_TOKENS before the point.
+		nearLimit:
+			context.tokens >=
+			context.compactAtTokens - CONTEXT_NEAR_LIMIT_MARGIN_TOKENS,
+	};
+}
+
+/**
+ * The browser copy of a compaction tool output: only the trigger. The
+ * vendor output also holds the token counts and the summary text. Null when
+ * the output has no known trigger, so the chat then shows no compaction line.
+ */
+function compactionOutputForBrowser(
+	rawOutput: unknown,
+): HarnessCompactionOutput | null {
+	const parsed = harnessCompactionOutputSchema.safeParse(rawOutput);
+	return parsed.success ? parsed.data : null;
+}
 
 /** True when any path, pattern, or command field targets internal harness or skill files. */
 function targetsInternalHarnessPath(
@@ -65,6 +113,7 @@ function isInternalToolCall(toolName: string, rawInput: unknown): boolean {
  * Stateful chunk filter for one turn stream. Buffers `tool-input-start` and
  * `tool-input-delta` per `toolCallId` until the input arrives, then drops all
  * chunks of internal skill or harness-path tool calls before SSE or storage.
+ * It also removes the token counts from the output of the compaction tool.
  */
 export type InternalToolChunkFilter = (
 	chunk: UIMessageChunk,
@@ -74,6 +123,8 @@ export type InternalToolChunkFilter = (
 export function createInternalToolChunkFilter(): InternalToolChunkFilter {
 	const hiddenCallIds = new Set<string>();
 	const pendingByCallId = new Map<string, UIMessageChunk[]>();
+	// The output chunk names only the call id, so the filter keeps the ids of compaction calls.
+	const compactionCallIds = new Set<string>();
 
 	return (chunk: UIMessageChunk): UIMessageChunk[] => {
 		switch (chunk.type) {
@@ -82,6 +133,9 @@ export function createInternalToolChunkFilter(): InternalToolChunkFilter {
 				if (HIDDEN_INTERNAL_TOOL_NAMES.has(chunk.toolName)) {
 					hiddenCallIds.add(chunk.toolCallId);
 					return [];
+				}
+				if (chunk.toolName === HARNESS_COMPACTION_TOOL_NAME) {
+					compactionCallIds.add(chunk.toolCallId);
 				}
 				pendingByCallId.set(chunk.toolCallId, [chunk]);
 				return [];
@@ -108,10 +162,21 @@ export function createInternalToolChunkFilter(): InternalToolChunkFilter {
 					hiddenCallIds.add(chunk.toolCallId);
 					return [];
 				}
+				if (chunk.toolName === HARNESS_COMPACTION_TOOL_NAME) {
+					compactionCallIds.add(chunk.toolCallId);
+				}
 				return pending === undefined ? [chunk] : [...pending, chunk];
 			}
+			case "tool-output-available": {
+				if (hiddenCallIds.has(chunk.toolCallId)) {
+					return [];
+				}
+				// Product rule: the browser gets no token counts.
+				return compactionCallIds.has(chunk.toolCallId)
+					? [{ ...chunk, output: compactionOutputForBrowser(chunk.output) }]
+					: [chunk];
+			}
 			case "tool-approval-request":
-			case "tool-output-available":
 			case "tool-output-error":
 			case "tool-output-denied":
 				return hiddenCallIds.has(chunk.toolCallId) ? [] : [chunk];
@@ -125,6 +190,7 @@ export function createInternalToolChunkFilter(): InternalToolChunkFilter {
  * Removes stored tool parts that target internal harness or skill files and
  * strips model/provider identifiers from stored turn-done and turn-error parts
  * so historical chat messages never expose internal tech stack on reload.
+ * It also removes the token counts that old rows keep in their parts.
  */
 export function filterInternalMessageParts(
 	parts: readonly MessagePart[],
@@ -137,7 +203,11 @@ export function filterInternalMessageParts(
 			continue;
 		}
 		if (head.data.type === "data-turn-done") {
-			result.push(stripDoneReceiptModelId(part));
+			result.push(dropDoneReceipt(part));
+			continue;
+		}
+		if (head.data.type === "data-turn-context") {
+			result.push(toBrowserContextPart(part));
 			continue;
 		}
 		if (head.data.type === "data-turn-error") {
@@ -157,6 +227,15 @@ export function filterInternalMessageParts(
 		if (HIDDEN_INTERNAL_TOOL_NAMES.has(toolName)) {
 			continue;
 		}
+		// Product rule: the browser gets no token counts. A pending call has no output yet.
+		if (toolName === HARNESS_COMPACTION_TOOL_NAME) {
+			result.push(
+				"output" in part
+					? { ...part, output: compactionOutputForBrowser(part.output) }
+					: part,
+			);
+			continue;
+		}
 		const parsedInput = storedPartInputSchema.safeParse(part);
 		if (
 			parsedInput.success &&
@@ -169,10 +248,13 @@ export function filterInternalMessageParts(
 	return result;
 }
 
-const donePartWithReceiptSchema = z.object({
-	data: z.looseObject({
-		receipt: z.looseObject({ modelId: z.string() }).optional(),
-	}),
+const donePartDataSchema = z.object({
+	data: z.looseObject({}),
+});
+
+// The shape of a `data-turn-context` part stored before the browser shape had no token counts.
+const tokenContextPartSchema = z.object({
+	data: turnContextDataSchema,
 });
 
 const errorPartWithProviderSchema = z.object({
@@ -181,19 +263,42 @@ const errorPartWithProviderSchema = z.object({
 	}),
 });
 
-/** Drops `data.receipt.modelId` from a stored `data-turn-done` part. */
-function stripDoneReceiptModelId(part: MessagePart): MessagePart {
-	const parsed = donePartWithReceiptSchema.safeParse(part);
-	if (!parsed.success || parsed.data.data.receipt === undefined) {
+/**
+ * Drops `data.receipt` from a stored `data-turn-done` part. An old receipt
+ * holds the model id, the token counts, and the payer balance.
+ */
+function dropDoneReceipt(part: MessagePart): MessagePart {
+	const parsed = donePartDataSchema.safeParse(part);
+	if (!parsed.success || !("receipt" in parsed.data.data)) {
 		return part;
 	}
-	const { modelId: _modelId, ...safeReceipt } = parsed.data.data.receipt;
+	const { receipt: _receipt, ...data } = parsed.data.data;
+	return { ...part, data };
+}
+
+/** Converts an old stored `data-turn-context` part with token counts to the browser shape. */
+function toBrowserContextPart(part: MessagePart): MessagePart {
+	const parsed = tokenContextPartSchema.safeParse(part);
+	if (!parsed.success) {
+		return part;
+	}
+	return { ...part, data: toTurnContextFill(parsed.data.data) };
+}
+
+/**
+ * The browser copy of one stored V2 message: internal parts filtered and
+ * `metadata.usage` removed. The usage holds the token counts and the
+ * credits of the turn; a sum over a chat would give its whole cost.
+ */
+export function toV2HistoryMessage(message: ChatMessage): ChatMessage {
+	if (message.metadata === null) {
+		return { ...message, parts: filterInternalMessageParts(message.parts) };
+	}
+	const { usage: _usage, ...metadata } = message.metadata;
 	return {
-		...part,
-		data: {
-			...parsed.data.data,
-			receipt: safeReceipt,
-		},
+		...message,
+		metadata,
+		parts: filterInternalMessageParts(message.parts),
 	};
 }
 

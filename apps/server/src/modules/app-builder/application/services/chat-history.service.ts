@@ -11,8 +11,8 @@ import { ChatsRepository } from "../../../generation/infrastructure/persistence/
 import type { ProjectScope } from "../../../projects/domain/project-scope";
 import { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
 import {
-	filterInternalMessageParts,
 	toChatHistoryPage,
+	toV2HistoryMessage,
 } from "../../domain/chat-history";
 import { BuilderTurnsRepository } from "../../infrastructure/persistence/builder-turns.repository";
 
@@ -72,14 +72,8 @@ export class ChatHistoryService {
 		const page = toChatHistoryPage(rows, query.limit);
 
 		return {
-			items: page.items.map((row) => {
-				const mapped = mapMessageRow(row);
-				// Security: hide internal skill and harness-path tool parts on history reads too.
-				return {
-					...mapped,
-					parts: filterInternalMessageParts(mapped.parts),
-				};
-			}),
+			// Security: hide internal tool parts and token counts on history reads too.
+			items: page.items.map((row) => toV2HistoryMessage(mapMessageRow(row))),
 			nextCursor: page.nextCursor,
 		};
 	}

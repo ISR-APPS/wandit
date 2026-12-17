@@ -369,28 +369,12 @@ describe("ChatMessageView", () => {
 		expect(alert.textContent).not.toContain("Server sentence in English.");
 	});
 
-	it("renders the receipt line with credits, tokens, and the cache, without any model name", () => {
+	it("renders the receipt line with credits only", () => {
 		renderMessage({
 			id: "a9",
 			role: "assistant",
-			parts: [
-				{
-					type: "data-receipt",
-					id: "r1",
-					data: {
-						credits: 2,
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 3000,
-						cacheWriteTokens: 200,
-					},
-				},
-			],
+			parts: [{ type: "data-receipt", id: "r1", data: { credits: 2 } }],
 		});
-		expect(
-			screen.getByText(
-				"2 credits · 1,500 tokens · cache: 3,000 read, 200 written",
-			),
-		).toBeTruthy();
+		expect(screen.getByText("2 credits")).toBeTruthy();
 	});
 });

@@ -129,7 +129,7 @@ export type BuilderSource = {
  * `approval` waits for the user to allow a tool call. `plan` is the plan
  * of a Plan Mode turn that waits for "Build this plan". `error` is a turn
  * failure. `stopped` marks a turn the user stopped. `receipt` is the
- * settled cost of a turn. `compaction` marks the point where the harness
+ * cost of a turn in credits. `compaction` marks the point where the harness
  * summarized the older conversation; both views show it. `security-report`
  * ends a `security_scan` turn: the counts of its findings. `targets` sits in
  * a user message: the elements it picked in the preview. `action` sits in a
@@ -230,14 +230,8 @@ export type BuilderDataParts = {
 	receipt: {
 		/** Whole credits, rounded up from the centi-credits the stream sends. */
 		credits: number;
-		inputTokens: number;
-		outputTokens: number;
-		/** Prompt tokens the model read from its cache. Not part of `inputTokens`. */
-		cacheReadTokens: number;
-		/** Prompt tokens the model wrote to its cache. Not part of `inputTokens`. */
-		cacheWriteTokens: number;
 	};
-	/** The parsed `output` of the harness `compaction` tool part: the trigger and the token counts. */
+	/** The parsed `output` of the harness `compaction` tool part: the trigger only. */
 	compaction: HarnessCompactionOutput;
 	/** The `data-security-report` payload as the stream sends it. The chat card shows it; the panel reads the full report. */
 	"security-report": TurnSecurityReportData;

@@ -1,6 +1,6 @@
 /**
  * The context ring of the builder composer: a round gauge that shows how
- * full the model context is. A click opens a popover with the token count
+ * full the model context is. A click opens a popover with the percent
  * and a note on the automatic compaction. Near the limit, the popover also
  * offers a new conversation. Rendered by composer.tsx. The values come from
  * `contextUsageOf` in lib/turn-parts.ts.
@@ -37,7 +37,7 @@ export function ContextRing({
 	usage,
 	onCreateChat,
 }: {
-	/** The count of the newest turn, from useBuilderThread through the chat pane. */
+	/** The context fill of the newest turn, from useBuilderThread through the chat pane. */
 	usage: ContextUsage;
 	/** Creates an empty conversation and opens it, from the page. Absent for a project viewer: the popover then has no button. */
 	onCreateChat?: () => void;
@@ -92,15 +92,6 @@ export function ContextRing({
 				className="w-64 max-w-[calc(100vw-24px)] p-3"
 			>
 				<p className="font-grotesk font-semibold text-[13px]">{title}</p>
-				{/* Product rule: hide raw token counts in production builds so context windows stay private. */}
-				{!__IS_PRODUCTION_BUILD__ ? (
-					<p className="mt-0.5 font-grotesk text-[12px] text-popover-foreground/60 tabular-nums">
-						{t("appBuilder.chat.context.tokens", {
-							tokens: formatNumber(usage.tokens, locale),
-							limit: formatNumber(usage.compactAtTokens, locale),
-						})}
-					</p>
-				) : null}
 				<p className="mt-2 font-sans text-[12px] text-popover-foreground/75 leading-snug">
 					{t("appBuilder.chat.context.hint")}
 				</p>

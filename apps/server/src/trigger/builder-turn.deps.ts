@@ -80,9 +80,7 @@ import { TriggerThumbnailCaptureScheduler } from "../modules/app-builder/infrast
 import { TriggerTurnTaskStarter } from "../modules/app-builder/infrastructure/trigger/trigger-turn-task-starter";
 import { PaidOwnerRepository } from "../modules/billing/infrastructure/persistence/paid-owner.repository";
 import { StarterPassesRepository } from "../modules/billing/infrastructure/persistence/starter-passes.repository";
-import { CreditsService } from "../modules/credits/application/services/credits.service";
 import { subjectPayer } from "../modules/credits/domain/credit-owner";
-import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
 import { ChatsRepository } from "../modules/generation/infrastructure/persistence/chats.repository";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
 import { ProductSettingsService } from "../modules/settings/application/services/product-settings.service";
@@ -357,7 +355,6 @@ export async function createBuilderTurnDeps(
 		);
 		const chats = new ChatsRepository(db);
 		const metering = createTriggerMetering(db);
-		const credits = new CreditsService(new CreditsRepository(db));
 		const settings = new ProductSettingsService(
 			new ProductSettingsRepository(db, new StarterPassesRepository(db)),
 		);
@@ -462,10 +459,6 @@ export async function createBuilderTurnDeps(
 			proxyRows: new LlmProxyRequestsRepository(db),
 			// The Trigger task binds its run cost; the harness host has no price per run.
 			readComputeUsdMicros: null,
-			// The receipt reads it. The stop rules read `metering.reportLiveSpend`.
-			// Holds are added back and checkpoint debits are not (D5).
-			readBalance: async (subject) =>
-				(await credits.getSettledBalance(subjectPayer(subject))).settledBalance,
 			// Starter-only pools lose Exa/Firecrawl web tools to stop credit arbitrage.
 			readIsPaidOwner: (subject) =>
 				new PaidOwnerRepository(db).isPaidOwner(subjectPayer(subject)),

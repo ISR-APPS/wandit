@@ -1,8 +1,4 @@
-import {
-	appBuilderRoutes,
-	type ChatMessage,
-	type TurnAssistantMessageMetadata,
-} from "@wandit/contracts";
+import { appBuilderRoutes, type ChatMessage } from "@wandit/contracts";
 import type { UIMessageChunk } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
@@ -450,20 +446,7 @@ describe("createBuilderChatTransport after a stream cut", () => {
 });
 
 describe("hydrateTurnMessages", () => {
-	it("drops system and empty rows and appends the usage part of a V2 assistant row", () => {
-		const usage = {
-			inputTokens: 120,
-			outputTokens: 40,
-			cacheReadTokens: 5,
-			cacheWriteTokens: 2,
-			credits: 7,
-		};
-		const metadata: TurnAssistantMessageMetadata = {
-			usage,
-			model: "model-1",
-			harness: "claude_code",
-			outputCommitSha: "abc123",
-		};
+	it("drops system and empty rows", () => {
 		const rows: ChatMessage[] = [
 			{
 				id: "sys",
@@ -497,7 +480,7 @@ describe("hydrateTurnMessages", () => {
 				chatId: CHAT_ID,
 				role: "assistant",
 				parts: [{ type: "text", text: "answer" }],
-				metadata,
+				metadata: { harness: "claude_code", outputCommitSha: "abc123" },
 				seq: 3,
 				createdAt: "2026-09-16T10:00:02.000Z",
 			},
@@ -515,15 +498,6 @@ describe("hydrateTurnMessages", () => {
 		const messages = hydrateTurnMessages(rows);
 
 		expect(messages.map((message) => message.id)).toEqual(["u1", "a1", "a2"]);
-		expect(messages[1]?.parts.at(-1)).toEqual({
-			type: "data-turn-usage",
-			id: "turn-usage",
-			data: usage,
-		});
-		// An assistant row without V2 metadata keeps its parts untouched.
-		expect(
-			messages[2]?.parts.some((part) => part.type === "data-turn-usage"),
-		).toBe(false);
 	});
 
 	it("drops a stored data- part that fails its contracts schema", () => {

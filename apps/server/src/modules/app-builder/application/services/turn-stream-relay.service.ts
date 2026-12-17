@@ -101,7 +101,7 @@ export class TurnStreamRelayService {
 	async relay(options: {
 		/**
 		 * True when the reader is a member of the paying workspace or the project owner.
-		 * Otherwise the `done` frame leaves out `receipt`, because it holds the payer balance.
+		 * Otherwise the `done` frame leaves out `receipt`, because it holds the spend of the payer pool.
 		 */
 		canReadPayerBalance: boolean;
 		/** First frame: the `CreateTurnResponse`. The create route and the resume route send it. */

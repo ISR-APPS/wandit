@@ -22,7 +22,9 @@ import {
 	setSecretToolInputSchema,
 	setSecretToolOutputSchema,
 	suggestFollowUpsHostToolInputSchema,
+	type TurnContextFillData,
 	type TurnStreamPhase,
+	turnContextFillDataSchema,
 	webSearchHostToolOutputSchema,
 } from "@wandit/contracts";
 import {
@@ -151,12 +153,6 @@ const DETAIL_MAX_LINES = 40;
 
 /** 2 KB of shell output, counted in characters. A run row shows the end of the output. */
 const RUN_OUTPUT_MAX_CHARS = 2_048;
-
-/**
- * Tokens before the compaction point where the context ring starts its
- * warning tone. Zack's rule: on the 450,000 point it starts at 400,000.
- */
-const CONTEXT_NOTICE_MARGIN_TOKENS = 50_000;
 
 const toolOutputStatusSchema = z.object({ status: z.string() });
 
@@ -771,13 +767,7 @@ export function receiptOf(
 	const source = settled ?? usage?.data;
 	if (source === undefined) return null;
 	// The stream counts centi-credits (1 credit = 100); the card shows whole credits.
-	return {
-		credits: Math.ceil(source.credits / 100),
-		inputTokens: source.inputTokens,
-		outputTokens: source.outputTokens,
-		cacheReadTokens: source.cacheReadTokens,
-		cacheWriteTokens: source.cacheWriteTokens,
-	};
+	return { credits: Math.ceil(source.credits / 100) };
 }
 
 /**
@@ -831,20 +821,16 @@ export function latestTurnModeOf(
 	return "build";
 }
 
-/** How full the model context is after one turn. contextUsageOf makes it; the context ring of the composer shows it. */
-export type ContextUsage = {
-	/** Tokens of the conversation sent on the next model call. */
-	tokens: number;
-	/** Token count where the harness compacts the conversation automatically. */
-	compactAtTokens: number;
-	/** Whole percent of `compactAtTokens` that `tokens` fills, at most 100. */
-	percent: number;
-};
+/**
+ * How full the model context is after one turn: a percent and a warning flag.
+ * contextUsageOf makes it; the context ring of the composer shows it. The server sends no token counts.
+ */
+export type ContextUsage = TurnContextFillData;
 
 /**
  * How full the conversation is, against the automatic compaction point.
  * Reads the newest `data-turn-context` part. Null when no turn wrote one,
- * or when a newer reply compacted and wrote no count.
+ * or when a newer reply compacted and wrote no fill.
  */
 export function contextUsageOf(
 	messages: readonly TurnMessage[],
@@ -855,10 +841,10 @@ export function contextUsageOf(
 				part.type === "data-turn-context",
 		);
 		if (context === undefined) {
-			// A failed, stopped, or paused turn writes no count. When it compacted,
-			// the older count is out of date, so the ring hides.
+			// A failed, stopped, or paused turn writes no fill. When it compacted,
+			// the older fill is out of date, so the ring hides.
 			// LIMIT: after a paused turn (plan, question, approval), the ring shows the
-			// lower count of an older turn. Upgrade: read the count on the pause settle.
+			// lower fill of an older turn. Upgrade: read the fill on the pause settle.
 			const compacted = message.parts.some(
 				(part) =>
 					isToolUIPart(part) &&
@@ -867,13 +853,9 @@ export function contextUsageOf(
 			if (compacted) return null;
 			continue;
 		}
-		const { tokens, compactAtTokens } = context.data;
-		return {
-			tokens,
-			compactAtTokens,
-			// The harness can count past the point before it compacts, so the percent stops at 100.
-			percent: Math.min(100, Math.round((tokens / compactAtTokens) * 100)),
-		};
+		// Live parts skip the zod parse. A turn of an old worker sends token counts, so the ring hides.
+		const fill = turnContextFillDataSchema.safeParse(context.data);
+		return fill.success ? fill.data : null;
 	}
 	return null;
 }
@@ -881,13 +863,10 @@ export function contextUsageOf(
 /** Color tone of the context ring. `full` means the next turn compacts the conversation. */
 export type ContextTone = "neutral" | "warning" | "full";
 
-/** Picks the ring tone: `full` at 100 percent, `warning` inside the notice margin, else `neutral`. */
+/** Picks the ring tone: `full` at 100 percent, `warning` near the point, else `neutral`. */
 export function contextToneOf(usage: ContextUsage): ContextTone {
 	if (usage.percent >= 100) return "full";
-	// Product rule: the warning starts CONTEXT_NOTICE_MARGIN_TOKENS before the point.
-	return usage.tokens < usage.compactAtTokens - CONTEXT_NOTICE_MARGIN_TOKENS
-		? "neutral"
-		: "warning";
+	return usage.nearLimit ? "warning" : "neutral";
 }
 
 /** A part of the turn activity: the details panel shows it, the production chat does not. */

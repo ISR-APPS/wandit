@@ -674,7 +674,7 @@ function makeWorld(over?: {
 	wakeStatuses?: SupabaseProjectStatus[];
 	/** True makes `backends.touchActive` throw, like a database outage. */
 	touchActiveFails?: boolean;
-	/** `readBalance` answers, in cc; drained scripts repeat the last. */
+	/** Settled balances in cc. The `reportLiveSpend` pool budgets repeat them when `poolCredits` is absent. */
 	balances?: number[];
 	/** `reportLiveSpend` pool budgets, in cc, one per call; absent repeats the `balances` values. */
 	poolCredits?: number[];
@@ -740,7 +740,6 @@ function makeWorld(over?: {
 	const timings: BuilderTurnTiming[] = [];
 	const nextSpend = scripted(over?.runSpend ?? [0], 0);
 	// 50_000 cc = 500 credits: enough that no default stop rule fires.
-	const nextBalance = scripted(over?.balances ?? [50_000], 50_000);
 	// The pool budget and the settled balance agree unless a spec sets both.
 	metering.nextPoolCredits = scripted(
 		over?.poolCredits ?? over?.balances ?? [50_000],
@@ -927,7 +926,6 @@ function makeWorld(over?: {
 				return proxySum;
 			},
 		},
-		readBalance: async () => nextBalance(),
 		readComputeUsdMicros: null,
 		readUpload: async (url) => uploads.get(url) ?? null,
 		readV2Enabled: async () => nextV2(),
@@ -1146,18 +1144,10 @@ describe("runBuilderTurn", () => {
 		const filesEvent = events.at(-2);
 		expect(filesEvent?.type).toBe("part");
 		const doneEvent = events.at(-1);
-		// The receipt carries the proxy-row sums, not the harness counts
-		// (harness answered 100/50; the rows answer 10_000/4_000/2_000/500).
+		// The receipt carries the credits of the proxy rows and no token count.
 		expect(doneEvent?.type === "done" && doneEvent.data).toEqual({
 			outputCommitSha: "commit-sha-1",
-			receipt: {
-				balanceCredits: 50_000,
-				cacheReadTokens: 2_000,
-				cacheWriteTokens: 500,
-				credits: 2188,
-				inputTokens: 10_000,
-				outputTokens: 4_000,
-			},
+			receipt: { credits: 2188 },
 			status: "succeeded",
 		});
 
@@ -1276,8 +1266,8 @@ describe("runBuilderTurn", () => {
 		world.turns.completeResult = completeWon;
 		if (settleTailFails) {
 			// Throw after `complete` CAS wins (settlement already ran before `complete`).
-			world.deps.readBalance = async () => {
-				throw new Error("balance read failed");
+			world.sessions.saveResumeState = async () => {
+				throw new Error("resume state save failed");
 			};
 			world.turns.failResult = false;
 		}
@@ -2331,11 +2321,7 @@ describe("runBuilderTurn", () => {
 		expect(usages).toHaveLength(2);
 		// 300_000 micros → ceil(30_000_000/32_000) = 938 cc; 600_000 → 1875.
 		expect(usages[0]?.type === "usage" && usages[0].data).toEqual({
-			cacheReadTokens: 2_000,
-			cacheWriteTokens: 500,
 			credits: 938,
-			inputTokens: 10_000,
-			outputTokens: 4_000,
 		});
 		expect(usages[1]?.type === "usage" && usages[1].data.credits).toBe(1875);
 	});
@@ -3115,15 +3101,10 @@ describe("runBuilderTurn", () => {
 		expect(world.metering.settleCalls).toHaveLength(0);
 		expect(world.metering.refundCalls).toHaveLength(0);
 		expect(world.infos.filter((m) => m === "billing.off")).toHaveLength(1);
-		// The receipt still carries the proxy-row sums.
+		// The receipt still carries the credits of the proxy rows.
 		const done = world.stream.eventsOf(TURN_ID).at(-1);
 		expect(done?.type === "done" && done.data.receipt).toEqual({
-			balanceCredits: 50_000,
-			cacheReadTokens: 2_000,
-			cacheWriteTokens: 500,
 			credits: 2188,
-			inputTokens: 10_000,
-			outputTokens: 4_000,
 		});
 	});
 
@@ -5994,7 +5975,7 @@ describe("runBuilderTurn", () => {
 				world.turns.row = fakeTurnRow({ status: "succeeded" });
 				return ok;
 			};
-			world.deps.readBalance = async () => {
+			world.sessions.saveResumeState = async () => {
 				// Reset hold status to simulate a stale reserved read after complete succeeded.
 				world.metering.event = fakeHoldEvent("reserved");
 				throw new Error("post-success crash");

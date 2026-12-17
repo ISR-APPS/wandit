@@ -664,64 +664,21 @@ describe("stepOf", () => {
 describe("receiptOf", () => {
 	it("rounds the usage centi-credits up to whole credits", () => {
 		const parts = [
-			{
-				type: "data-turn-usage",
-				id: "turn-usage",
-				data: {
-					inputTokens: 1200,
-					outputTokens: 300,
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 150,
-				},
-			},
+			{ type: "data-turn-usage", id: "turn-usage", data: { credits: 150 } },
 		] satisfies TurnMessagePart[];
-		expect(receiptOf(parts)).toEqual({
-			credits: 2,
-			inputTokens: 1200,
-			outputTokens: 300,
-			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
-		});
+		expect(receiptOf(parts)).toEqual({ credits: 2 });
 	});
 
 	it("lets the done receipt win over the usage part", () => {
 		const parts = [
-			{
-				type: "data-turn-usage",
-				id: "turn-usage",
-				data: {
-					inputTokens: 1200,
-					outputTokens: 300,
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 150,
-				},
-			},
+			{ type: "data-turn-usage", id: "turn-usage", data: { credits: 150 } },
 			{
 				type: "data-turn-done",
 				id: "turn-done",
-				data: {
-					status: "succeeded",
-					receipt: {
-						credits: 250,
-						modelId: "anthropic/claude-sonnet-5",
-						inputTokens: 1400,
-						outputTokens: 500,
-						cacheReadTokens: 9000,
-						cacheWriteTokens: 400,
-						balanceCredits: 750,
-					},
-				},
+				data: { status: "succeeded", receipt: { credits: 250 } },
 			},
 		] satisfies TurnMessagePart[];
-		expect(receiptOf(parts)).toEqual({
-			credits: 3,
-			inputTokens: 1400,
-			outputTokens: 500,
-			cacheReadTokens: 9000,
-			cacheWriteTokens: 400,
-		});
+		expect(receiptOf(parts)).toEqual({ credits: 3 });
 	});
 });
 
@@ -1280,13 +1237,7 @@ describe("toBuilderMessages", () => {
 					{
 						type: "data-turn-usage",
 						id: "turn-usage",
-						data: {
-							inputTokens: 10,
-							outputTokens: 5,
-							cacheReadTokens: 0,
-							cacheWriteTokens: 0,
-							credits: 42,
-						},
+						data: { credits: 42 },
 					},
 				],
 			},
@@ -1364,7 +1315,7 @@ describe("toBuilderMessages", () => {
 		expected: [string, string | BuilderDataParts["compaction"] | null][];
 	}>([
 		{
-			name: "maps a valid output and drops the summary text",
+			name: "maps a valid output and drops the summary text and the token counts",
 			part: doneCall(
 				"compaction",
 				{},
@@ -1378,10 +1329,7 @@ describe("toBuilderMessages", () => {
 			expected: [
 				["data-step", null],
 				["text", "Done."],
-				[
-					"data-compaction",
-					{ trigger: "auto", tokensBefore: 301_000, tokensAfter: 42_000 },
-				],
+				["data-compaction", { trigger: "auto" }],
 			],
 		},
 		{
@@ -1619,8 +1567,8 @@ describe("toBuilderMessages sources and follow-ups", () => {
 });
 
 describe("contextUsageOf", () => {
-	/** A stored reply with the context count of its turn on a 300,000 point. */
-	function contextReply(id: string, tokens: number): TurnMessage {
+	/** A stored reply with the context fill of its turn. */
+	function contextReply(id: string, percent: number): TurnMessage {
 		return {
 			id,
 			role: "assistant",
@@ -1628,7 +1576,7 @@ describe("contextUsageOf", () => {
 				{
 					type: "data-turn-context",
 					id: `context-${id}`,
-					data: { tokens, compactAtTokens: 300_000 },
+					data: { percent, nearLimit: false },
 				},
 			],
 		};
@@ -1645,37 +1593,23 @@ describe("contextUsageOf", () => {
 		expected: ContextUsage | null;
 	}>([
 		{
-			name: "a count below the notice margin",
-			messages: [contextReply("a1", 249_999)],
-			expected: { tokens: 249_999, compactAtTokens: 300_000, percent: 83 },
+			name: "the smaller fill of the turn after a compaction",
+			messages: [contextReply("a1", 97), userMessage, contextReply("a2", 13)],
+			expected: { percent: 13, nearLimit: false },
 		},
 		{
-			name: "a count above the compaction point",
-			messages: [contextReply("a1", 320_000)],
-			expected: { tokens: 320_000, compactAtTokens: 300_000, percent: 100 },
-		},
-		{
-			name: "the smaller count of the turn after a compaction",
+			name: "the reply before a failed reply with no fill",
 			messages: [
-				contextReply("a1", 290_000),
-				userMessage,
-				contextReply("a2", 40_000),
-			],
-			expected: { tokens: 40_000, compactAtTokens: 300_000, percent: 13 },
-		},
-		{
-			name: "the reply before a failed reply with no count",
-			messages: [
-				contextReply("a1", 260_000),
+				contextReply("a1", 87),
 				userMessage,
 				{ id: "a2", role: "assistant", parts: [{ type: "text", text: "…" }] },
 			],
-			expected: { tokens: 260_000, compactAtTokens: 300_000, percent: 87 },
+			expected: { percent: 87, nearLimit: false },
 		},
 		{
 			name: "a failed reply that compacted",
 			messages: [
-				contextReply("a1", 290_000),
+				contextReply("a1", 97),
 				userMessage,
 				{
 					id: "a2",
@@ -1693,32 +1627,16 @@ describe("contextUsageOf", () => {
 });
 
 describe("contextToneOf", () => {
-	// Zack's rule: on the 300,000 point the warning starts at 250,000.
-	it.each<{ name: string; tokens: number; percent: number; tone: ContextTone }>(
-		[
-			{
-				name: "one token below the margin",
-				tokens: 249_999,
-				percent: 83,
-				tone: "neutral",
-			},
-			{
-				name: "the start of the margin",
-				tokens: 250_000,
-				percent: 83,
-				tone: "warning",
-			},
-			{
-				name: "the compaction point",
-				tokens: 300_000,
-				percent: 100,
-				tone: "full",
-			},
-		],
-	)("is $tone at $name", ({ tokens, percent, tone }) => {
-		expect(contextToneOf({ tokens, compactAtTokens: 300_000, percent })).toBe(
-			tone,
-		);
+	it.each<{ percent: number; nearLimit: boolean; tone: ContextTone }>([
+		{ percent: 83, nearLimit: false, tone: "neutral" },
+		{ percent: 83, nearLimit: true, tone: "warning" },
+		{ percent: 100, nearLimit: true, tone: "full" },
+	])("is $tone at $percent percent, near the limit: $nearLimit", ({
+		percent,
+		nearLimit,
+		tone,
+	}) => {
+		expect(contextToneOf({ percent, nearLimit })).toBe(tone);
 	});
 });
 
@@ -1764,13 +1682,7 @@ describe("liveStatusOf", () => {
 	const receipt: BuilderMessagePart = {
 		type: "data-receipt",
 		id: "a1-receipt",
-		data: {
-			credits: 1,
-			inputTokens: 10,
-			outputTokens: 5,
-			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
-		},
+		data: { credits: 1 },
 	};
 
 	it.each<{
