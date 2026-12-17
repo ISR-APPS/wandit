@@ -276,7 +276,7 @@ function setup(
 					throw new Error("kv down");
 				}
 				const row = apps.get(projectId);
-				// The hourly lift finds only an app with the column set before the stop.
+				// The recovery run lifts only an app with the column set before the stop.
 				if (row === undefined || row.hostingUnpaidSince === null) {
 					return false;
 				}
@@ -529,7 +529,7 @@ describe("runZeroCreditPause", () => {
 		);
 
 		expect(world.effects).toEqual([]);
-		// A column on a staff row would let the hourly run lift a staff take-down.
+		// A column on a staff row would let the recovery run lift a staff take-down.
 		expect(world.apps.get("p2")?.hostingUnpaidSince).toBeNull();
 	});
 

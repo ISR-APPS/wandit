@@ -224,7 +224,7 @@ async function pauseIdleUnpublishedBackends(
 				}
 				try {
 					await client.pauseProject({ projectId: row.projectId, ref: row.ref });
-					const moved = await config.backends.markPaused(row.projectId);
+					const moved = await config.backends.markPaused(row.projectId, "idle");
 					if (moved) {
 						try {
 							await config.auditEvents.insert({

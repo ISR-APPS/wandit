@@ -12,6 +12,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { SupabaseProjectStatus } from "@wandit/contracts";
 import { and, eq, inArray, isNull, lt, ne, or, sql } from "@wandit/db";
 import {
+	type appBackendPauseReason,
 	type appBackendStatus,
 	appBackends,
 } from "@wandit/db/schema/app-backends";
@@ -36,6 +37,19 @@ import type {
 
 /** The `app_backend_status` enum values the schema declares. */
 export type AppBackendStatus = (typeof appBackendStatus.enumValues)[number];
+
+/** Why a pause stopped the project: `idle` or `no_credits`. The `app_backend_pause_reason` enum. */
+export type BackendPauseReason =
+	(typeof appBackendPauseReason.enumValues)[number];
+
+/** The facts of one row that the `credit-recovery` task reads before it wakes a backend. */
+export type BackendWakeState = {
+	status: AppBackendStatus;
+	/** The Supabase project ref; null while provisioning runs. */
+	ref: string | null;
+	/** Why the last pause stopped the project; null when no pause did, or before migration 0111. */
+	pauseReason: BackendPauseReason | null;
+};
 
 /** The `app_backends` columns the provisioning flow reads and writes. */
 export type AppBackendRow = {
@@ -178,6 +192,21 @@ export class AppBackendsRepository {
 	async findByProjectId(projectId: string): Promise<AppBackendRow | null> {
 		const [row] = await this.db
 			.select(APP_BACKEND_COLUMNS)
+			.from(appBackends)
+			.where(eq(appBackends.projectId, projectId))
+			.limit(1);
+
+		return row ?? null;
+	}
+
+	/** The wake facts of the backend of one project, or null when it has no row. */
+	async findWakeState(projectId: string): Promise<BackendWakeState | null> {
+		const [row] = await this.db
+			.select({
+				pauseReason: appBackends.pauseReason,
+				ref: appBackends.ref,
+				status: appBackends.status,
+			})
 			.from(appBackends)
 			.where(eq(appBackends.projectId, projectId))
 			.limit(1);
@@ -383,6 +412,8 @@ export class AppBackendsRepository {
 				failureRequestId: null,
 				failureSource: null,
 				lastActiveAt: input.lastActiveAt,
+				// A new project serves: no pause stopped it.
+				pauseReason: null,
 				sentryEventId: null,
 				status: "active",
 			})
@@ -481,14 +512,18 @@ export class AppBackendsRepository {
 	}
 
 	/**
-	 * Moves an `active` row to `paused` and sets `pausedAt`, with a
+	 * Moves an `active` row to `paused` and sets `pausedAt` and the reason, with a
 	 * compare-and-set. Answers false when the row left `active` first. The
-	 * pause sweep calls it after the Supabase pause call.
+	 * pause sweeps and the zero-credit pause call it after the Supabase pause call.
 	 */
-	async markPaused(projectId: string): Promise<boolean> {
+	async markPaused(
+		projectId: string,
+		/** `no_credits` lets the `credit-recovery` task wake the backend after a top-up. */
+		reason: BackendPauseReason,
+	): Promise<boolean> {
 		const rows = await this.db
 			.update(appBackends)
-			.set({ pausedAt: new Date(), status: "paused" })
+			.set({ pausedAt: new Date(), pauseReason: reason, status: "paused" })
 			.where(
 				and(
 					eq(appBackends.projectId, projectId),
@@ -502,9 +537,9 @@ export class AppBackendsRepository {
 
 	/**
 	 * Moves a `restoring` row back to `active` after Supabase reports
-	 * `ACTIVE_HEALTHY`. Clears `pausedAt` and stamps activity: a wake is a
-	 * user coming back. Starts the hosting cursor again. Answers false when
-	 * the row left `restoring` first.
+	 * `ACTIVE_HEALTHY`. Clears `pausedAt` and the pause reason, and stamps activity:
+	 * a wake is a user coming back. Starts the hosting cursor again. Answers false
+	 * when the row left `restoring` first.
 	 */
 	async markRestored(projectId: string): Promise<boolean> {
 		const now = new Date();
@@ -515,6 +550,7 @@ export class AppBackendsRepository {
 				computeBilledThrough: now,
 				lastActiveAt: now,
 				pausedAt: null,
+				pauseReason: null,
 				status: "active",
 			})
 			.where(

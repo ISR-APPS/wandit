@@ -75,6 +75,7 @@ function setup(row: AdminUserPageRow) {
 		{} as AdminViewGrantsRepository,
 		// SAFETY: these cases never read or write a Starter pass.
 		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return { adminRepository, service };
@@ -97,6 +98,7 @@ function setupProjects() {
 		{} as AdminViewGrantsRepository,
 		// SAFETY: these cases never read or write a Starter pass.
 		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return { adminRepository, service };
@@ -272,6 +274,7 @@ describe("AdminUsersService.getUserDetail", () => {
 			adminViewGrantsRepository as unknown as AdminViewGrantsRepository,
 			// SAFETY: these cases never read or write a Starter pass.
 			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		return {
@@ -400,6 +403,7 @@ function setupRoleMutation(targetRole = "user") {
 		adminViewGrantsRepository as unknown as AdminViewGrantsRepository,
 		// SAFETY: these cases never read or write a Starter pass.
 		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 	vi.spyOn(service, "getUserDetail").mockResolvedValue({
 		id: "target-1",
@@ -615,6 +619,7 @@ describe("AdminUsersService.grantCredits", () => {
 			// SAFETY: grantCredits never reads view grants.
 			{} as AdminViewGrantsRepository,
 			starterPasses,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		return { grant, grantIfAbsent, service };
@@ -709,6 +714,7 @@ describe("AdminUsersService.setBanned", () => {
 			{} as AdminViewGrantsRepository,
 			// SAFETY: these cases never read or write a Starter pass.
 			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		await expect(
@@ -756,6 +762,7 @@ describe("AdminUsersService.setBanned", () => {
 			{} as AdminViewGrantsRepository,
 			// SAFETY: these cases never read or write a Starter pass.
 			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		await service.setBanned("admin-1", "target-1", { banned });

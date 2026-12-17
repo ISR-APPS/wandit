@@ -35,7 +35,7 @@ export const suspendedReasonCodes = [
 	// The app breaks the terms of service in another way.
 	"tos_violation",
 	// The payer has no credits. The `app-hosting` task sets it after the grace
-	// period and lifts it after a top-up. Staff can also set it.
+	// period. The `credit-recovery` task lifts it after a top-up, once the backend is awake. Staff can also set it.
 	"billing",
 	// Staff hold the app while they check a report.
 	"manual_review",

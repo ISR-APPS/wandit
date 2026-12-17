@@ -3,6 +3,7 @@
  * MeteringService calls it after each debit. The refund, top-up reversal, and
  * referral services call it after each revoke. It reads the balance through
  * CreditsService and never imports the task value, which would pull the worker code into Nest.
+ * `startPayerTask` queues the run; `CreditRecoveryDispatcher` uses it too.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
@@ -45,33 +46,11 @@ export class ZeroCreditPauseDispatcher {
 			if (settledBalance > 0) {
 				return;
 			}
-			// The SDK reads the same variable. Trigger sets it in each worker, and the deploy sets it in the API.
-			if (!env.TRIGGER_SECRET_KEY) {
-				// Staging and production run with NODE_ENV=production. There, a missing key keeps
-				// the hosting of each empty payer live, so the catch below sends it to Sentry.
-				if (env.NODE_ENV === "production") {
-					throw new Error("TRIGGER_SECRET_KEY is not set");
-				}
-				this.logger.warn(
-					`Zero-credit pause skipped for ${payerKey}: TRIGGER_SECRET_KEY is not set`,
-				);
-				return;
-			}
-			// The key holds the cause, not only the payer. A payer that tops up and
-			// runs out again must get a new run.
-			const idempotencyKey = await idempotencyKeys.create(
-				`${ZERO_CREDIT_PAUSE_TASK_ID}:${payerKey}:${cause}`,
-				{ scope: "global" },
-			);
-			await tasks.trigger(
+			await startPayerTask(
 				ZERO_CREDIT_PAUSE_TASK_ID,
-				{ payer },
-				{
-					// The task queue has a limit of 1 per key: one run per payer at a time.
-					concurrencyKey: payerKey,
-					idempotencyKey,
-					tags: [`payer:${payerKey}`],
-				},
+				payer,
+				cause,
+				this.logger,
 			);
 		} catch (error) {
 			this.logger.error(
@@ -80,4 +59,48 @@ export class ZeroCreditPauseDispatcher {
 			Sentry.captureException(error, { tags: { cause, payer: payerKey } });
 		}
 	}
+}
+
+/**
+ * Queues one run of a payer task: `zero-credit-pause` or `credit-recovery`.
+ * Both dispatchers call it after their balance check. It rejects when
+ * `TRIGGER_SECRET_KEY` is unset in production, or when the Trigger call fails.
+ */
+export async function startPayerTask(
+	taskId: string,
+	payer: CreditOwner,
+	/** Names the ledger change, for example `topup:<session id>`. A repeat of one cause starts no second run. */
+	cause: string,
+	/** The Nest logger of the caller: it names the class in the warn line. */
+	logger: Logger,
+): Promise<void> {
+	const payerKey = creditOwnerKey(payer);
+	// The SDK reads the same variable. Trigger sets it in each worker, and the deploy sets it in the API.
+	if (!env.TRIGGER_SECRET_KEY) {
+		// Staging and production run with NODE_ENV=production. There, a missing key leaves
+		// the hosting of each payer as it is, so the caller sends the error to Sentry.
+		if (env.NODE_ENV === "production") {
+			throw new Error("TRIGGER_SECRET_KEY is not set");
+		}
+		logger.warn(
+			`${taskId} skipped for ${payerKey}: TRIGGER_SECRET_KEY is not set`,
+		);
+		return;
+	}
+	// The key holds the cause, not only the payer. A payer that tops up and
+	// runs out again must get a new run.
+	const idempotencyKey = await idempotencyKeys.create(
+		`${taskId}:${payerKey}:${cause}`,
+		{ scope: "global" },
+	);
+	await tasks.trigger(
+		taskId,
+		{ payer },
+		{
+			// Both payer tasks share one queue with a limit of 1 per key: one run per payer at a time.
+			concurrencyKey: payerKey,
+			idempotencyKey,
+			tags: [`payer:${payerKey}`],
+		},
+	);
 }

@@ -31,6 +31,7 @@ import type { SandboxLogger } from "../modules/app-builder/domain/ports/sandbox-
 import {
 	AppBackendsRepository,
 	type BackendLifecycleRow,
+	type BackendPauseReason,
 } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
 import { AuditEventsRepository } from "../modules/app-builder/infrastructure/persistence/audit-events.repository";
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
@@ -55,9 +56,6 @@ type TriggerDatabase = ReturnType<typeof createDb>;
 // Only these Trigger environments own their database and run every step.
 // DEVELOPMENT runs a part of the steps (see `runBackendPauseSweep`); PREVIEW runs none.
 const SWEEP_ENVIRONMENTS = new Set(["PRODUCTION", "STAGING"]);
-
-// Why the pause step stops a backend; the audit row stores it.
-type PauseReason = "no_credits" | "idle";
 
 /** The slice of the sweep the spec fakes. */
 export type BackendPauseSweepDeps = {
@@ -456,7 +454,7 @@ export async function runBackendPauseSweep(
 	// checks only the status. Upgrade: skip a project that holds the turn lock.
 	for (const row of capped(toPause, "pause", deps.logger)) {
 		const fields = { projectId: row.projectId, ref: row.ref };
-		const reason: PauseReason = outOfCreditIds.has(row.projectId)
+		const reason: BackendPauseReason = outOfCreditIds.has(row.projectId)
 			? "no_credits"
 			: "idle";
 		try {
@@ -571,7 +569,8 @@ export async function pauseActiveBackend(
 	},
 	client: Pick<SupabaseManagementClient, "getProject" | "pauseProject">,
 	row: BackendLifecycleRow,
-	reason: PauseReason,
+	/** Why the pause stops the project. The row and the audit row store it. */
+	reason: BackendPauseReason,
 ): Promise<boolean> {
 	const fields = { projectId: row.projectId, ref: row.ref };
 	try {
@@ -593,7 +592,7 @@ export async function pauseActiveBackend(
 			throw error;
 		}
 	}
-	if (!(await deps.backends.markPaused(row.projectId))) {
+	if (!(await deps.backends.markPaused(row.projectId, reason))) {
 		// The row left `active` during the call, for example to `deleting`.
 		deps.logger.warn("backend.pause-sweep.row-moved", fields);
 		return false;
@@ -722,7 +721,7 @@ async function audit(
 	row: BackendLifecycleRow,
 	action: "backend.paused" | "backend.deleted",
 	/** Why the sweep paused the project; null for an `error` row and for a delete. */
-	reason: PauseReason | "deleted" | null,
+	reason: BackendPauseReason | "deleted" | null,
 ): Promise<void> {
 	try {
 		await deps.auditEvents.insert({

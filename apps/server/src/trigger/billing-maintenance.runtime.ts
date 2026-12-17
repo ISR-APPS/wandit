@@ -46,6 +46,7 @@ import { slickpayClientFromEnv } from "../modules/billing/infrastructure/slickpa
 import { StripeProvider } from "../modules/billing/infrastructure/stripe/stripe.provider";
 import { CreditsService } from "../modules/credits/application/services/credits.service";
 import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { CreditRecoveryDispatcher } from "../modules/credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainsService } from "../modules/domains/application/services/domains.service";
 import type { DomainTaskDispatcher } from "../modules/domains/domain/ports/domain-task-dispatcher.port";
@@ -141,6 +142,7 @@ export function createSlickpayRuntime(db: TriggerDatabase) {
 			productSettings,
 			new StarterPassesRepository(db),
 			billing,
+			new CreditRecoveryDispatcher(credits),
 		),
 	};
 }
@@ -228,6 +230,7 @@ export function createBillingWebhookRuntime(
 		new BillingTopupReceiptsRepository(db),
 		createLifecycleEvents(db),
 		new StarterPassesRepository(db),
+		new CreditRecoveryDispatcher(payment.credits),
 	);
 	const subscriptionSync = new StripeSubscriptionSyncService(
 		billingCustomers,
