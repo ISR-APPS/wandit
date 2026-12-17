@@ -357,8 +357,7 @@ export function FeedbackHost({ renderTrigger, chatId }: FeedbackHostProps) {
 }
 
 // A labeled button for the workspace top bar. The label hides on narrow
-// screens where only the icon fits; the tooltip covers that case. The
-// bottom-right corner belongs to the live-chat widget.
+// screens where only the icon fits; the tooltip covers that case.
 export type FeedbackButtonProps = { chatId?: string };
 
 export function FeedbackButton({ chatId }: FeedbackButtonProps) {

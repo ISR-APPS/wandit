@@ -1,6 +1,6 @@
 /**
  * Build-time env of the web app. Vite inlines each VITE_* value into the bundle.
- * Six files in apps/web import `env`, for example main.tsx and server-url.ts.
+ * Five files in apps/web import `env`, for example main.tsx and server-url.ts.
  * Zod validates the values through @t3-oss/env-core.
  */
 import { createEnv } from "@t3-oss/env-core";
@@ -36,11 +36,6 @@ export const env = createEnv({
 		// Cloudflare Turnstile site key. Unset = no captcha widget; must match
 		// the server's TURNSTILE_SECRET_KEY pair when email auth is live.
 		VITE_TURNSTILE_SITE_KEY: z.string().min(1).optional(),
-		// Chatwoot live chat (website inbox). Both unset = widget not loaded
-		// (local dev). BASE_URL is the Chatwoot installation, e.g.
-		// https://app.chatwoot.com; the token is the inbox's public website token.
-		VITE_CHATWOOT_BASE_URL: z.url().optional(),
-		VITE_CHATWOOT_WEBSITE_TOKEN: z.string().min(1).optional(),
 	},
 	// SAFETY: Vite sets import.meta.env in the web build. This package has no Vite types.
 	runtimeEnv: (

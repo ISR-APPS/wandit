@@ -20,7 +20,6 @@ import {
 	SidebarMenuButton,
 	SidebarMenuItem,
 	SidebarRail,
-	useSidebar,
 } from "@wandit/ui/components/sidebar";
 import { cn } from "@wandit/ui/lib/utils";
 import { Zap } from "lucide-react";
@@ -35,7 +34,6 @@ import {
 	usePurchasesEnabled,
 } from "@/features/billing";
 import { FeedbackHost } from "@/features/feedback";
-import { isChatwootConfigured, openSupportChat } from "@/features/support";
 import { ReferralCard } from "@/features/user-referrals";
 import { useCollaborationGates, useWorkspace } from "@/features/workspaces";
 import { WorkspaceSwitcher } from "@/features/workspaces/components/workspace-switcher";
@@ -81,7 +79,6 @@ function NavIcon({
 function NavEntry({ item }: { item: NavItem }) {
 	const pathname = useLocation({ select: (location) => location.pathname });
 	const { t } = useTranslation();
-	const { isMobile, setOpenMobile } = useSidebar();
 	const title = t(item.titleKey);
 
 	if (item.type === "route") {
@@ -112,7 +109,7 @@ function NavEntry({ item }: { item: NavItem }) {
 		);
 	}
 
-	if (item.type === "action" && item.action === "send-feedback") {
+	if (item.type === "feedback") {
 		// Do not close the mobile sheet here. The host lives inside the sheet,
 		// so a closed sheet unmounts the host and its dialog.
 		return (
@@ -128,27 +125,6 @@ function NavEntry({ item }: { item: NavItem }) {
 					</SidebarMenuButton>
 				)}
 			/>
-		);
-	}
-
-	if (item.type === "action") {
-		// The support chat is disabled when the widget is not configured, so
-		// the button never silently does nothing.
-		return (
-			<SidebarMenuButton
-				disabled={!isChatwootConfigured}
-				onClick={() => {
-					// The mobile sidebar is a modal sheet: while open it sets
-					// body pointer-events:none, which the chat window inherits.
-					if (isMobile) setOpenMobile(false);
-					openSupportChat();
-				}}
-				tooltip={title}
-				className={NAV_BUTTON_CLASS}
-			>
-				<NavIcon icon={item.icon} isActive={false} />
-				<span>{title}</span>
-			</SidebarMenuButton>
 		);
 	}
 

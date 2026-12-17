@@ -15,9 +15,6 @@ import { UsersThreeIcon } from "@phosphor-icons/react/UsersThree";
 
 import type { TranslationKey } from "@/lib/i18n";
 
-/** What an action link does. AppSidebar maps each value to a handler. */
-export type NavAction = "open-support-chat" | "send-feedback";
-
 type NavItemBase = {
 	titleKey: TranslationKey;
 	/** A Phosphor icon. AppSidebar picks the weight: fill when active, duotone when idle. */
@@ -34,12 +31,13 @@ export type NavRoutePath =
 	| "/affiliates"
 	| "/workspace/people";
 
+/** One sidebar entry. AppSidebar picks the element from `type`: a `soon` entry is disabled and shows a badge. */
 export type NavItem = NavItemBase &
 	(
 		| { type: "route"; to: NavRoutePath }
 		| { type: "external"; href: string }
-		// In-app action rather than navigation (e.g. open the feedback dialog).
-		| { type: "action"; action: NavAction }
+		// Opens the feedback dialog over the current page. It does not navigate.
+		| { type: "feedback" }
 		| { type: "soon" }
 	);
 
@@ -105,8 +103,7 @@ export const NAV_GROUPS: NavGroup[] = [
 			},
 			// The dialog opens over the current page, so the report keeps the page URL and screenshot.
 			{
-				type: "action",
-				action: "send-feedback",
+				type: "feedback",
 				titleKey: "common.feedback.open",
 				icon: ChatCircleDotsIcon,
 			},

@@ -1,7 +1,11 @@
+/**
+ * The session of the signed-in user in the browser, with a 30 s cache.
+ * Route guards call `getSession`. Components call `useSession`.
+ * The user menu and the OAuth consent page call `signOut`.
+ * Calls the Better Auth client. Keeps the Sentry user equal to the session user.
+ */
 import { resetAnalytics } from "@wandit/analytics/browser";
 import { Sentry } from "@wandit/observability/browser";
-
-import { resetSupportChat } from "@/features/support";
 
 import { authClient } from "./auth-client";
 import { promptStash } from "./prompt-stash";
@@ -101,14 +105,12 @@ export async function refreshSession(): Promise<void> {
 	authClient.$store.notify("$sessionSignal");
 }
 
+/** Ends the session and clears the local state of the account. The clear also runs when the request fails. */
 export async function signOut(): Promise<void> {
 	try {
 		await authClient.signOut();
 	} finally {
 		resetAnalytics();
-		// Chatwoot keeps the conversation in a cookie; without a reset the
-		// next account on this browser would see the previous user's chat.
-		resetSupportChat();
 		invalidateSessionCache();
 		syncSentryUser(null);
 		// A draft stashed under this account must never auto-create a project
