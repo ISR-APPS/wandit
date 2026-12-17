@@ -446,16 +446,16 @@ describe("toCostCapsBody", () => {
 			},
 		],
 		[
-			"2500",
+			"10000",
 			"",
 			"",
 			{
-				perTurnCapCredits: 250_000,
+				perTurnCapCredits: 1_000_000,
 				monthlyCapCredits: null,
 				appAiMonthlyCapCredits: null,
 			},
 		],
-		["2501", "", "", null],
+		["10000.01", "", "", null],
 		["0", "", "", null],
 		["", "-3", "", null],
 		[

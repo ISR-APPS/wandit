@@ -23,8 +23,9 @@ export const projectCostCapsSchema = z.object({
 	// Monthly spend cap in centi-credits; null means no monthly limit.
 	monthlyCapCredits: z.int().positive().max(POSTGRES_INTEGER_MAX).nullable(),
 	// Single-turn spend cap in centi-credits; null uses the plan default.
-	// The 250_000 cc max is the `agent_session` reserve ceiling.
-	perTurnCapCredits: z.int().positive().max(250_000).nullable(),
+	// The 1_000_000 cc max equals DEFAULT_PER_TURN_CAP_CREDITS in the server `turn-caps.ts`.
+	// The GET route answers that default, so a lower max fails the client parse.
+	perTurnCapCredits: z.int().positive().max(1_000_000).nullable(),
 	// Monthly budget of the app AI gateway in centi-credits; null uses APP_AI_DEFAULT_MONTHLY_CAP_CREDITS.
 	appAiMonthlyCapCredits: z
 		.int()
