@@ -1,12 +1,18 @@
-import type { AppBuild, AppPublishStatus } from "@wandit/contracts";
+import type {
+	AppBuild,
+	AppPublishStatus,
+	AppSlugAvailabilityResponse,
+} from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
 import type { apiClient } from "@/lib/api-client";
 import {
 	getAppPublishStatus,
+	getAppSlugAvailability,
 	publishApp,
 	rollbackApp,
 	unpublishApp,
+	updateAppPublishSlug,
 } from "./publish.services";
 
 const PROJECT_ID = crypto.randomUUID();
@@ -15,7 +21,7 @@ const BASE = `/api/v2/projects/${PROJECT_ID}/publish`;
 /** One recorded request of a fake client method. */
 type Call = {
 	url: string;
-	body?: { requestKey: string; deploymentId?: string };
+	body?: { requestKey?: string; deploymentId?: string; slug?: string };
 };
 
 /** A client method that answers the raw `answer` and records each URL and body. */
@@ -23,6 +29,7 @@ function answers<
 	T extends
 		| typeof apiClient.get
 		| typeof apiClient.post
+		| typeof apiClient.patch
 		| typeof apiClient.delete,
 >(answer: unknown, calls: Call[] = []): T {
 	// SAFETY: the fake answers the one request of a case, and the service
@@ -52,6 +59,8 @@ const STATUS: AppPublishStatus = {
 	history: [],
 	suspension: null,
 	gateOverrideAllowed: false,
+	suggestedSlug: "booking-app",
+	sitesDomain: "wandit.app",
 };
 
 describe("getAppPublishStatus", () => {
@@ -87,20 +96,61 @@ describe("getAppPublishStatus", () => {
 });
 
 describe("publishApp and rollbackApp", () => {
-	it("post the request key, and the deployment id for a rollback", async () => {
+	it("post the request key, optional slug, and deployment id for a rollback", async () => {
 		const calls: Call[] = [];
 		const requestKey = crypto.randomUUID();
 		const deploymentId = crypto.randomUUID();
 		const post = answers<typeof apiClient.post>(QUEUED, calls);
 
-		expect(await publishApp(PROJECT_ID, requestKey, post)).toEqual(QUEUED);
+		expect(await publishApp(PROJECT_ID, { requestKey }, post)).toEqual(QUEUED);
+		expect(
+			await publishApp(PROJECT_ID, { requestKey, slug: "my-shop" }, post),
+		).toEqual(QUEUED);
 		expect(
 			await rollbackApp(PROJECT_ID, { deploymentId, requestKey }, post),
 		).toEqual(QUEUED);
 		expect(calls).toEqual([
 			{ url: BASE, body: { requestKey } },
+			{ url: BASE, body: { requestKey, slug: "my-shop" } },
 			{ url: `${BASE}/rollback`, body: { deploymentId, requestKey } },
 		]);
+	});
+});
+
+describe("getAppSlugAvailability and updateAppPublishSlug", () => {
+	it("checks slug availability and parses the answer", async () => {
+		const calls: Call[] = [];
+		const response: AppSlugAvailabilityResponse = {
+			slug: "my-shop",
+			available: false,
+			reason: "reserved",
+		};
+
+		expect(
+			await getAppSlugAvailability(
+				PROJECT_ID,
+				"my-shop",
+				answers<typeof apiClient.get>(response, calls),
+			),
+		).toEqual(response);
+		expect(calls).toEqual([{ url: `${BASE}/slug-availability?slug=my-shop` }]);
+	});
+
+	it("patches the live slug and parses the updated publish status", async () => {
+		const calls: Call[] = [];
+		const renamed: AppPublishStatus = {
+			...STATUS,
+			suggestedSlug: "my-shop",
+		};
+
+		expect(
+			await updateAppPublishSlug(
+				PROJECT_ID,
+				{ slug: "my-shop" },
+				answers<typeof apiClient.patch>(renamed, calls),
+			),
+		).toEqual(renamed);
+		expect(calls).toEqual([{ url: `${BASE}/slug`, body: { slug: "my-shop" } }]);
 	});
 });
 

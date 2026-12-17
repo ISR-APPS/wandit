@@ -9,10 +9,14 @@
 import {
 	type AppBuild,
 	type AppPublishStatus,
+	type AppSlugAvailabilityResponse,
 	appBuildSchema,
 	appPublishRoutes,
 	appPublishStatusSchema,
+	appSlugAvailabilityResponseSchema,
 	type OverridePublishGateBody,
+	type PublishAppBody,
+	type UpdateAppSlugBody,
 } from "@wandit/contracts";
 
 import { apiClient } from "@/lib/api-client";
@@ -28,18 +32,38 @@ export async function getAppPublishStatus(
 
 /**
  * `POST publish` queues a build of the saved head. A retry with the same
- * `requestKey` answers the same build. A running publish answers 409
- * `PUBLISH_ACTIVE`.
+ * `requestKey` answers the same build. An optional `slug` sets the subdomain
+ * prefix. A running publish answers 409 `PUBLISH_ACTIVE`.
  */
 export async function publishApp(
 	projectId: string,
-	requestKey: string,
+	input: PublishAppBody,
 	post: typeof apiClient.post = apiClient.post,
 ): Promise<AppBuild> {
-	const data = await post<unknown>(appPublishRoutes.publish(projectId), {
-		requestKey,
-	});
+	const data = await post<unknown>(appPublishRoutes.publish(projectId), input);
 	return appBuildSchema.parse(data);
+}
+
+/** `GET publish/slug-availability` checks whether this project can use `slug`. */
+export async function getAppSlugAvailability(
+	projectId: string,
+	slug: string,
+	get: typeof apiClient.get = apiClient.get,
+): Promise<AppSlugAvailabilityResponse> {
+	const data = await get<unknown>(
+		appPublishRoutes.slugAvailability(projectId, slug),
+	);
+	return appSlugAvailabilityResponseSchema.parse(data);
+}
+
+/** `PATCH publish/slug` renames the live subdomain and answers the new status. */
+export async function updateAppPublishSlug(
+	projectId: string,
+	input: UpdateAppSlugBody,
+	patch: typeof apiClient.patch = apiClient.patch,
+): Promise<AppPublishStatus> {
+	const data = await patch<unknown>(appPublishRoutes.slug(projectId), input);
+	return appPublishStatusSchema.parse(data);
 }
 
 /** `POST publish/rollback` queues an upload of the stored output of an earlier deployment. */

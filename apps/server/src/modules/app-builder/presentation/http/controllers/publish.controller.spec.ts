@@ -25,6 +25,12 @@ describe("PublishController route metadata", () => {
 			[PublishController.prototype.rollback, "app-publish-rollback", "editor"],
 			[PublishController.prototype.overrideGate, "app-publish", "owner"],
 			[PublishController.prototype.unpublish, "app-unpublish", "editor"],
+			[PublishController.prototype.updateSlug, "app-publish-slug", "editor"],
+			[
+				PublishController.prototype.slugAvailability,
+				"app-publish-slug-check",
+				"viewer",
+			],
 		] as const) {
 			expect(Reflect.getMetadata(PROJECT_ROLE_KEY, handler)).toEqual({
 				anyEngine: false,

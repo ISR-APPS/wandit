@@ -12,13 +12,16 @@
  * One formats a USD amount of the chat cost. Three serve the Thème sheet:
  * the drop rule of its draft, the brand color field, and the name rule. One fits the phone or the desktop
  * window into its stage. One tells the build queries that a live build
- * ended. Called by the page, the More view and its nav, the Settings panel,
- * the chat cards, the Expo Go popover, the preview panel, the web preview,
+ * ended. Three serve the web publish popover: slug format check, slug
+ * availability verdict, and primary custom domain selection. Called by the
+ * page, the More view and its nav, the Settings panel, the chat cards, the
+ * Expo Go popover, the publish popover, the preview panel, the web preview,
  * the phone and desktop window stages, the Thème sheet, the model menu, the
  * model pick hook, the mobile and desktop build queries, and the create flow.
  */
 
 import {
+	type AppSlugAvailabilityResponse,
 	type BuilderModelKey,
 	type BuilderModelsResponse,
 	type BuilderThinking,
@@ -26,6 +29,7 @@ import {
 	builderThinkingSchema,
 	centiCreditsToCredits,
 	creditsToCentiCredits,
+	deploymentSlugSchema,
 	expoUsernameSchema,
 	type ProjectChat,
 	type UpdateProjectCostCapsRequest,
@@ -36,6 +40,8 @@ import type {
 	AppThemeSource,
 } from "@wandit/contracts/v2/app-theme";
 import type { Locale } from "@wandit/internationalization";
+
+import { type Domain, isDomainTransitional } from "@/features/domains";
 
 import type { AppProjectKind } from "../api/dto";
 import {
@@ -553,4 +559,82 @@ export function hasEndedLiveBuild<Status extends string>(
 	return freshBuilds.some(
 		(build) => liveIds.has(build.id) && !liveStatuses.has(build.status),
 	);
+}
+
+/** True when `slug` matches the contract DNS label rule for `{slug}.{sitesDomain}`. */
+export function isValidPublishSlug(slug: string): boolean {
+	return deploymentSlugSchema.safeParse(slug).success;
+}
+
+/** Live validation state of the subdomain editor inside the web publish popover. */
+export type PublishSlugVerdict =
+	| "idle"
+	| "invalid"
+	| "checking"
+	| "error"
+	| "taken"
+	| "reserved"
+	| "blocked"
+	| "available";
+
+/**
+ * Resolves the UI verdict for an edited publish subdomain.
+ * Stays `"idle"` until the user edits the slug, then checks syntax before availability.
+ */
+export function publishSlugVerdict(input: {
+	/** Lowercased draft text inside the subdomain editor. */
+	slug: string;
+	/** True after the user edits the subdomain text. */
+	dirty: boolean;
+	/** True when `slug` equals the current saved or suggested slug. */
+	unchanged: boolean;
+	/** True while debounce or the availability query is running. */
+	checking: boolean;
+	/** True when the availability request failed. */
+	isError: boolean;
+	/** Latest availability response from `appSlugAvailabilityQuery`. */
+	availability: AppSlugAvailabilityResponse | undefined;
+}): PublishSlugVerdict {
+	if (!input.dirty || input.unchanged) return "idle";
+	if (!isValidPublishSlug(input.slug)) return "invalid";
+	// Report a failed availability lookup instead of leaving the spinner stuck.
+	if (input.isError) return "error";
+	// Ignore a stale response for a previous draft while the new slug settles.
+	if (
+		input.checking ||
+		input.availability === undefined ||
+		input.availability.slug !== input.slug
+	) {
+		return "checking";
+	}
+	if (input.availability.available) return "available";
+	// Fall back to "taken" if the server omits a reason on an unavailable slug.
+	return input.availability.reason ?? "taken";
+}
+
+/** Minimal custom domain fields that the publish popover reads to show its status row. */
+export type PublishCustomDomain = Pick<
+	Domain,
+	"id" | "name" | "source" | "status" | "isPrimary"
+>;
+
+/**
+ * Picks the primary active custom domain, or the first active one.
+ * Also returns the first transitional domain for the popover card.
+ */
+export function selectPrimaryCustomDomain(
+	domains: readonly PublishCustomDomain[],
+): {
+	/** Active custom domain to show as live, primary first. Null when none is active. */
+	active: PublishCustomDomain | null;
+	/** First domain currently registering or configuring DNS and SSL. Null when none is in flight. */
+	configuring: PublishCustomDomain | null;
+} {
+	const active =
+		domains.find((domain) => domain.status === "active" && domain.isPrimary) ??
+		domains.find((domain) => domain.status === "active") ??
+		null;
+	const configuring =
+		domains.find((domain) => isDomainTransitional(domain.status)) ?? null;
+	return { active, configuring };
 }

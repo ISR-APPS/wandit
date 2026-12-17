@@ -55,7 +55,6 @@ import type {
 } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
 import type {
 	AppBuildRow,
-	AppDeploymentRow,
 	AppPublishRepository,
 	PublishProjectRow,
 } from "../modules/app-builder/infrastructure/persistence/app-publish.repository";
@@ -70,6 +69,7 @@ import type { DomainRoutingService } from "../modules/domains/infrastructure/clo
 import { SlugTakenError } from "../modules/sites/domain/errors/site.errors";
 import {
 	pickFreeSlug,
+	resolveUsableRequestSlug,
 	type SlugSuffix,
 	slugifyProjectName,
 } from "../modules/sites/domain/slugify";
@@ -122,6 +122,7 @@ export type PublishAppDeps = {
 		| "insertPendingDeployment"
 		| "listPrunableStoredBuilds"
 		| "transition"
+		| "updateActiveDeploymentSlug"
 	>;
 	/** The V1 writes both kinds share: the slug check, promote, fail, and unpublish. */
 	deployments: Pick<
@@ -162,7 +163,7 @@ export type PublishAppDeps = {
 	/** The KV pointer writer of the slug host and the custom domains. Null when KV is not configured and not allowed off: the run fails `unconfigured`. */
 	routing: Pick<
 		DomainRoutingService,
-		"putHostPointer" | "refreshProjectDomains"
+		"deleteHostPointer" | "putHostPointer" | "refreshProjectDomains"
 	> | null;
 	/** The checks of the build output, in order: the secret scan, then the backend gate. */
 	gates: PublishGate[];
@@ -259,12 +260,16 @@ export async function runPublishApp(
 			);
 		}
 
-		// The live slug stays; a first publish takes a slug of the name. Both
-		// a build and a rollback check it: a rollback can also take a new slug.
+		// Validate an explicit subdomain choice early so a reserved slug fails before building.
+		const requestedSlug = resolveBuildRequestedSlug(
+			row.requestedSlug,
+			deps.sitesSlugSuffix,
+		);
+		// Explicit slug wins; otherwise the live slug stays, or a first publish derives one from the name.
 		// A phishing name never passes, so the run stops before any build.
 		const live = await publish.findLiveDeployment(row.projectId);
 		const findings = phishingFindings(
-			live?.slug ?? slugifyProjectName(project.name),
+			requestedSlug ?? live?.slug ?? slugifyProjectName(project.name),
 		);
 		let output: StoredAppBuild | null = null;
 		if (findings.length === 0 && row.sourceBuildId === null) {
@@ -347,7 +352,14 @@ export async function runPublishApp(
 			deps.logger.warn("publish-app.row-ended-before-upload", fields);
 			return SKIPPED;
 		}
-		await goLive(deps, { live, output, project, row, routing, workers });
+		await goLive(deps, {
+			output,
+			project,
+			requestedSlug,
+			row,
+			routing,
+			workers,
+		});
 		// Lock: the prune runs while this row holds the live index, so no
 		// rollback to a listed output can queue before its delete. The app is
 		// already live, so a prune error never fails the run. The next publish
@@ -843,6 +855,22 @@ async function loadStoredOutput(
 	);
 }
 
+// Validates an explicit requested slug against staging and reserved-label rules.
+function resolveBuildRequestedSlug(
+	requested: string | null,
+	suffix: SlugSuffix,
+): string | null {
+	if (requested === null) {
+		return null;
+	}
+	const publishSlug = resolveUsableRequestSlug(requested, suffix);
+	// Production refuses "-stg", and every environment refuses reserved labels and bases.
+	if (publishSlug === null) {
+		throw new PublishFailure("slug_taken", "Requested slug is reserved");
+	}
+	return publishSlug;
+}
+
 /**
  * Uploads the output, promotes the pending row, and points the slug at the
  * Worker. A failed upload leaves the previous Worker live: the PUT of the
@@ -851,26 +879,38 @@ async function loadStoredOutput(
 async function goLive(
 	deps: PublishAppDeps,
 	context: {
-		/** The active app deployment before this run, or null on a first publish. */
-		live: AppDeploymentRow | null;
 		output: StoredAppBuild;
 		project: PublishProjectRow;
+		/** Validated explicit slug from the build row, or null to keep live or derive one. */
+		requestedSlug: string | null;
 		row: AppBuildRow;
 		routing: NonNullable<PublishAppDeps["routing"]>;
 		workers: NonNullable<PublishAppDeps["workers"]>;
 	},
 ): Promise<void> {
-	const { live, output, project, routing, row, workers } = context;
+	const { output, project, requestedSlug, routing, row, workers } = context;
 	const projectId = row.projectId;
-	// The live slug stays; a first publish takes a free slug of the name
-	// with the V1 rules.
-	const slug =
-		live?.slug ??
-		(await pickFreeSlug(
-			project.name,
-			(candidate) => deps.deployments.isSlugTakenByOther(candidate, projectId),
-			deps.sitesSlugSuffix,
-		));
+	// Re-read the active deployment after the build so a concurrent rename never leaves a stale slug.
+	const currentLive = await deps.publish.findLiveDeployment(projectId);
+	let slug: string;
+	if (requestedSlug !== null) {
+		// Re-check before upload because another project can claim the slug during the build.
+		if (await deps.deployments.isSlugTakenByOther(requestedSlug, projectId)) {
+			throw new SlugTakenError(requestedSlug);
+		}
+		slug = requestedSlug;
+	} else {
+		// The live slug stays; a first publish takes a free slug of the name
+		// with the V1 rules.
+		slug =
+			currentLive?.slug ??
+			(await pickFreeSlug(
+				project.name,
+				(candidate) =>
+					deps.deployments.isSlugTakenByOther(candidate, projectId),
+				deps.sitesSlugSuffix,
+			));
+	}
 	const pending = await deps.publish.insertPendingDeployment({
 		buildId: row.id,
 		commitSha: row.commitSha,
@@ -910,7 +950,7 @@ async function goLive(
 	} catch (error) {
 		// A first publish without an active row must not stay live: no
 		// unpublish could take it down. A re-publish keeps the new script.
-		if (deployed && live === null) {
+		if (deployed && currentLive === null) {
 			await deleteAppWorker(deps, workers, projectId);
 		}
 		// Best effort: a stale pending row turns `failed` on the next V1 heal.
@@ -938,10 +978,10 @@ async function goLive(
 			}),
 		);
 	} catch (error) {
-		// A re-publish keeps its slug, so the stored pointer already names
-		// this project and the new script serves. Only a first publish has
-		// no pointer: it ends the row and the Worker, so nothing stays half live.
-		if (live !== null) {
+		// A re-publish with the same slug keeps its stored pointer, so the
+		// new script serves. A first publish or a slug change has no pointer
+		// for the new host and must fail.
+		if (currentLive !== null && currentLive.slug === slug) {
 			deps.logger.error("publish-app.pointer-rewrite-failed", {
 				error: getErrorMessage(error),
 				host,
@@ -949,16 +989,48 @@ async function goLive(
 			});
 			return;
 		}
+		if (currentLive === null) {
+			try {
+				await deps.deployments.unpublishActive(projectId);
+			} catch (unpublishError) {
+				deps.logger.error("publish-app.take-down-row-failed", {
+					error: getErrorMessage(unpublishError),
+					projectId,
+				});
+			}
+			await deleteAppWorker(deps, workers, projectId);
+		} else {
+			// Best effort: restore the previous live slug because KV still serves it.
+			try {
+				await deps.publish.updateActiveDeploymentSlug({
+					expectedId: pending.id,
+					expectedSlug: slug,
+					projectId,
+					requireNoLiveBuild: false,
+					slug: currentLive.slug,
+				});
+			} catch (revertError) {
+				deps.logger.error("publish-app.slug-revert-failed", {
+					error: getErrorMessage(revertError),
+					projectId,
+					slug: currentLive.slug,
+				});
+			}
+		}
+		throw error;
+	}
+	// Best effort: remove the old slug pointer once the new host pointer is live.
+	if (currentLive !== null && currentLive.slug !== slug) {
+		const oldHost = `${currentLive.slug}.${deps.sitesDomain}`;
 		try {
-			await deps.deployments.unpublishActive(projectId);
-		} catch (unpublishError) {
-			deps.logger.error("publish-app.take-down-row-failed", {
-				error: getErrorMessage(unpublishError),
+			await routing.deleteHostPointer(oldHost);
+		} catch (error) {
+			deps.logger.warn("publish-app.old-pointer-delete-failed", {
+				error: getErrorMessage(error),
+				host: oldHost,
 				projectId,
 			});
 		}
-		await deleteAppWorker(deps, workers, projectId);
-		throw error;
 	}
 	await writeDomainPointers(deps, routing, projectId, null);
 	await keepSuspension(deps, routing, projectId, host, slug);

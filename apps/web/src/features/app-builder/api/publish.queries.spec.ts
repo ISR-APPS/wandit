@@ -30,6 +30,8 @@ function statusWith(status: AppBuildStatus | null): AppPublishStatus {
 		history: [],
 		suspension: null,
 		gateOverrideAllowed: false,
+		suggestedSlug: "booking-app",
+		sitesDomain: "wandit.app",
 	};
 }
 
