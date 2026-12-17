@@ -80,8 +80,6 @@
 		"loadErrorTitle": "Top-up options could not load",
 		"loadErrorBody": "Close this window and try again.",
 		"pausedBody": "Your credits remain available. Try again later.",
-		"amountLabel": "Amount",
-		"customAmountLabel": "Other amount in US dollars",
 		"customAmountHint": "A whole number from {min} to {max}.",
 		"amountErrors": {
 			"empty": "Choose or enter an amount.",
@@ -95,19 +93,19 @@
 		"heldCredits": "On hold by running generations",
 		"methodsLabel": "Payment method",
 		"methods": {
-			"card": "Card",
+			"card": "Visa card",
 			"slickpay": "CIB / Edahabia",
 			"offline": "Cash / transfer"
 		},
 		"card": {
-			"description": "Pay in US dollars on the secure Stripe page. You pay one time.",
+			"description": "Secure, one-time payment via Stripe.",
 			"redirecting": "Opening Stripe…",
 			"dzdEstimate": "That is about {amount}. Stripe charges US dollars."
 		},
 		"slickpay": {
-			"description": "Pay in Algerian dinars on the secure SlickPay page. You pay one time.",
+			"description": "Pay once in DZD via SlickPay.",
 			"formTitle": "Payment details",
-			"formDescription": "SlickPay shows these details on your invoice.",
+			"formDescription": "These details appear on your invoice.",
 			"cityLabel": "City or wilaya",
 			"cityPlaceholder": "e.g. Algiers",
 			"cityError": "Enter your city or wilaya.",
@@ -125,8 +123,8 @@
 				"fullNameLabel": "Full name",
 				"fullNamePlaceholder": "Enter your full name",
 				"phoneLabel": "Phone number",
-				"phonePlaceholder": "e.g. +213 555 12 34 56",
-				"phoneHint": "Include your country calling code.",
+				"phonePlaceholder": "+213 555 123 456",
+				"phoneHint": "Include the country code.",
 				"companyLabel": "Company",
 				"companyPlaceholder": "Company name",
 				"countryLabel": "Country",
@@ -173,10 +171,6 @@
 		"amountInputLabel": "Amount in US dollars",
 		"presetsLabel": "Quick amounts",
 		"bonusLabel": "+{percent}%",
-		"bonusTrack": {
-			"label": "Volume bonus",
-			"base": "Base rate"
-		},
 		"receipt": {
 			"label": "Your top-up",
 			"youPay": "You pay",

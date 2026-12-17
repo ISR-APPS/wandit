@@ -465,16 +465,29 @@ function setup(input: { orderHandled?: boolean } = {}) {
 	const starterPasses = {
 		revokeOrMoveForStripePayment: vi.fn(async () => null),
 	};
+	/** Each zero-credit check, with the number of revokes that came before it. */
+	const pauseChecks: { cause: string; payer: CreditOwner; revokes: number }[] =
+		[];
 	const service = new PaymentRefundsService(
 		repository as unknown as BillingCreditLedgerRepository,
 		credits as unknown as CreditsService,
 		orderRefundHandler,
 		stripe as unknown as StripeProvider,
 		starterPasses,
+		{
+			dispatchIfOutOfCredits: async (payer, cause) => {
+				pauseChecks.push({
+					cause,
+					payer,
+					revokes: credits.revoke.mock.calls.length,
+				});
+			},
+		},
 	);
 
 	return {
 		credits,
+		pauseChecks,
 		starterPasses,
 		orderRefundHandler,
 		repository,
@@ -872,7 +885,7 @@ describe("PaymentRefundsService", () => {
 	});
 
 	it("claws back cumulative partial refunds by delta and ignores replays or stale totals", async () => {
-		const { credits, repository, service } = setup();
+		const { credits, pauseChecks, repository, service } = setup();
 		repository.seed({
 			bucket: "topup",
 			chargeId: "ch_1",
@@ -938,6 +951,19 @@ describe("PaymentRefundsService", () => {
 				.filter((row) => row.kind === "revoke")
 				.reduce((sum, row) => sum + Math.abs(row.delta), 0),
 		).toBe(300);
+		// The refund can empty the pool, so each revoke starts a zero-credit check after it.
+		expect(pauseChecks.slice(0, 2)).toEqual([
+			{
+				cause: "revoke:refund:ch_1:cum:125",
+				payer: userOwner("user_1"),
+				revokes: 1,
+			},
+			{
+				cause: "revoke:refund:ch_1:cum:300",
+				payer: userOwner("user_1"),
+				revokes: 2,
+			},
+		]);
 	});
 
 	it("preserves pending refill slots on a PARTIAL refund while still acking the webhook", async () => {

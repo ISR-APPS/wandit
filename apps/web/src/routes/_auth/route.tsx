@@ -2,8 +2,8 @@
  * Pathless `_auth` layout: the session gate and workspace hydrate of
  * every signed-in route. The router runs `beforeLoad` on each
  * navigation into it. The gate calls `getSession` and
- * `hydrateWorkspaceScope`. The layout renders the outlet, the
- * Chatwoot widget, and the trophy toaster, except on the OAuth pages.
+ * `hydrateWorkspaceScope`. The layout renders the outlet and,
+ * except on the OAuth pages, the trophy toaster.
  */
 import {
 	createFileRoute,
@@ -13,7 +13,6 @@ import {
 } from "@tanstack/react-router";
 
 import { getSession } from "@/features/auth";
-import { ChatwootWidget } from "@/features/support";
 import { TrophyUnlockToaster } from "@/features/trophies";
 import { hydrateWorkspaceScope } from "@/features/workspaces";
 import {
@@ -67,18 +66,12 @@ export const Route = createFileRoute("/_auth")({
 });
 
 function AuthLayout() {
-	const userId = Route.useRouteContext({
-		select: (context) => context.session?.user.id ?? null,
-	});
 	const isOAuthPage = useLocation({
 		select: (location) => isOAuthPagePath(location.pathname),
 	});
 	return (
 		<>
 			<Outlet />
-			{/* Live-chat bubble on every signed-in page; public routes stay clean.
-			    The OAuth pages hold a signed request in the URL, and no third-party script may read it. */}
-			{isOAuthPage ? null : <ChatwootWidget userId={userId} />}
 			{/* A trophy toast would cover the consent screen of an OAuth page, so it shows only on the other pages. */}
 			{isOAuthPage ? null : <TrophyUnlockToaster />}
 		</>

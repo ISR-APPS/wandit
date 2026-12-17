@@ -7,7 +7,10 @@ import {
 import { describe, expect, it } from "vitest";
 
 import type { CreditsService } from "../../../credits/application/services/credits.service";
-import { userOwner } from "../../../credits/domain/credit-owner";
+import {
+	type CreditOwner,
+	userOwner,
+} from "../../../credits/domain/credit-owner";
 import type { CreditLedgerRow } from "../../../credits/infrastructure/persistence/credits.repository";
 import type { ProductSettingsService } from "../../../settings/application/services/product-settings.service";
 import {
@@ -377,6 +380,7 @@ function createHarness(
 	const store = new InMemoryUserReferralsStore();
 	const grants: GrantCall[] = [];
 	const revokes: RevokeCall[] = [];
+	const pauseChecks: { cause: string; payer: CreditOwner }[] = [];
 	/** Idempotency keys for which the fake `grant` throws, as a ledger failure does. */
 	const failingGrantKeys = new Set<string>();
 	/** Settled net consumption in centi-credits. A user with an in-flight hold has no entry. */
@@ -454,8 +458,13 @@ function createHarness(
 		consumedByUser,
 		failingGrantKeys,
 		grants,
+		pauseChecks,
 		revokes,
-		service: new UserReferralsService(store, credits, settings),
+		service: new UserReferralsService(store, credits, settings, {
+			dispatchIfOutOfCredits: async (payer, cause) => {
+				pauseChecks.push({ cause, payer });
+			},
+		}),
 		store,
 	};
 }
@@ -796,7 +805,9 @@ describe("UserReferralsService.runSweep", () => {
 		hasLivePayment,
 		paidCreditsAfter,
 	}) => {
-		const { revokes, service, store } = createHarness({ enabled });
+		const { pauseChecks, revokes, service, store } = createHarness({
+			enabled,
+		});
 		store.referrals.push(
 			referralRow({
 				firstPaidAt: daysBefore(37),
@@ -828,6 +839,16 @@ describe("UserReferralsService.runSweep", () => {
 								},
 							},
 							owner: userOwner(REFERRER),
+						},
+					],
+		);
+		expect(pauseChecks).toEqual(
+			hasLivePayment
+				? []
+				: [
+						{
+							cause: "user-referral-revoke:referral-1",
+							payer: userOwner(REFERRER),
 						},
 					],
 		);

@@ -118,7 +118,7 @@ The API's LLM proxy sends one Langfuse generation for each model call of a build
 
 - Langfuse gets the full prompts: user code, chat text, tool output, and any secret the agent reads (for example the `.env` of a user app). Langfuse becomes a sub-processor of user data.
 - Before you set the keys on staging, record the decision in `docs/v2/DECISIONS.md` D8 and name Langfuse in the privacy text. Use a separate Langfuse project for each environment. Set the keys only on the API service.
-- Production: the V2 builder is off there (`closeV2BuilderInProduction`), so the proxy sends nothing.
+- Production: Langfuse stays off unless both Langfuse keys are set on the production API service.
 - Hobby plan: 50k units and 1,000 requests per minute. One model call is one unit and one request.
 
 ## Product analytics (PostHog) — the other half

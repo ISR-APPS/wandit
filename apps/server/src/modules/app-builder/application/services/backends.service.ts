@@ -5,9 +5,9 @@
  * The Cloud route `POST backend` also calls it.
  * `TurnsService.create` calls it for each new chat message.
  * Both provision a missing row or a failed (`error`) row again.
- * It checks the payer backend limit (`PaidOwnerRepository`, `StarterPassesRepository`,
- * `CreditsService`), writes the `app_backends` row through `AppBackendsRepository`,
- * and hands off to the `provision-backend` task through `ProvisionBackendTaskStarter`.
+ * Backend slot limits are disabled; callers enforce credit balance before calling.
+ * It writes the `app_backends` row through `AppBackendsRepository` and hands off
+ * to the `provision-backend` task through `ProvisionBackendTaskStarter`.
  * Picks the region with pickSupabaseRegion from the request country code.
  */
 import { randomUUID } from "node:crypto";
@@ -15,14 +15,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { type SupabaseRegion, supabaseRegionSchema } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 
-import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
-import { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
-import { CreditsService } from "../../../credits/application/services/credits.service";
 import { subjectPayer } from "../../../credits/domain/credit-owner";
-import {
-	assertBackendEntitlement,
-	backendLimitFor,
-} from "../../domain/backend-lifecycle";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import {
 	PROVISION_BACKEND_TASK_STARTER,
@@ -54,18 +47,9 @@ export class BackendsService {
 		private readonly starter: ProvisionBackendTaskStarter,
 		@Inject(V2_ENV)
 		private readonly v2Env: V2EnvSource,
-		/** Decides if the payer is a paid owner; that decides the backend limit. */
-		@Inject(PaidOwnerRepository)
-		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 		/** Reads the template of the project: a desktop app gets no backend. */
 		@Inject(TurnProjectRepository)
 		private readonly projects: Pick<TurnProjectRepository, "findForTurn">,
-		/** Checks whether a non-paid payer holds a live Starter pass for 1 backend slot. */
-		@Inject(StarterPassesRepository)
-		private readonly starterPasses: Pick<StarterPassesRepository, "findLive">,
-		/** Reads the settled balance in centi-credits to scale a paid owner's backend slots. */
-		@Inject(CreditsService)
-		private readonly credits: Pick<CreditsService, "getSettledBalance">,
 	) {}
 
 	/**
@@ -73,8 +57,7 @@ export class BackendsService {
 	 * route `POST backend`, and each new chat message call it. An `error`
 	 * row gets a new run; any other row comes back as it is. Answers the
 	 * `app_backends` row; null means provisioning is not configured, or the
-	 * project is a desktop app, and nothing was written. Throws
-	 * `BackendLimitReachedError` when the payer has no free backend slot.
+	 * project is a desktop app, and nothing was written.
 	 */
 	async provisionBackend(
 		projectId: string,
@@ -112,22 +95,10 @@ export class BackendsService {
 			return existing;
 		}
 
-		// Product rule: a free owner gets 0 backends, a Starter pass holder gets 1,
-		// and a paid owner scales slots by settled balance (1 per 10 credits, 1..50).
-		// LIMIT: a refund or spend between the read and the lock can pass one create. Upgrade: read paid state and balance inside writeCreatingWithinLimit.
 		const payer = subjectPayer({
 			actorUserId: input.userId,
 			organizationId: input.organizationId,
 		});
-		const isPaidOwner = await this.paidOwners.isPaidOwner(payer);
-		const limit = isPaidOwner
-			? backendLimitFor(true, payer, {
-					settledCentiCredits: (await this.credits.getSettledBalance(payer))
-						.settledBalance,
-				})
-			: backendLimitFor(false, payer, {
-					hasStarterPass: (await this.starterPasses.findLive(payer)) !== null,
-				});
 
 		let region: SupabaseRegion = pickSupabaseRegion(input.countryCode);
 		const regionOverride = this.v2Env.SUPABASE_PLATFORM_REGION;
@@ -144,9 +115,8 @@ export class BackendsService {
 			}
 		}
 
-		// The count and the write run under one lock per payer, so two
-		// parallel creates cannot both pass the limit, and two retries of one
-		// `error` row cannot both start a run.
+		// Product rule: backend slot limits are disabled; payers are billed by credits.
+		// The per-payer lock still serializes concurrent creates and retries of one `error` row.
 		const outcome = await this.backends.writeCreatingWithinLimit(
 			{
 				organizationId: input.organizationId,
@@ -156,11 +126,7 @@ export class BackendsService {
 				userId: input.userId,
 			},
 			payer,
-			(ownedBackends) =>
-				// BACKEND_LIMIT_OFF is a staging and local test switch: testers get backends with no limit.
-				this.v2Env.BACKEND_LIMIT_OFF === true
-					? { allowed: true }
-					: assertBackendEntitlement(limit, ownedBackends),
+			() => ({ allowed: true }),
 		);
 		if (outcome.kind === "refused") {
 			this.logger.warn(

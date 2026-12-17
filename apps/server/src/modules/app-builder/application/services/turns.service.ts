@@ -629,27 +629,22 @@ export class TurnsService {
 				});
 				// The Cloud tab "Try again" is behind a flag. So each new message also
 				// starts a failed or missing backend again. No wait: the turn starts now.
-				// Product rule: a free owner gets 0 backends. Skip before `BackendsService`
-				// takes the payer advisory lock. `BACKEND_LIMIT_OFF` keeps the staging bypass.
-				// LIMIT: a paid owner at their backend cap still runs the locked count on each message. Upgrade: skip a refused project.
-				if (isPaidOwner || this.v2Env.BACKEND_LIMIT_OFF === true) {
-					void this.backends
-						.provisionBackend(projectId, {
-							// The turn route reads no country; null picks the default region.
-							countryCode: null,
-							// The payer decides the backend slot: the project owner columns.
-							...projectOwnerColumns(scope),
-						})
-						.catch((error: unknown) => {
-							// A payer with no free backend slot is a product rule, not a
-							// failure: `BackendsService` already logged it.
-							if (!(error instanceof BackendLimitReachedError)) {
-								this.logger.error(
-									`Backend provisioning failed for project ${projectId}: ${getErrorMessage(error)}`,
-								);
-							}
-						});
-				}
+				// Product rule: backend slot limits are disabled; the reserve above already checked credits.
+				void this.backends
+					.provisionBackend(projectId, {
+						// The turn route reads no country; null picks the default region.
+						countryCode: null,
+						// The payer decides the backend lock key: the project owner columns.
+						...projectOwnerColumns(scope),
+					})
+					.catch((error: unknown) => {
+						// A refused backend is a product rule, not a failure: `BackendsService` already logged it.
+						if (!(error instanceof BackendLimitReachedError)) {
+							this.logger.error(
+								`Backend provisioning failed for project ${projectId}: ${getErrorMessage(error)}`,
+							);
+						}
+					});
 			} else {
 				// The create transaction already wrote the user message; only the
 				// turn link is missing.

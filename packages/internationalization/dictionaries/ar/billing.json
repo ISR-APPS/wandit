@@ -80,8 +80,6 @@
 		"loadErrorTitle": "تعذر تحميل خيارات الشحن",
 		"loadErrorBody": "أغلق هذه النافذة وحاول مرة أخرى.",
 		"pausedBody": "تبقى أرصدتك متاحة. حاول لاحقًا.",
-		"amountLabel": "المبلغ",
-		"customAmountLabel": "مبلغ آخر بالدولار الأمريكي",
 		"customAmountHint": "عدد صحيح من {min} إلى {max}.",
 		"amountErrors": {
 			"empty": "اختر مبلغًا أو أدخله.",
@@ -95,19 +93,19 @@
 		"heldCredits": "محجوزة لعمليات توليد قيد التشغيل",
 		"methodsLabel": "طريقة الدفع",
 		"methods": {
-			"card": "البطاقة",
+			"card": "بطاقة فيزا",
 			"slickpay": "CIB / Edahabia",
 			"offline": "نقدًا / تحويل"
 		},
 		"card": {
-			"description": "ادفع بالدولار الأمريكي على صفحة Stripe الآمنة. تدفع مرة واحدة.",
+			"description": "دفعة واحدة آمنة عبر Stripe.",
 			"redirecting": "جارٍ فتح Stripe…",
 			"dzdEstimate": "أي حوالي {amount}. يقتطع Stripe المبلغ بالدولار الأمريكي."
 		},
 		"slickpay": {
-			"description": "ادفع بالدينار الجزائري على صفحة SlickPay الآمنة. تدفع مرة واحدة.",
+			"description": "ادفع مرة واحدة بالدينار الجزائري عبر SlickPay.",
 			"formTitle": "معلومات الدفع",
-			"formDescription": "يعرض SlickPay هذه المعلومات على فاتورتك.",
+			"formDescription": "تظهر هذه البيانات في فاتورتك.",
 			"cityLabel": "المدينة أو الولاية",
 			"cityPlaceholder": "مثال: الجزائر",
 			"cityError": "أدخل مدينتك أو ولايتك.",
@@ -125,7 +123,7 @@
 				"fullNameLabel": "الاسم الكامل",
 				"fullNamePlaceholder": "أدخل اسمك الكامل",
 				"phoneLabel": "رقم الهاتف",
-				"phonePlaceholder": "مثال: ⁨+213 555 12 34 56⁩",
+				"phonePlaceholder": "⁨+213 555 123 456⁩",
 				"phoneHint": "أدخل رمز الاتصال الدولي.",
 				"companyLabel": "الشركة",
 				"companyPlaceholder": "اسم الشركة",
@@ -173,10 +171,6 @@
 		"amountInputLabel": "المبلغ بالدولار الأمريكي",
 		"presetsLabel": "مبالغ سريعة",
 		"bonusLabel": "+{percent}٪",
-		"bonusTrack": {
-			"label": "مكافأة الكمية",
-			"base": "السعر الأساسي"
-		},
 		"receipt": {
 			"label": "عملية الشحن",
 			"youPay": "تدفع",

@@ -526,6 +526,28 @@ task suspends the app with the reason `billing`. A newest billed day of 1
 credit or more suspends it at once. After a top-up, the next run lifts the
 suspension.
 
+The task `zero-credit-pause` does not wait for this grace. It suspends the
+live apps of a payer when a debit or a revoke leaves a balance of 0 or less.
+The hourly task is the fallback. Log lines: `zero-credit-pause.app-failed`,
+`zero-credit-pause.backend-failed`, and `zero-credit-pause.backend-busy` (a
+live turn). The task makes 6 attempts. After the last one, Sentry gets one
+event.
+
+A wrong or missing `CLOUDFLARE_W4P_NAMESPACE`, a missing Cloudflare KV value,
+and a missing `SUPABASE_PLATFORM_TOKEN` or `SUPABASE_PLATFORM_ORG_ID` fail the
+run when the payer has a project to stop. The `error` field names the cause.
+The other half of the run still stops its projects. A missing
+`TRIGGER_SECRET_KEY` with `NODE_ENV=production` sends one Sentry event for
+each start that is lost.
+
+A top-up during a stop logs `zero-credit-pause.app-undone` or
+`zero-credit-pause.backend-undone`. `zero-credit-pause.row-moved` says that
+another writer, for example a project delete, changed the row first.
+`zero-credit-pause.backend-undo-failed` needs an operator. The payer has
+credits, but its backend is still paused, and no later run restores it. Sentry
+gets this event at once, with the project id and the ref. Restore the backend
+by hand (section "Backend lifecycle").
+
 ## Backend lifecycle (WANDIT-184)
 
 The operator steps to pause or wake one backend by hand, and to test the
@@ -538,12 +560,9 @@ steps that a restore can undo. There it pauses idle backends, but it never
 deletes, never bills, and never stops a published app. `BACKEND_IDLE_DAYS`
 and `BACKEND_IDLE_DAYS_PUBLISHED` override the idle windows; leave them
 unset in production until WANDIT-153 settles the numbers.
-`LLM_DAILY_CAP_OFF=true` on the API removes the $50 daily LLM spend cap per
-user; the run cap still applies. Set it only on staging; on Railway
-production the API forces it to false.
-`BACKEND_LIMIT_OFF=true` on the API removes the paid-owner limit on
-backends, so testers who never topped up get one. Set it only on staging or on a
-local API for tests; on Railway production the API forces it to false.
+The per-payer backend slot limit and the $50 daily LLM spend cap per user are
+disabled; users are charged by credits, and the per-run cap and zero-credit
+pause enforce the payer's credit budget.
 
 ## Mobile builds (WANDIT-194)
 

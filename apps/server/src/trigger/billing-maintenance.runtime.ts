@@ -46,6 +46,7 @@ import { slickpayClientFromEnv } from "../modules/billing/infrastructure/slickpa
 import { StripeProvider } from "../modules/billing/infrastructure/stripe/stripe.provider";
 import { CreditsService } from "../modules/credits/application/services/credits.service";
 import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainsService } from "../modules/domains/application/services/domains.service";
 import type { DomainTaskDispatcher } from "../modules/domains/domain/ports/domain-task-dispatcher.port";
 import { CustomHostnameService } from "../modules/domains/infrastructure/cloudflare/custom-hostname.service";
@@ -173,13 +174,16 @@ export function createSignupGrantRuntime(db: TriggerDatabase) {
 
 /** The user referral sweep graph. The task `user-referral-sweep` calls `userReferrals.runSweep`. */
 export function createUserReferralRuntime(db: TriggerDatabase) {
+	const credits = createCredits(db);
+
 	return {
 		userReferrals: new UserReferralsService(
 			new UserReferralsRepository(db),
-			createCredits(db),
+			credits,
 			new ProductSettingsService(
 				new ProductSettingsRepository(db, new StarterPassesRepository(db)),
 			),
+			new ZeroCreditPauseDispatcher(credits),
 		),
 	};
 }
@@ -278,6 +282,7 @@ function createPaymentCore(db: TriggerDatabase) {
 		orderRefunds,
 		stripe,
 		new StarterPassesRepository(db),
+		new ZeroCreditPauseDispatcher(credits),
 	);
 
 	return {

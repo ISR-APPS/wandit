@@ -1336,21 +1336,8 @@ describe("TurnsService.create", () => {
 		errorLog.mockRestore();
 	});
 
-	it("skips backend provisioning for a free owner", async () => {
+	it("provisions a missing or failed backend for a non-paid owner after the credit hold", async () => {
 		const { backends, paidOwners, service } = setup();
-		paidOwners.isPaidOwner.mockResolvedValue(false);
-
-		await service.create(SCOPE, "project-1", BODY);
-
-		expect(backends.provisionBackend).not.toHaveBeenCalled();
-	});
-
-	it("keeps backend provisioning for a free owner when BACKEND_LIMIT_OFF is true", async () => {
-		const { backends, paidOwners, service } = setup({
-			BACKEND_LIMIT_OFF: true,
-			V2_DEFAULT_MODEL: DEFAULT_MODEL,
-			V2_HARNESS: "claude-code",
-		});
 		paidOwners.isPaidOwner.mockResolvedValue(false);
 
 		await service.create(SCOPE, "project-1", BODY);

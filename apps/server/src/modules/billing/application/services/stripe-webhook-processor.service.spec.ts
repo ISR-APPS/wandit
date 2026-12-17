@@ -1066,6 +1066,7 @@ function setup(
 		orderRefundHandler,
 		stripe as unknown as StripeProvider,
 		{ revokeOrMoveForStripePayment: vi.fn(async () => null) },
+		{ dispatchIfOutOfCredits: async () => undefined },
 	);
 	const reconciliationOutbox = {
 		enqueue: vi.fn(async () => null),

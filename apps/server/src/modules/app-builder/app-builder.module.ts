@@ -1,9 +1,8 @@
 /**
  * The V2 app-builder module (docs/v2).
- * `app.module.ts` imports it only when `V2_BUILDER_ENABLED=true`. It
- * imports the V1 sites and domains modules only for the deployment rows and
- * the KV slug pointer that the publish shares (WANDIT-178). Ports get real
- * providers in the issues that implement them — see README.md.
+ * `app.module.ts` mounts it unconditionally; `V2BuilderEnabledGuard` gates routes
+ * by `product_settings.v2BuilderEnabled`. It imports the V1 sites and domains modules
+ * only for the deployment rows and the KV slug pointer that publish shares (WANDIT-178).
  */
 import { Module } from "@nestjs/common";
 import { env } from "@wandit/env/server";
@@ -12,7 +11,6 @@ import { Sentry } from "@wandit/observability/nestjs";
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { chatGatewayFetch } from "../ai-chat/agent/gateway-fetch";
 import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
-import { StarterPassesRepository } from "../billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsModule } from "../credits/credits.module";
 import { DomainsModule } from "../domains/domains.module";
 import { GenerationModule } from "../generation/generation.module";
@@ -308,10 +306,9 @@ export function createCloudSupabaseClient(
 		SandboxSessionsRepository,
 		SandboxWakeService,
 		SecurityScansRepository,
-		// BillingModule keeps these private; DATABASE from DatabaseModule is
-		// all they need (the backend limit and the device minutes read them).
+		// BillingModule keeps this private; DATABASE from DatabaseModule is
+		// all it needs (model tier and device minutes read it).
 		PaidOwnerRepository,
-		StarterPassesRepository,
 		TemplateVersionService,
 		// `AppProjectsService` queues the starter template apply through it.
 		TriggerApplyStarterTemplateTaskStarter,
@@ -427,5 +424,5 @@ export function createCloudSupabaseClient(
 		VersionsService,
 	],
 })
-/** Loaded only with `V2_BUILDER_ENABLED=true`; see `app.module.ts`. */
+/** Always mounted by `app.module.ts`; `V2BuilderEnabledGuard` gates routes by `product_settings.v2BuilderEnabled`. */
 export class AppBuilderModule {}

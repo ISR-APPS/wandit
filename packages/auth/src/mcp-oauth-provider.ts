@@ -1,6 +1,6 @@
 /**
  * OAuth provider of the remote MCP server (D29, docs/features/coding-agents-mcp.md).
- * `createAuth` in index.ts adds these plugins only when V2_BUILDER_ENABLED is true.
+ * `createAuth` in index.ts mounts these plugins unconditionally.
  * It configures the Better Auth 1.7 plugins `jwt()` and `mcp()` and the CIMD client discovery.
  * It adds the Wandit rules as hooks. The plugin tables are in `@wandit/db/schema/oauth-provider`.
  */

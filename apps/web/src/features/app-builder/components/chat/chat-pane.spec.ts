@@ -401,6 +401,27 @@ describe("ChatPane", () => {
 		}
 	});
 
+	// A cancel needs the editor role and a running turn in this conversation.
+	it("shows Stop in the composer for a running turn, and hides it for viewers or another busy chat", () => {
+		const onCancel = vi.fn();
+		const { rerenderWith } = renderPane({ isSending: true, onCancel });
+		expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+		expect(onCancel).toHaveBeenCalledOnce();
+		rerenderWith({ isSending: true, isReadOnly: true, onCancel });
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+		rerenderWith({
+			isSending: false,
+			isReadOnly: false,
+			busyChatId: "chat-other",
+			onCancel,
+		});
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
+		).toBe(true);
+	});
+
 	it("shows the live reply only as the status line, with no thinking and no file, in the production view", () => {
 		const { onOpenActivity } = renderPane({
 			messages: STEP_MESSAGES,

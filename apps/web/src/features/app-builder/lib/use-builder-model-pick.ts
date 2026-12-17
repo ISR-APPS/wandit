@@ -110,19 +110,8 @@ function useBuilderModelPickInBuild(
 	};
 }
 
-// The pick of a build without V2. Callers never show it, because useV2BuilderEnabled answers false there.
-const NO_MODEL_PICK: BuilderModelPick = {
-	tiers: undefined,
-	modelId: undefined,
-	setModelId: () => undefined,
-	thinking: "balanced",
-	setThinking: () => undefined,
-};
-
 /**
- * The model menu state. A build without V2 (the Vercel production build)
- * gets a pick with no tiers. The bundler then removes the list query and
- * the storage code.
+ * The model menu state for a V2 builder prompt composer.
  */
 export const useBuilderModelPick: typeof useBuilderModelPickInBuild =
-	__V2_BUILDER_IN_BUILD__ ? useBuilderModelPickInBuild : () => NO_MODEL_PICK;
+	useBuilderModelPickInBuild;

@@ -5,7 +5,6 @@
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_FILTER, APP_INTERCEPTOR } from "@nestjs/core";
-import { env } from "@wandit/env/server";
 import { SentryModule } from "@wandit/observability/nestjs-setup";
 
 import { appConfig } from "./config/app.config";
@@ -46,7 +45,6 @@ import { PushNotificationsModule } from "./modules/push-notifications/push-notif
 import { SitesModule } from "./modules/sites/sites.module";
 import { StorageModule } from "./modules/storage/storage.module";
 import { StoryLinksModule } from "./modules/story-links/story-links.module";
-import { SupportModule } from "./modules/support/support.module";
 import { TrophiesModule } from "./modules/trophies/trophies.module";
 import { UploadsModule } from "./modules/uploads/uploads.module";
 import { UserReferralsModule } from "./modules/user-referrals/user-referrals.module";
@@ -74,8 +72,9 @@ import { WorkspacesModule } from "./modules/workspaces/workspaces.module";
 		// After AuthModule ON PURPOSE: its global WorkspaceContextGuard reads
 		// request.user, and Nest runs global guards in registration order.
 		WorkspacesModule,
-		// The V2 app builder and project sharing mount their routes only when the env switch is on.
-		...(env.V2_BUILDER_ENABLED ? [AppBuilderModule, ProjectSharingModule] : []),
+		// V2 app builder and project sharing always mount; `product_settings.v2BuilderEnabled` gates runtime access.
+		AppBuilderModule,
+		ProjectSharingModule,
 		AdminModule,
 		AiChatModule,
 		HealthModule,
@@ -96,7 +95,6 @@ import { WorkspacesModule } from "./modules/workspaces/workspaces.module";
 		BillingModule,
 		OnboardingModule,
 		OrdersModule,
-		SupportModule,
 		DomainsModule,
 		FeedbackModule,
 		StorageModule,

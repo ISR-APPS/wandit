@@ -191,7 +191,7 @@ function ConsentCard({
 			setSwitchingAccount(false);
 			return;
 		}
-		// The shared signOut clears the local state of the old account: analytics, support chat, prompt stash.
+		// The shared signOut clears the local state of the old account: analytics and the prompt stash.
 		// Its request finds no session cookie now, and Better Auth answers 200. It clears the state also on a failure.
 		await signOut().catch((error: unknown) => {
 			console.error("Local sign-out after an account switch failed", error);

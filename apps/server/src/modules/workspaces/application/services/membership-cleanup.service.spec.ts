@@ -1,6 +1,6 @@
 import type { ModuleRef } from "@nestjs/core";
 import type { ProjectRole } from "@wandit/contracts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { TurnsService } from "../../../app-builder";
 import type {
@@ -103,14 +103,6 @@ function cancelTurnsOfLostUser(service: MembershipCleanupService) {
 }
 
 describe("MembershipCleanupService turn cancels", () => {
-	// No V2 module means no turns, so the service skips the cancel loop without the flag.
-	beforeEach(() => {
-		vi.stubEnv("V2_BUILDER_ENABLED", "true");
-	});
-	afterEach(() => {
-		vi.unstubAllEnvs();
-	});
-
 	// A missed cancel lets a `waiting` turn start later on the payer's pool.
 	it.each([
 		{ remainingRole: null, cancels: true },

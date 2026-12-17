@@ -190,7 +190,7 @@ export class CreditsService {
 
 	/**
 	 * The one payer gate for work that holds no credits: it throws `InsufficientCreditsError` (402) and writes nothing.
-	 * `McpChangesService.apply` calls it. The Cloud restore and create gates must call it too, not a private copy.
+	 * `McpChangesService.apply` and the publish gate call it. The Cloud restore and create gates must call it too, not a private copy.
 	 * @param requiredCentiCredits The amount that the 402 shows as required. The refusal rule does not read it.
 	 */
 	async assertPayerCanSpend(

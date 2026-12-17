@@ -23,6 +23,10 @@ import type {
 } from "../modules/app-builder/infrastructure/persistence/app-publish.repository";
 import type { ProjectSecretSummaryRow } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { FakeSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/fake-sandbox.provider";
+import {
+	type CreditOwner,
+	userOwner,
+} from "../modules/credits/domain/credit-owner";
 import { DomainProviderError } from "../modules/domains/domain/errors/domain.errors";
 import { SlugTakenError } from "../modules/sites/domain/errors/site.errors";
 import { type PublishAppDeps, runPublishApp } from "./publish-app.runtime";
@@ -336,6 +340,11 @@ async function setup(
 			}),
 		},
 		workers,
+		zeroCreditPause: {
+			dispatchIfOutOfCredits: vi.fn(
+				async (_payer: CreditOwner, _cause: string) => undefined,
+			),
+		},
 	} satisfies PublishAppDeps;
 
 	return {
@@ -845,6 +854,30 @@ describe("runPublishApp failures", () => {
 		expect(workers.calls.map((call) => call.method)).not.toContain(
 			"deleteScript",
 		);
+	});
+
+	// The pause run of a debit during the build sees no live app. A publish that
+	// ended in no live app must not start one more run.
+	it("checks the credits of the payer after the app goes live, not after a failed publish", async () => {
+		const published = await setup();
+		await runPublishApp(published.deps, INPUT);
+		const check = published.deps.zeroCreditPause.dispatchIfOutOfCredits;
+		expect(check).toHaveBeenCalledExactlyOnceWith(
+			userOwner("user-1"),
+			`publish:${BUILD_ID}`,
+		);
+		expect(
+			published.deps.deployments.promoteToActive.mock.invocationCallOrder[0],
+		).toBeLessThan(check.mock.invocationCallOrder[0] ?? 0);
+
+		const failed = await setup();
+		failed.deps.deployments.promoteToActive.mockRejectedValue(
+			new SlugTakenError("booking-app"),
+		);
+		await runPublishApp(failed.deps, INPUT);
+		expect(
+			failed.deps.zeroCreditPause.dispatchIfOutOfCredits,
+		).not.toHaveBeenCalled();
 	});
 
 	it("deletes a first publish and writes no pointer when another project takes the slug", async () => {

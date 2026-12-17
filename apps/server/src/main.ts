@@ -233,19 +233,17 @@ async function bootstrap() {
 	// urlencoded (RFC 6749). Only those exact paths get the body, as a string
 	// that the Better Auth forwarder passes on unchanged. Any other path still
 	// gets 415 (or 413 above the 16 KiB limit), and no handler runs.
-	if (env.V2_BUILDER_ENABLED) {
-		fastify.addContentTypeParser(
-			"application/x-www-form-urlencoded",
-			{ bodyLimit: OAUTH_FORM_BODY_LIMIT_BYTES, parseAs: "string" },
-			(request, body, done) => {
-				if (isOAuthFormBodyPath(request.url)) {
-					done(null, body);
-					return;
-				}
-				done(new errorCodes.FST_ERR_CTP_INVALID_MEDIA_TYPE(), undefined);
-			},
-		);
-	}
+	fastify.addContentTypeParser(
+		"application/x-www-form-urlencoded",
+		{ bodyLimit: OAUTH_FORM_BODY_LIMIT_BYTES, parseAs: "string" },
+		(request, body, done) => {
+			if (isOAuthFormBodyPath(request.url)) {
+				done(null, body);
+				return;
+			}
+			done(new errorCodes.FST_ERR_CTP_INVALID_MEDIA_TYPE(), undefined);
+		},
+	);
 
 	// Start listening after all setup is ready.
 	await app.listen({ host: "0.0.0.0", port: env.PORT });

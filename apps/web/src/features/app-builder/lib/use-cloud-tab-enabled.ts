@@ -19,7 +19,7 @@ import { usePublicSettingsQuery } from "@/features/settings";
 export function resolveCloudTabEnabled(input: {
 	/** Engine of the open project; undefined when the project does not exist. Only a `v2_app` project has a Supabase backend. */
 	engine: ProjectEngine | undefined;
-	/** True when this build has V2 and the product setting `v2BuilderEnabled` is on. */
+	/** True when the product setting `v2BuilderEnabled` is on. */
 	v2BuilderEnabled: boolean;
 	/** PostHog flag `v2-cloud-tab` for the current user; undefined while PostHog loads. */
 	flagEnabled: boolean | undefined;
@@ -44,8 +44,7 @@ export function useCloudTabEnabled(engine: ProjectEngine | undefined): boolean {
 
 	return resolveCloudTabEnabled({
 		engine,
-		v2BuilderEnabled:
-			__V2_BUILDER_IN_BUILD__ && publicSettings?.v2BuilderEnabled === true,
+		v2BuilderEnabled: publicSettings?.v2BuilderEnabled === true,
 		flagEnabled,
 		hasAnalytics: getAnalytics() !== undefined,
 	});

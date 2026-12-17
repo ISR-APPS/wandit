@@ -2,11 +2,8 @@
 
 The V2 app builder produces a full web app inside a persistent sandbox,
 driven by a coding-agent harness. V1 page projects never touch this module
-(D11). `app.module.ts` loads it only when `V2_BUILDER_ENABLED=true`. On the
-Railway environment `production`, `closeV2BuilderInProduction` in
-`packages/env/src/server.ts` forces that switch to false. Every
-route is additionally gated by `V2BuilderEnabledGuard` (product setting
-`v2BuilderEnabled`).
+(D11). `app.module.ts` mounts it unconditionally, and every V2 route is gated
+by `V2BuilderEnabledGuard` (product setting `v2BuilderEnabled`).
 
 ## Stack
 
@@ -726,12 +723,7 @@ are in `docs/v2/backend-lifecycle.md`.
   `RESTORE_FAILED` or `REMOVED` moves the row to `error`
   (`backend_restore_failed`); `GET cloud/backend` and the sweep do the same
   for a wake older than 10 minutes.
-- Entitlement: `provisionBackend` counts the payer's `creating`,
-  `active`, `paused`, and `restoring` backends on live projects and
-  refuses at the paid-owner limit (`backendLimitFor`: free owner 0, paid
-  personal owner 1, paid team 10) with 403 `BACKEND_LIMIT_REACHED`. The count and the
-  insert run under one advisory lock per payer. Project creation then goes on without a
-  backend. `BACKEND_LIMIT_OFF=true` skips the limit; set it only on staging or on a local API for tests; production forces it off.
+- Entitlement: backend slot limits are disabled; callers enforce credit balance before calling `provisionBackend`. The row insert and error retry still run under one advisory lock per payer.
 - Billing: the operation `backend_hosting` bills each running minute at
   the Supabase cost plus 20 percent (`vendorCostToCentiCredits`). The
   meter writes one `reconciled` event per backend and UTC day through
@@ -997,15 +989,16 @@ warning. Every audit row of these routes goes through `AuditEventsService`
 - `POST /` with `{ requestKey }` answers 202 and a `queued` build of the
   head of `main`. Without the W4P client or R2 it answers 503
   `V2_ENV_MISSING`; without KV (and without `ALLOW_PUBLISH_WITHOUT_KV`)
-  503 `PUBLISH_UNAVAILABLE`; with a negative settled balance 402; with no
+  503 `PUBLISH_UNAVAILABLE`; with a settled balance of 0 or less 402; with no
   saved version 409 `PUBLISH_NO_VERSION`; with a live build 409
   `PUBLISH_ACTIVE`. The publish action costs no credits. The hourly
   `app-hosting` task bills a live app after the fact. It debits one
   `app_hosting` event per live app and UTC day, at the Cloudflare cost
-  plus 20 percent (`docs/v2/runbook.md`, "Hosting meter"). A payer with
-  no credits gets 7 days of grace. Then the task suspends the app with the
-  reason `billing`. A newest billed day of 1 credit or more suspends it at
-  once. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
+  plus 20 percent (`docs/v2/runbook.md`, "Hosting meter"). When a debit
+  leaves a balance of 0 or less, the task `zero-credit-pause` suspends the
+  app at once with the reason `billing`. The hourly task is the fallback.
+  It gives 7 days of grace, or none when the newest billed day cost 1
+  credit or more. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
   that asks for credits. After a top-up, the next hourly run lifts it.
 - `POST /rollback` with `{ deploymentId, requestKey }` answers 202 and a
   `queued` build whose `sourceBuildId` names the stored output to upload
@@ -1842,14 +1835,7 @@ Check order, per request:
    limit sets it, the turn stops as `stopped_project_cap` with the failure
    code `member_limit`. Else it stops as `stopped_project_cap`.
    `GENERATION_BILLING_MODE=off` skips this check.
-5. **Daily user cap.** Redis `llm:spend:user:{userId}:{yyyymmdd}` micros vs
-   `LLM_PROXY_DAILY_USER_CAP_USD` ($50, ESTIMATE until
-   WANDIT-174). Over:
-   402 `V2_DAILY_CAP_REACHED` and a `cap_rejected` row. The builder-turn
-   runtime then stops the turn as `stopped_project_cap` with the failure
-   code `daily_cap`. The chat shows the reset time and no Retry.
-   `GENERATION_BILLING_MODE=off` skips this check. `LLM_DAILY_CAP_OFF=true`
-   skips only this check; set it only on staging for tests.
+5. **Daily user cap.** Disabled. Users are charged by credits, and step 4 (`capUsd`) enforces the payer's credit budget.
 
 Then the forward. `upstreamFor(modelId, env)` picks the upstream and key.
 A `paperinstruments/` model always goes to `https://api.paperinstruments.com`

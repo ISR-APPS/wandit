@@ -370,6 +370,12 @@ function createContext(
 			return null;
 		},
 	};
+	/** Each zero-credit check, with the number of ledger rows that came before it. */
+	const pauseChecks: {
+		cause: string;
+		ledgerRows: number;
+		payer: CreditOwner;
+	}[] = [];
 	const service = new ManualSubscriptionsService(
 		{
 			countManualActive: async () => 0,
@@ -397,11 +403,17 @@ function createContext(
 		{ get: async () => settings },
 		{ enqueue: async () => null },
 		starterPasses,
+		{
+			dispatchIfOutOfCredits: async (payer, cause) => {
+				pauseChecks.push({ cause, ledgerRows: ledger.rows.length, payer });
+			},
+		},
 	);
 
 	return {
 		ledger,
 		lockedOwners,
+		pauseChecks,
 		passGrants,
 		passRevokes,
 		receipts,
@@ -586,6 +598,13 @@ describe("ManualSubscriptionsService", () => {
 			expect(context.passRevokes).toEqual([
 				{ reason: "receipt_reversed:receipt_1", receiptId: "receipt_1" },
 			]);
+			// The check follows the revoke. The second call repeats the same cause, which starts no second run.
+			const check = {
+				cause: "topup-reverse:receipt_1",
+				ledgerRows: 1,
+				payer: context.lockedOwners[0],
+			};
+			expect(context.pauseChecks).toEqual([check, check]);
 		});
 
 		it("refuses a Stripe receipt, which a refund webhook reverses", async () => {
