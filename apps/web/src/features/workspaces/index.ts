@@ -4,5 +4,6 @@ export {
 	hydrateWorkspaceScope,
 	useCollaborationGates,
 	useWorkspace,
+	WorkspaceProvider,
 } from "./lib/workspace-provider";
 export { workspaceScopeHeaders } from "./lib/workspace-scope";

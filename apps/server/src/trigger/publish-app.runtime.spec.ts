@@ -65,6 +65,7 @@ function buildRow(overrides: Partial<AppBuildRow> = {}): AppBuildRow {
 		id: BUILD_ID,
 		organizationId: null,
 		projectId: PROJECT_ID,
+		requestedSlug: null,
 		requestKey: "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
 		sourceBuildId: null,
 		status: "queued",
@@ -280,8 +281,23 @@ async function setup(
 				row = { ...row, status: change.to };
 				return row;
 			}),
+			updateActiveDeploymentSlug: vi.fn(
+				async (input: {
+					expectedId: string;
+					expectedSlug: string;
+					projectId: string;
+					requireNoLiveBuild?: boolean;
+					slug: string;
+				}) =>
+					deploymentRow({
+						id: input.expectedId,
+						slug: input.slug,
+						status: "active",
+					}),
+			),
 		},
 		routing: {
+			deleteHostPointer: vi.fn(async (_host: string) => undefined),
 			putHostPointer: vi.fn(
 				async (_host: string, _pointer: Record<string, unknown>) => undefined,
 			),
@@ -482,6 +498,81 @@ describe("runPublishApp from source", () => {
 		expect(deps.deployments.isSlugTakenByOther).not.toHaveBeenCalled();
 		expect(deps.publish.insertPendingDeployment).toHaveBeenCalledWith(
 			expect.objectContaining({ slug: "my-shop" }),
+		);
+	});
+
+	it("uses requestedSlug instead of deriving from project name and deletes the old KV pointer on rename", async () => {
+		const { deps } = await setup({
+			live: deploymentRow({ slug: "old-shop" }),
+			row: buildRow({ requestedSlug: "custom-shop" }),
+		});
+
+		const result = await runPublishApp(deps, INPUT);
+
+		expect(result).toEqual({ errorCode: null, outcome: "published" });
+		expect(deps.publish.insertPendingDeployment).toHaveBeenCalledWith(
+			expect.objectContaining({ slug: "custom-shop" }),
+		);
+		expect(deps.routing.putHostPointer).toHaveBeenCalledWith(
+			"custom-shop.wandit.app",
+			expect.objectContaining({ slug: "custom-shop" }),
+		);
+		expect(deps.routing.deleteHostPointer).toHaveBeenCalledWith(
+			"old-shop.wandit.app",
+		);
+	});
+
+	it("fails slug_taken when requestedSlug is taken at go-live or reserved", async () => {
+		const taken = await setup({
+			row: buildRow({ requestedSlug: "taken-shop" }),
+		});
+		taken.deps.deployments.isSlugTakenByOther.mockResolvedValue(true);
+
+		expect(await runPublishApp(taken.deps, INPUT)).toEqual({
+			errorCode: "slug_taken",
+			outcome: "failed",
+		});
+		expect(taken.workers.calls).toEqual([]);
+
+		const reserved = await setup({
+			row: buildRow({ requestedSlug: "admin" }),
+		});
+		expect(await runPublishApp(reserved.deps, INPUT)).toEqual({
+			errorCode: "slug_taken",
+			outcome: "failed",
+		});
+		expect(reserved.workers.calls).toEqual([]);
+
+		// On staging, a reserved base with "-stg" still fails, while a valid slug appends "-stg".
+		const stagingReserved = await setup({
+			row: buildRow({ requestedSlug: "admin-stg" }),
+		});
+		expect(
+			await runPublishApp(
+				{ ...stagingReserved.deps, sitesSlugSuffix: "-stg" },
+				INPUT,
+			),
+		).toEqual({
+			errorCode: "slug_taken",
+			outcome: "failed",
+		});
+
+		const stagingValid = await setup({
+			row: buildRow({ requestedSlug: "custom-shop" }),
+		});
+		expect(
+			await runPublishApp(
+				{ ...stagingValid.deps, sitesSlugSuffix: "-stg" },
+				INPUT,
+			),
+		).toEqual({
+			errorCode: null,
+			outcome: "published",
+		});
+		expect(
+			stagingValid.deps.publish.insertPendingDeployment,
+		).toHaveBeenCalledWith(
+			expect.objectContaining({ slug: "custom-shop-stg" }),
 		);
 	});
 
@@ -804,6 +895,30 @@ describe("runPublishApp failures", () => {
 				projectId: PROJECT_ID,
 			},
 		);
+	});
+
+	it("reverts the promoted slug with CAS and keeps the Worker when putHostPointer fails on a slug change", async () => {
+		const { deps, workers } = await setup({
+			live: deploymentRow({ slug: "old-shop" }),
+			row: buildRow({ requestedSlug: "new-shop" }),
+		});
+		deps.routing.putHostPointer.mockRejectedValue(
+			new DomainProviderError("kv down"),
+		);
+
+		const result = await runPublishApp(deps, INPUT);
+
+		expect(result).toEqual({ errorCode: "upload_failed", outcome: "failed" });
+		expect(deps.publish.updateActiveDeploymentSlug).toHaveBeenCalledWith({
+			expectedId: "deployment-new",
+			expectedSlug: "new-shop",
+			projectId: PROJECT_ID,
+			requireNoLiveBuild: false,
+			slug: "old-shop",
+		});
+		expect(deps.deployments.unpublishActive).not.toHaveBeenCalled();
+		expect(workers.scripts.has(`app-${PROJECT_ID}`)).toBe(true);
+		expect(deps.routing.deleteHostPointer).not.toHaveBeenCalled();
 	});
 
 	it("uploads nothing when the API ended the row before the upload", async () => {

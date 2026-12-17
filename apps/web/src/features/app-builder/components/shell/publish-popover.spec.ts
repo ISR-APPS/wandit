@@ -18,10 +18,17 @@ import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import { type ComponentProps, createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { domainKeys } from "@/features/domains";
+import { WorkspaceProvider } from "@/features/workspaces";
 import { ApiClientError } from "@/lib/api-client";
 
-// The router is a third-party module. The stub lets the mobile body call useNavigate outside a RouterProvider.
+// Third-party modules stubbed so PublishPopover renders outside RouterProvider and live auth fetches.
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("better-auth/react", () => ({
+	createAuthClient: () => ({
+		useSession: () => ({ data: null, isPending: false }),
+	}),
+}));
 
 import type { AppProject } from "../../api/dto";
 import { mobileBuildsKeys } from "../../api/mobile-builds.queries";
@@ -33,14 +40,18 @@ import {
 	PublishWebTargets,
 } from "./publish-popover";
 
-function renderWithI18n(children: ReactNode) {
+function withI18n(children: ReactNode) {
 	const providerProps: ComponentProps<typeof I18nProvider> = {
 		locale: "en",
 		dictionary: fallbackDictionary,
 		setLocale: () => {},
 		children,
 	};
-	return render(createElement(I18nProvider, providerProps));
+	return createElement(I18nProvider, providerProps);
+}
+
+function renderWithI18n(children: ReactNode) {
+	return render(withI18n(children));
 }
 
 const APK_URL = "https://expo.dev/artifacts/eas/abc123.apk";
@@ -172,6 +183,8 @@ function liveStatus(
 		history: [],
 		suspension: null,
 		gateOverrideAllowed: false,
+		suggestedSlug: "booking-app",
+		sitesDomain: "wandit.app",
 		...overrides,
 	};
 }
@@ -182,14 +195,24 @@ function webProps(
 ): ComponentProps<typeof PublishWebTargets> {
 	return {
 		status: liveStatus(),
+		customDomains: [],
+		draftSlug: null,
+		slugAvailability: undefined,
+		slugCheckError: null,
+		isCheckingSlug: false,
+		isSlugSaving: false,
 		isPublishPending: false,
 		isUnpublishPending: false,
 		canAskFix: true,
 		onAskFix: () => {},
+		onSlugInputChange: () => {},
+		onConfirmDraftSlug: () => {},
+		onSaveSlug: () => {},
 		onPublish: () => {},
 		onRollback: () => {},
 		onOverride: () => {},
 		onUnpublish: () => {},
+		onAddDomain: () => {},
 		onConnectDomain: () => {},
 		...overrides,
 	};
@@ -215,13 +238,17 @@ function renderOpenPopover(
 			QueryClientProvider,
 			{ client: queryClient },
 			createElement(
-				TooltipProvider,
+				WorkspaceProvider,
 				null,
-				createElement(PublishPopover, {
-					project,
-					canAskFix: true,
-					onAskFix: () => {},
-				}),
+				createElement(
+					TooltipProvider,
+					null,
+					createElement(PublishPopover, {
+						project,
+						canAskFix: true,
+						onAskFix: () => {},
+					}),
+				),
 			),
 		),
 	);
@@ -238,7 +265,10 @@ describe("PublishWebTargets", () => {
 			createElement(PublishWebTargets, webProps({ onPublish, onUnpublish })),
 		);
 		expect(screen.getByText("Live")).toBeTruthy();
-		expect(screen.getByText("booking-app.wandit.app")).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "booking-app.wandit.app" }),
+		).toBeTruthy();
+		expect(screen.getByText("No security findings")).toBeTruthy();
 		expect(
 			screen
 				.getByRole("link", { name: "Open the live app" })
@@ -251,7 +281,7 @@ describe("PublishWebTargets", () => {
 		expect(onUnpublish).toHaveBeenCalledOnce();
 	});
 
-	it("shows Not published yet and Publish before the first publish", () => {
+	it("shows Not published and Publish before the first publish", () => {
 		renderWithI18n(
 			createElement(
 				PublishWebTargets,
@@ -260,7 +290,7 @@ describe("PublishWebTargets", () => {
 				}),
 			),
 		);
-		expect(screen.getByText("Not published yet")).toBeTruthy();
+		expect(screen.getByText("Not published")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Publish" })).toBeTruthy();
 		expect(screen.queryByText("Live")).toBeNull();
 		expect(screen.queryByRole("button", { name: "Unpublish" })).toBeNull();
@@ -461,6 +491,250 @@ describe("PublishWebTargets", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Connect one" }));
 		expect(onConnectDomain).toHaveBeenCalledOnce();
 	});
+
+	it("saves a pre-publish subdomain draft and sends it on Publish", () => {
+		const onConfirmDraftSlug = vi.fn();
+		const onPublish = vi.fn();
+		const { rerender } = renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					status: liveStatus({ live: null, latestBuild: null }),
+					slugAvailability: {
+						slug: "custom-shop",
+						available: true,
+						reason: null,
+					},
+					onConfirmDraftSlug,
+					onPublish,
+				}),
+			),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit subdomain" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Edit subdomain" }), {
+			target: { value: "Custom-Shop" },
+		});
+		expect(screen.getByText("Available")).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Save subdomain" }));
+		expect(onConfirmDraftSlug).toHaveBeenCalledWith("custom-shop");
+
+		rerender(
+			withI18n(
+				createElement(
+					PublishWebTargets,
+					webProps({
+						status: liveStatus({ live: null, latestBuild: null }),
+						draftSlug: "custom-shop",
+						onConfirmDraftSlug,
+						onPublish,
+					}),
+				),
+			),
+		);
+		expect(
+			screen.getByRole("button", { name: "custom-shop.wandit.app" }),
+		).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+		expect(onPublish).toHaveBeenCalledWith("custom-shop");
+	});
+
+	it("sends the edited subdomain directly when clicking Publish while editing an available slug", () => {
+		const onConfirmDraftSlug = vi.fn();
+		const onPublish = vi.fn();
+		renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					status: liveStatus({ live: null, latestBuild: null }),
+					slugAvailability: {
+						slug: "direct-shop",
+						available: true,
+						reason: null,
+					},
+					onConfirmDraftSlug,
+					onPublish,
+				}),
+			),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit subdomain" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Edit subdomain" }), {
+			target: { value: "direct-shop" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+		expect(onConfirmDraftSlug).toHaveBeenCalledWith("direct-shop");
+		expect(onPublish).toHaveBeenCalledWith("direct-shop");
+		expect(
+			screen.queryByRole("textbox", { name: "Edit subdomain" }),
+		).toBeNull();
+	});
+
+	it("restores the previous subdomain and clears the live input when canceling an edit", () => {
+		const onSlugInputChange = vi.fn();
+		renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					status: liveStatus({ live: null, latestBuild: null }),
+					onSlugInputChange,
+				}),
+			),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit subdomain" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Edit subdomain" }), {
+			target: { value: "bad_slug!" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+		expect(
+			screen.queryByRole("textbox", { name: "Edit subdomain" }),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "booking-app.wandit.app" }),
+		).toBeTruthy();
+		expect(onSlugInputChange).toHaveBeenLastCalledWith(null);
+	});
+
+	it.each([
+		{
+			label: "invalid",
+			typed: "bad_slug!",
+			availability: undefined,
+			message: "Use lowercase letters, numbers, and hyphens only.",
+		},
+		{
+			label: "taken",
+			typed: "taken-shop",
+			availability: {
+				slug: "taken-shop",
+				available: false,
+				reason: "taken" as const,
+			},
+			message: "This address is already taken.",
+		},
+		{
+			label: "reserved",
+			typed: "admin",
+			availability: {
+				slug: "admin",
+				available: false,
+				reason: "reserved" as const,
+			},
+			message: "This address is reserved.",
+		},
+		{
+			label: "blocked",
+			typed: "paypal-login",
+			availability: {
+				slug: "paypal-login",
+				available: false,
+				reason: "blocked" as const,
+			},
+			message: "This address is not allowed.",
+		},
+	])("disables Save and Publish when the edited subdomain is $label", ({
+		typed,
+		availability,
+		message,
+	}) => {
+		renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					status: liveStatus({ live: null, latestBuild: null }),
+					slugAvailability: availability,
+				}),
+			),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit subdomain" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Edit subdomain" }), {
+			target: { value: typed },
+		});
+
+		expect(screen.getByText(message)).toBeTruthy();
+		expect(
+			screen
+				.getByRole("button", { name: "Save subdomain" })
+				.hasAttribute("disabled"),
+		).toBe(true);
+		expect(
+			screen.getByRole("button", { name: "Publish" }).hasAttribute("disabled"),
+		).toBe(true);
+	});
+
+	it("calls onSaveSlug when renaming the subdomain of a live app and closes edit mode on callback", () => {
+		const onSaveSlug = vi.fn((_slug: string, onSaved: () => void) => onSaved());
+		renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					slugAvailability: {
+						slug: "fresh-booking",
+						available: true,
+						reason: null,
+					},
+					onSaveSlug,
+				}),
+			),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit subdomain" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Edit subdomain" }), {
+			target: { value: "fresh-booking" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save subdomain" }));
+
+		expect(onSaveSlug).toHaveBeenCalledWith(
+			"fresh-booking",
+			expect.any(Function),
+		);
+		expect(
+			screen.queryByRole("textbox", { name: "Edit subdomain" }),
+		).toBeNull();
+	});
+
+	it("renders active primary and configuring custom domains and switches the footer to Manage", () => {
+		renderWithI18n(
+			createElement(
+				PublishWebTargets,
+				webProps({
+					customDomains: [
+						{
+							id: "d-active",
+							name: "acme.com",
+							source: "purchased",
+							status: "active",
+							isPrimary: true,
+						},
+						{
+							id: "d-pending",
+							name: "shop.example.com",
+							source: "external",
+							status: "configuring",
+							isPrimary: false,
+						},
+					],
+				}),
+			),
+		);
+
+		expect(screen.getByText("acme.com")).toBeTruthy();
+		expect(screen.getByText("Primary")).toBeTruthy();
+		expect(
+			screen
+				.getByRole("link", { name: "Open in a new tab: acme.com" })
+				.getAttribute("href"),
+		).toBe("https://acme.com");
+		expect(screen.getByText("shop.example.com")).toBeTruthy();
+		expect(screen.getByText("Setting up DNS and SSL…")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+	});
 });
 
 describe("PublishPopover", () => {
@@ -470,9 +744,12 @@ describe("PublishPopover", () => {
 			appPublishKeys.status(WEB_PROJECT.id),
 			liveStatus(),
 		);
+		queryClient.setQueryData(domainKeys.list(WEB_PROJECT.id), []);
 		renderOpenPopover(queryClient, WEB_PROJECT);
 
-		expect(await screen.findByText("booking-app.wandit.app")).toBeTruthy();
+		expect(
+			await screen.findByRole("button", { name: "booking-app.wandit.app" }),
+		).toBeTruthy();
 		expect(screen.getByText("v5 · 2 changes")).toBeTruthy();
 	});
 

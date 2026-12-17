@@ -26,14 +26,17 @@ import {
 	isSameThemeSource,
 	isThemeDraftStale,
 	openChatOf,
+	type PublishCustomDomain,
 	panelsForKind,
 	previewSrcFor,
+	publishSlugVerdict,
 	readBuilderModel,
 	readBuilderThinking,
 	readChatLayout,
 	readChatOpen,
 	readExpoUsername,
 	resolvePanel,
+	selectPrimaryCustomDomain,
 	toCostCapsBody,
 	writeChatLayout,
 	writeChatOpen,
@@ -601,5 +604,138 @@ describe("brandHexOf", () => {
 		["", null],
 	])("reads %j as %j", (text, hex) => {
 		expect(brandHexOf(text)).toBe(hex);
+	});
+});
+
+describe("publishSlugVerdict", () => {
+	it("returns idle when not dirty or unchanged", () => {
+		expect(
+			publishSlugVerdict({
+				slug: "Bad!",
+				dirty: false,
+				unchanged: false,
+				checking: false,
+				isError: false,
+				availability: undefined,
+			}),
+		).toBe("idle");
+		expect(
+			publishSlugVerdict({
+				slug: "booking-app",
+				dirty: true,
+				unchanged: true,
+				checking: true,
+				isError: true,
+				availability: undefined,
+			}),
+		).toBe("idle");
+	});
+
+	it("checks syntax before error or availability and ignores stale slug responses", () => {
+		expect(
+			publishSlugVerdict({
+				slug: "bad_slug",
+				dirty: true,
+				unchanged: false,
+				checking: false,
+				isError: true,
+				availability: { slug: "other", available: true, reason: null },
+			}),
+		).toBe("invalid");
+		expect(
+			publishSlugVerdict({
+				slug: "new-shop",
+				dirty: true,
+				unchanged: false,
+				checking: false,
+				isError: true,
+				availability: undefined,
+			}),
+		).toBe("error");
+		expect(
+			publishSlugVerdict({
+				slug: "new-shop",
+				dirty: true,
+				unchanged: false,
+				checking: false,
+				isError: false,
+				availability: { slug: "old-shop", available: true, reason: null },
+			}),
+		).toBe("checking");
+		expect(
+			publishSlugVerdict({
+				slug: "new-shop",
+				dirty: true,
+				unchanged: false,
+				checking: true,
+				isError: false,
+				availability: { slug: "new-shop", available: true, reason: null },
+			}),
+		).toBe("checking");
+	});
+
+	it.each([
+		[{ slug: "my-shop", available: true, reason: null }, "available"],
+		[{ slug: "my-shop", available: false, reason: "taken" }, "taken"],
+		[{ slug: "admin", available: false, reason: "reserved" }, "reserved"],
+		[{ slug: "paypal", available: false, reason: "blocked" }, "blocked"],
+		[{ slug: "my-shop", available: false, reason: null }, "taken"],
+	] as const)("maps availability %j to %s", (availability, expected) => {
+		expect(
+			publishSlugVerdict({
+				slug: availability.slug,
+				dirty: true,
+				unchanged: false,
+				checking: false,
+				isError: false,
+				availability,
+			}),
+		).toBe(expected);
+	});
+});
+
+describe("selectPrimaryCustomDomain", () => {
+	const makeDomain = (
+		overrides: Partial<PublishCustomDomain>,
+	): PublishCustomDomain => ({
+		id: crypto.randomUUID(),
+		name: "example.com",
+		source: "external",
+		status: "active",
+		isPrimary: false,
+		...overrides,
+	});
+
+	it("prefers the primary active domain, falls back to first active, and picks first transitional", () => {
+		const secondary = makeDomain({
+			name: "secondary.com",
+			status: "active",
+			isPrimary: false,
+		});
+		const primary = makeDomain({
+			name: "primary.com",
+			status: "active",
+			isPrimary: true,
+		});
+		const configuring = makeDomain({
+			name: "pending.com",
+			status: "configuring",
+		});
+		const failed = makeDomain({ name: "broken.com", status: "failed" });
+
+		expect(
+			selectPrimaryCustomDomain([secondary, configuring, primary, failed]),
+		).toEqual({
+			active: primary,
+			configuring,
+		});
+		expect(selectPrimaryCustomDomain([secondary, failed])).toEqual({
+			active: secondary,
+			configuring: null,
+		});
+		expect(selectPrimaryCustomDomain([])).toEqual({
+			active: null,
+			configuring: null,
+		});
 	});
 });

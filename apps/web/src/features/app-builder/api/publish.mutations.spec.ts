@@ -13,9 +13,15 @@ import {
 	usePublishApp,
 	useRollbackApp,
 	useUnpublishApp,
+	useUpdateAppPublishSlug,
 } from "./publish.mutations";
 import { appPublishKeys } from "./publish.queries";
-import type { publishApp, rollbackApp, unpublishApp } from "./publish.services";
+import type {
+	publishApp,
+	rollbackApp,
+	unpublishApp,
+	updateAppPublishSlug,
+} from "./publish.services";
 
 const PROJECT_ID = crypto.randomUUID();
 const STATUS_KEY = appPublishKeys.status(PROJECT_ID);
@@ -39,6 +45,8 @@ const EMPTY: AppPublishStatus = {
 	history: [],
 	suspension: null,
 	gateOverrideAllowed: false,
+	suggestedSlug: "booking-app",
+	sitesDomain: "wandit.app",
 };
 
 /** An API failure as the server sends it, with the envelope message. */
@@ -92,7 +100,7 @@ describe("usePublishApp and useRollbackApp", () => {
 		const requestKey = crypto.randomUUID();
 		const deploymentId = crypto.randomUUID();
 
-		act(() => result.current.publish.mutate(requestKey));
+		act(() => result.current.publish.mutate({ requestKey, slug: "my-shop" }));
 		await waitFor(() =>
 			expect(
 				queryClient.getQueryData<AppPublishStatus>(STATUS_KEY)?.latestBuild,
@@ -101,7 +109,10 @@ describe("usePublishApp and useRollbackApp", () => {
 		act(() => result.current.rollback.mutate(deploymentId));
 		await waitFor(() => expect(result.current.rollback.isSuccess).toBe(true));
 
-		expect(publish).toHaveBeenCalledWith(PROJECT_ID, requestKey);
+		expect(publish).toHaveBeenCalledWith(PROJECT_ID, {
+			requestKey,
+			slug: "my-shop",
+		});
 		expect(rollback).toHaveBeenCalledWith(PROJECT_ID, {
 			deploymentId,
 			requestKey: expect.any(String),
@@ -119,12 +130,55 @@ describe("usePublishApp and useRollbackApp", () => {
 			wrapper: wrapperFor(queryClient),
 		});
 
-		act(() => result.current.mutate(crypto.randomUUID()));
+		act(() => result.current.mutate({ requestKey: crypto.randomUUID() }));
 		await waitFor(() => expect(result.current.isError).toBe(true));
 		expect(toastError).not.toHaveBeenCalled();
 		expect(queryClient.getQueryState(STATUS_KEY)?.isInvalidated).toBe(false);
 
-		act(() => result.current.mutate(crypto.randomUUID()));
+		act(() => result.current.mutate({ requestKey: crypto.randomUUID() }));
+		await waitFor(() => expect(toastError).toHaveBeenCalledOnce());
+		expect(queryClient.getQueryState(STATUS_KEY)?.isInvalidated).toBe(true);
+	});
+});
+
+describe("useUpdateAppPublishSlug", () => {
+	it("writes the renamed status into the cache and invalidates the project", async () => {
+		const queryClient = seededClient();
+		const renamed: AppPublishStatus = {
+			...EMPTY,
+			suggestedSlug: "my-shop",
+		};
+		const updateSlug = vi.fn<typeof updateAppPublishSlug>(async () => renamed);
+		const { result } = renderHook(
+			() => useUpdateAppPublishSlug(PROJECT_ID, updateSlug),
+			{ wrapper: wrapperFor(queryClient) },
+		);
+
+		act(() => result.current.mutate({ slug: "my-shop" }));
+
+		await waitFor(() =>
+			expect(queryClient.getQueryData(STATUS_KEY)).toEqual(renamed),
+		);
+		expect(updateSlug).toHaveBeenCalledWith(PROJECT_ID, { slug: "my-shop" });
+		expect(
+			queryClient.getQueryState(appBuilderKeys.project(PROJECT_ID))
+				?.isInvalidated,
+		).toBe(true);
+	});
+
+	it("shows a toast and invalidates status when renaming fails", async () => {
+		const toastError = vi.spyOn(toast, "error");
+		const queryClient = seededClient();
+		const updateSlug = vi
+			.fn<typeof updateAppPublishSlug>()
+			.mockRejectedValueOnce(apiError(409, "SLUG_TAKEN"));
+		const { result } = renderHook(
+			() => useUpdateAppPublishSlug(PROJECT_ID, updateSlug),
+			{ wrapper: wrapperFor(queryClient) },
+		);
+
+		act(() => result.current.mutate({ slug: "taken-shop" }));
+
 		await waitFor(() => expect(toastError).toHaveBeenCalledOnce());
 		expect(queryClient.getQueryState(STATUS_KEY)?.isInvalidated).toBe(true);
 	});

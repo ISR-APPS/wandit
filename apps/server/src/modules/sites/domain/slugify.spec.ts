@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SlugTakenError } from "./errors/site.errors";
 import {
 	pickFreeSlug,
+	resolveUsableRequestSlug,
 	slugForRequest,
 	slugifyProjectName,
 	withRandomSuffix,
@@ -139,5 +140,24 @@ describe("slugForRequest", () => {
 		],
 	] as const)("%s", (_name, slug, suffix, expected) => {
 		expect(slugForRequest(slug, suffix)).toBe(expected);
+	});
+});
+
+describe("resolveUsableRequestSlug", () => {
+	it.each([
+		["production keeps a normal slug", "shop", undefined, "shop"],
+		["production refuses a reserved slug", "admin", undefined, null],
+		["production refuses -stg", "shop-stg", undefined, null],
+		["staging appends -stg to a valid slug", "shop", "-stg", "shop-stg"],
+		["staging refuses reserved label without -stg", "admin", "-stg", null],
+		["staging refuses reserved label with -stg", "admin-stg", "-stg", null],
+		[
+			"staging refuses 63-char slug truncated onto -template before -stg",
+			`${"a".repeat(50)}-template1234`,
+			"-stg",
+			null,
+		],
+	] as const)("%s", (_name, slug, suffix, expected) => {
+		expect(resolveUsableRequestSlug(slug, suffix)).toBe(expected);
 	});
 });

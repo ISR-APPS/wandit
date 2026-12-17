@@ -146,6 +146,9 @@ function composeDeps(
 			? routing
 			: env.ALLOW_PUBLISH_WITHOUT_KV
 				? {
+						deleteHostPointer: async (host) => {
+							logger.warn("KV is not configured; no pointer delete", { host });
+						},
 						putHostPointer: async (host) => {
 							logger.warn("KV is not configured; no pointer write", { host });
 						},

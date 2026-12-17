@@ -15,6 +15,7 @@ export const auditActions = [
 	"publish.rollback",
 	"publish.unpublish",
 	"publish.gate_override",
+	"publish.slug_changed",
 	"version.restore",
 	"desktop.build",
 	"desktop.cancel",

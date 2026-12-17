@@ -24,6 +24,8 @@ import {
 	type AppDeployment,
 	type AppLive,
 	type AppPublishStatus,
+	type AppSlugAvailabilityResponse,
+	appHostPointer,
 	appWorkerName,
 	isGateFindingOverridable,
 	type OverridePublishGateBody,
@@ -31,6 +33,7 @@ import {
 	type PublishGateFinding,
 	publishGateFindingSchema,
 	type RollbackAppBody,
+	type UpdateAppSlugBody,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
@@ -51,7 +54,15 @@ import {
 	type ProjectScope,
 	projectOwnerColumns,
 } from "../../../projects/domain/project-scope";
-import { slugifyProjectName } from "../../../sites/domain/slugify";
+import {
+	SlugReservedError,
+	SlugTakenError,
+} from "../../../sites/domain/errors/site.errors";
+import {
+	resolveUsableRequestSlug,
+	slugForRequest,
+	slugifyProjectName,
+} from "../../../sites/domain/slugify";
 import { DeploymentsRepository } from "../../../sites/infrastructure/persistence/deployments.repository";
 import {
 	PUBLISH_APP_TASK_STARTER,
@@ -101,11 +112,12 @@ export class PublishService {
 			| "listDeployments"
 			| "setTriggerRunId"
 			| "transition"
+			| "updateActiveDeploymentSlug"
 		>,
 		@Inject(DeploymentsRepository)
 		private readonly deployments: Pick<
 			DeploymentsRepository,
-			"healStalePending" | "unpublishActive"
+			"healStalePending" | "isSlugTakenByOther" | "unpublishActive"
 		>,
 		@Inject(AppCommitsRepository)
 		private readonly appCommits: Pick<
@@ -117,7 +129,7 @@ export class PublishService {
 		@Inject(DomainRoutingService)
 		private readonly routing: Pick<
 			DomainRoutingService,
-			"deleteHostPointer" | "isKvConfigured"
+			"deleteHostPointer" | "isKvConfigured" | "putHostPointer"
 		>,
 		@Inject(PUBLISH_APP_TASK_STARTER)
 		private readonly starter: PublishAppTaskStarter,
@@ -146,10 +158,33 @@ export class PublishService {
 		return this.readStatus(scope, projectId);
 	}
 
+	/** `GET .../publish/slug-availability`: reports whether this project can use the requested subdomain prefix. */
+	async slugAvailability(
+		scope: ProjectScope,
+		projectId: string,
+		slug: string,
+	): Promise<AppSlugAvailabilityResponse> {
+		await this.requireWebApp(scope, projectId);
+		// Check the slug that a publish uses; staging adds "-stg" and rejects reserved bases.
+		const publishSlug = resolveUsableRequestSlug(slug, env.SITES_SLUG_SUFFIX);
+		if (publishSlug === null) {
+			return { available: false, reason: "reserved", slug };
+		}
+		// Security: block names that look like a login, bank, or wallet page.
+		if (findPhishingTerm(publishSlug)) {
+			return { available: false, reason: "blocked", slug };
+		}
+		const taken = await this.deployments.isSlugTakenByOther(
+			publishSlug,
+			projectId,
+		);
+		return { available: !taken, reason: taken ? "taken" : null, slug };
+	}
+
 	/**
 	 * `POST .../publish` and the MCP `publish_app` tool. Writes a `queued` row for the saved head
 	 * of `main` and starts the task. A retried request key answers its first build. A key whose
-	 * build has another commit than the head answers 409 REQUEST_KEY_REUSED. The web sends a uuid.
+	 * build has another commit or slug answers 409 REQUEST_KEY_REUSED. The web sends a uuid.
 	 * The MCP tool sends `mcp:<clientId>:<userId>:<requestKey>`.
 	 */
 	async publishHead(
@@ -163,14 +198,24 @@ export class PublishService {
 			body.requestKey,
 		);
 		if (existing) {
-			// An MCP agent writes its own key. A reuse after a new version must not answer the old build.
+			// An MCP agent or web retry must not reuse a key for a different commit or subdomain.
 			const headSha = (await this.appCommits.findBranch(projectId))?.headSha;
-			if (existing.commitSha !== headSha) {
+			const replaySlug =
+				body.slug === undefined
+					? null
+					: (slugForRequest(body.slug, env.SITES_SLUG_SUFFIX) ?? body.slug);
+			if (
+				existing.commitSha !== headSha ||
+				existing.requestedSlug !== replaySlug
+			) {
 				throw requestKeyReusedError();
 			}
 			return toApiBuild(existing);
 		}
-		await this.assertPublishable(projectId);
+		const requestedSlug = await this.assertPublishable(
+			projectId,
+			body.slug ?? null,
+		);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
@@ -183,17 +228,18 @@ export class PublishService {
 				message: "Save a version of the app before you publish it",
 			});
 		}
-		const build = await this.queue(scope, projectId, {
+		const row = await this.queue(scope, projectId, {
 			commitSha,
 			gateOverride: false,
+			requestedSlug,
 			requestKey: body.requestKey,
 			sourceBuildId: null,
 		});
-		// A parallel call with the same key wrote its row first. That row can hold another commit.
-		if (build.commitSha !== commitSha) {
+		// A parallel call with the same key wrote its row first. That row can hold another commit or slug.
+		if (row.commitSha !== commitSha || row.requestedSlug !== requestedSlug) {
 			throw requestKeyReusedError();
 		}
-		return build;
+		return toApiBuild(row);
 	}
 
 	/**
@@ -246,17 +292,20 @@ export class PublishService {
 				message: "This version is too old to come back",
 			});
 		}
-		await this.assertPublishable(projectId);
+		await this.assertPublishable(projectId, null);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
-		const build = await this.queue(scope, projectId, {
-			commitSha: target.commitSha,
-			gateOverride: false,
-			requestKey: body.requestKey,
-			// A rollback of a rollback uploads the first stored output again.
-			sourceBuildId: source.sourceBuildId ?? source.id,
-		});
+		const build = toApiBuild(
+			await this.queue(scope, projectId, {
+				commitSha: target.commitSha,
+				gateOverride: false,
+				requestedSlug: null,
+				requestKey: body.requestKey,
+				// A rollback of a rollback uploads the first stored output again.
+				sourceBuildId: source.sourceBuildId ?? source.id,
+			}),
+		);
 		await this.audit.record({
 			action: "publish.rollback",
 			actorUserId: scope.actorUserId,
@@ -314,7 +363,10 @@ export class PublishService {
 					"Only the newest blocked publish can go live anyway, and never with a secret, a phishing name, or a critical database problem",
 			});
 		}
-		await this.assertPublishable(projectId);
+		const requestedSlug = await this.assertPublishable(
+			projectId,
+			blocked.requestedSlug,
+		);
 		this.assertConfigured();
 		await this.assertPaidOwner(scope);
 		await this.assertBalanceNotNegative(scope);
@@ -334,12 +386,15 @@ export class PublishService {
 			targetId: blocked.id,
 			targetType: "app_build",
 		});
-		return this.queue(scope, projectId, {
-			commitSha: blocked.commitSha,
-			gateOverride: true,
-			requestKey: body.requestKey,
-			sourceBuildId: null,
-		});
+		return toApiBuild(
+			await this.queue(scope, projectId, {
+				commitSha: blocked.commitSha,
+				gateOverride: true,
+				requestedSlug,
+				requestKey: body.requestKey,
+				sourceBuildId: null,
+			}),
+		);
 	}
 
 	/**
@@ -387,15 +442,151 @@ export class PublishService {
 		return this.readStatus(scope, projectId);
 	}
 
+	/**
+	 * `PATCH .../publish/slug`: renames the live deployment subdomain and swaps KV host pointers.
+	 * Refuses while a publish runs, when the app is not live, or when suspended.
+	 */
+	async updateSlug(
+		scope: ProjectScope,
+		projectId: string,
+		body: UpdateAppSlugBody,
+		ip: string | null,
+	): Promise<AppPublishStatus> {
+		await this.requireWebApp(scope, projectId);
+		await this.healStale(projectId);
+		// A running publish can promote a new row and overwrite the rename.
+		if (await this.publish.findLive(projectId)) {
+			throw activePublishError();
+		}
+		await this.assertNotSuspended(projectId);
+		await this.assertPaidOwner(scope);
+		await this.assertBalanceNotNegative(scope);
+		const live = await this.publish.findLiveDeployment(projectId);
+		if (live === null) {
+			throw new ConflictException({
+				code: "PUBLISH_NOT_LIVE",
+				message: "Publish the app before changing its address",
+			});
+		}
+		const nextSlug = await this.resolveRequestedSlug(projectId, body.slug);
+		if (nextSlug === live.slug) {
+			return this.readStatus(scope, projectId);
+		}
+		// Without KV, the new subdomain cannot serve unless local dev turns the check off.
+		if (!this.routing.isKvConfigured() && !env.ALLOW_PUBLISH_WITHOUT_KV) {
+			throw new ServiceUnavailableException({
+				code: "PUBLISH_UNAVAILABLE",
+				message: "Cloudflare KV is not configured",
+			});
+		}
+		const updated = await this.publish.updateActiveDeploymentSlug({
+			expectedId: live.id,
+			expectedSlug: live.slug,
+			projectId,
+			slug: nextSlug,
+		});
+		if (updated === null) {
+			// Distinguish a concurrent publish start from a concurrent rename or unpublish.
+			if (await this.publish.findLive(projectId)) {
+				throw activePublishError();
+			}
+			if ((await this.publish.findLiveDeployment(projectId)) !== null) {
+				throw new ConflictException({
+					code: "VERSION_CONFLICT",
+					message: "The app address changed while saving. Try again.",
+				});
+			}
+			throw new ConflictException({
+				code: "PUBLISH_NOT_LIVE",
+				message: "Publish the app before changing its address",
+			});
+		}
+		if (this.routing.isKvConfigured()) {
+			const nextHost = `${nextSlug}.${env.SITES_DOMAIN}`;
+			try {
+				await this.routing.putHostPointer(
+					nextHost,
+					appHostPointer({
+						projectId,
+						slug: nextSlug,
+						source: "slug",
+						suspendedReasonCode: null,
+					}),
+				);
+			} catch (error) {
+				// Best effort: restore the previous slug only if this rename still owns the active row.
+				try {
+					await this.publish.updateActiveDeploymentSlug({
+						expectedId: updated.id,
+						expectedSlug: nextSlug,
+						projectId,
+						requireNoLiveBuild: false,
+						slug: live.slug,
+					});
+				} catch (revertError) {
+					this.logger.error(
+						`publish.slug.revert-failed project=${projectId} slug=${live.slug}: ${getErrorMessage(revertError)}`,
+					);
+				}
+				throw error;
+			}
+			// Security: a concurrent suspend must not go back online on the new host.
+			try {
+				const freshProject = await this.publish.findProject(projectId);
+				if (freshProject?.suspendedReasonCode != null) {
+					this.logger.warn(
+						`publish.slug.suspended-during-rename project=${projectId}`,
+					);
+					await this.routing.putHostPointer(
+						nextHost,
+						appHostPointer({
+							projectId,
+							slug: nextSlug,
+							source: "slug",
+							suspendedReasonCode: freshProject.suspendedReasonCode,
+						}),
+					);
+				}
+			} catch (error) {
+				this.logger.error(
+					`publish.slug.suspension-check-failed project=${projectId}: ${getErrorMessage(error)}`,
+				);
+			}
+			// Best effort: the new address is already live, so log a failed cleanup instead of failing.
+			try {
+				await this.routing.deleteHostPointer(
+					`${live.slug}.${env.SITES_DOMAIN}`,
+				);
+			} catch (error) {
+				this.logger.warn(
+					`publish.slug.old-pointer-delete-failed project=${projectId} slug=${live.slug}: ${getErrorMessage(error)}`,
+				);
+			}
+		}
+		await this.audit.record({
+			action: "publish.slug_changed",
+			actorUserId: scope.actorUserId,
+			ip,
+			metadata: { from: live.slug, to: nextSlug },
+			organizationId: projectOwnerColumns(scope).organizationId,
+			projectId,
+			targetId: updated.id,
+			targetType: "deployment",
+		});
+		// Security: remove the old host from Supabase redirect allow-lists and add the new host.
+		await this.syncAuthUrls(projectId);
+		return this.readStatus(scope, projectId);
+	}
+
 	// Security: a freed slug can go to another project. Its host must leave
 	// the login redirect list of this backend, or that project could receive
-	// login links. Best effort: the app is already down; the task retries.
+	// login links. Best effort: the app state already changed; the task retries.
 	private async syncAuthUrls(projectId: string): Promise<void> {
 		try {
 			await this.authUrlSync.onProjectDomainsChanged(projectId);
 		} catch (error) {
 			this.logger.error(
-				`publish.unpublish.auth-url-sync-failed project=${projectId}: ${getErrorMessage(error)}`,
+				`publish.auth-url-sync-failed project=${projectId}: ${getErrorMessage(error)}`,
 			);
 		}
 	}
@@ -409,10 +600,12 @@ export class PublishService {
 			commitSha: string;
 			/** True only for the owner "Publish anyway" attempt. */
 			gateOverride: boolean;
+			/** Optional subdomain prefix; null keeps the live slug or derives one. */
+			requestedSlug: string | null;
 			requestKey: string;
 			sourceBuildId: string | null;
 		},
-	): Promise<AppBuild> {
+	): Promise<AppBuildRow> {
 		await this.healStale(projectId);
 		if (await this.publish.findLive(projectId)) {
 			throw activePublishError();
@@ -430,7 +623,7 @@ export class PublishService {
 		if (insert.kind === "request_exists") {
 			// A parallel retry of the same click wrote its row first and
 			// started its own task. This call starts nothing.
-			return toApiBuild(insert.row);
+			return insert.row;
 		}
 		const buildId = insert.row.id;
 
@@ -451,7 +644,7 @@ export class PublishService {
 			if (error instanceof ServiceUnavailableException) {
 				throw error;
 			}
-			return toApiBuild(failed ?? insert.row);
+			return failed ?? insert.row;
 		}
 		try {
 			await this.publish.setTriggerRunId(buildId, runId);
@@ -462,7 +655,7 @@ export class PublishService {
 				`publish.run-id-write-failed build=${buildId}: ${getErrorMessage(error)}`,
 			);
 		}
-		return toApiBuild(insert.row);
+		return insert.row;
 	}
 
 	// Self-heal on read, like V1: a run stopped from outside leaves a live
@@ -518,11 +711,34 @@ export class PublishService {
 		}
 	}
 
-	// WANDIT-181: a suspended project never goes live again until staff or the
-	// `app-hosting` meter lift the suspension. A slug that looks like a login,
-	// bank, or wallet page never gets a public host. The task checks both again
-	// before it uploads.
-	private async assertPublishable(projectId: string): Promise<void> {
+	// Resolves a caller-chosen subdomain prefix and enforces reserved, phishing, and collision rules.
+	private async resolveRequestedSlug(
+		projectId: string,
+		slug: string,
+	): Promise<string> {
+		const publishSlug = resolveUsableRequestSlug(slug, env.SITES_SLUG_SUFFIX);
+		// Refuses reserved labels, staging bases of reserved labels, and "-stg" in production.
+		if (publishSlug === null) {
+			throw new SlugReservedError(slug);
+		}
+		// Security: block names that look like a login, bank, or wallet page.
+		if (findPhishingTerm(publishSlug)) {
+			throw new UnprocessableEntityException({
+				code: "SLUG_BLOCKED",
+				message:
+					"This address looks like a login, bank, or wallet page, so it cannot be used. Choose another address.",
+			});
+		}
+		if (await this.deployments.isSlugTakenByOther(publishSlug, projectId)) {
+			throw new SlugTakenError(slug);
+		}
+		return publishSlug;
+	}
+
+	// WANDIT-181: a suspended project never publishes or renames until staff or the meter lift the suspension.
+	private async assertNotSuspended(
+		projectId: string,
+	): Promise<PublishProjectRow> {
 		const project = await this.publish.findProject(projectId);
 		if (project === null) {
 			throw new NotFoundException();
@@ -537,6 +753,21 @@ export class PublishService {
 						: "Wandit staff suspended this app. Contact support.",
 			});
 		}
+		return project;
+	}
+
+	// WANDIT-181: a suspended project never goes live again until staff or the
+	// `app-hosting` meter lift the suspension. An explicit slug passes reserved,
+	// phishing, and collision checks; otherwise the live or name slug passes the
+	// phishing check. The task checks these rules again before upload.
+	private async assertPublishable(
+		projectId: string,
+		requestedSlug: string | null,
+	): Promise<string | null> {
+		const project = await this.assertNotSuspended(projectId);
+		if (requestedSlug !== null) {
+			return this.resolveRequestedSlug(projectId, requestedSlug);
+		}
 		const live = await this.publish.findLiveDeployment(projectId);
 		if (findPhishingTerm(live?.slug ?? slugifyProjectName(project.name))) {
 			throw new UnprocessableEntityException({
@@ -545,6 +776,7 @@ export class PublishService {
 					"This app name looks like a login, bank, or wallet page, so it cannot get a public address. Rename the app. If this is a mistake, contact support.",
 			});
 		}
+		return null;
 	}
 
 	// Product rule: only a paid owner can publish an app to a public host.
@@ -611,6 +843,8 @@ export class PublishService {
 			history: history.map(toApiDeployment),
 			latestBuild: latest === null ? null : toApiBuild(latest),
 			live: live === null ? null : toApiLive(live),
+			sitesDomain: env.SITES_DOMAIN,
+			suggestedSlug: live?.slug ?? slugifyProjectName(project?.name ?? ""),
 			suspension: toApiSuspension(project),
 		};
 	}
