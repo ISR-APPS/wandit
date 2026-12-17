@@ -5,27 +5,12 @@
  */
 import { NotFoundException } from "@nestjs/common";
 import type { ModuleRef } from "@nestjs/core";
-import { env } from "@wandit/env/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { projectScopeFrom } from "../../../projects/domain/project-scope";
 import type { ChatsRepository } from "../../infrastructure/persistence/chats.repository";
 import { ChatService } from "./chat.service";
 import type { GenerationActivityService } from "./generation-activity.service";
-
-const INITIAL_V2_BUILDER_ENABLED = env.V2_BUILDER_ENABLED;
-
-afterEach(() => {
-	// The env object can be process.env; restore so the V2 flag does not
-	// leak into other spec files on the same worker.
-	if (INITIAL_V2_BUILDER_ENABLED === undefined) {
-		Reflect.deleteProperty(env, "V2_BUILDER_ENABLED");
-	} else {
-		// SAFETY: restores the value the process had before the suite ran.
-		(env as { V2_BUILDER_ENABLED?: boolean }).V2_BUILDER_ENABLED =
-			INITIAL_V2_BUILDER_ENABLED;
-	}
-});
 
 // In real Nest code, dependencies are injected. In tests we pass fake objects.
 function setup() {
@@ -107,7 +92,6 @@ describe("ChatService", () => {
 	// V2 only: the turn stream shows the answer live, so its persisted
 	// assistant row must stay hidden until the turn goes terminal.
 	it("hides the assistant message of an active builder turn", async () => {
-		(env as { V2_BUILDER_ENABLED?: boolean }).V2_BUILDER_ENABLED = true;
 		const { activity, chatsRepository, moduleRef, service } = setup();
 		chatsRepository.findAccessibleChatById.mockResolvedValue({
 			id: "chat_1",

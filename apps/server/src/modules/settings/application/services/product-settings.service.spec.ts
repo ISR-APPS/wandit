@@ -314,6 +314,18 @@ describe("ProductSettingsService", () => {
 			lifecycleEmailsEnabled: true,
 		});
 	});
+
+	it.each([
+		{ v2BuilderEnabled: false },
+		{ v2BuilderEnabled: true },
+	])("exposes the Admin v2BuilderEnabled switch as $v2BuilderEnabled in public settings", async ({
+		v2BuilderEnabled,
+	}) => {
+		const { repository, service } = setup();
+		repository.row = defaultRow({ v2BuilderEnabled });
+
+		expect((await service.getPublic()).v2BuilderEnabled).toBe(v2BuilderEnabled);
+	});
 });
 
 describe("AdminSettingsController", () => {

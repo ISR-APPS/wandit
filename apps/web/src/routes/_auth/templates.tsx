@@ -11,9 +11,8 @@ import { queryClient } from "@/lib/query-client";
 export const Route = createFileRoute("/_auth/templates")({
 	beforeLoad: async () => {
 		// Product rule: a starter template makes a V2 project, so the pages open only with V2.
-		const isV2Open =
-			__V2_BUILDER_IN_BUILD__ &&
-			(await queryClient.ensureQueryData(publicSettingsQuery)).v2BuilderEnabled;
+		const isV2Open = (await queryClient.ensureQueryData(publicSettingsQuery))
+			.v2BuilderEnabled;
 		if (!isV2Open) {
 			throw redirect({ to: "/dashboard", replace: true });
 		}

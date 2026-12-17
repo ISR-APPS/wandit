@@ -1,12 +1,10 @@
 /**
  * Feature module for custom domains: the domain routes under `v1`, the KV
  * routing pointers, and the registrar. The orders, admin, sites, and
- * app-builder modules import its exports. The project domain hook is a
- * factory, so a V1 deploy never constructs the V2 sync task starter.
+ * app-builder modules import its exports.
  * It lists PaidOwnerRepository itself, because BillingModule does not export it.
  */
 import { Module } from "@nestjs/common";
-import { env } from "@wandit/env/server";
 
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { TriggerSyncBackendAuthUrlsTaskStarter } from "../app-builder/infrastructure/trigger/trigger-sync-backend-auth-urls-task-starter";
@@ -65,11 +63,7 @@ import { DomainRateLimitGuard } from "./presentation/http/guards/rate-limit.guar
 		},
 		{
 			provide: PROJECT_DOMAIN_HOOK,
-			// The API queues no V2 task while V2 is off.
-			useFactory: () =>
-				env.V2_BUILDER_ENABLED
-					? new TriggerSyncBackendAuthUrlsTaskStarter()
-					: null,
+			useClass: TriggerSyncBackendAuthUrlsTaskStarter,
 		},
 	],
 })

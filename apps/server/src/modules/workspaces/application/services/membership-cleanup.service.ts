@@ -6,10 +6,8 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import type { MembershipReduction } from "@wandit/auth";
-import { env } from "@wandit/env/server";
 
-// TurnsService resolves lazily through ModuleRef: the app-builder module only loads
-// under `V2_BUILDER_ENABLED`, so a static provider edge would be wrong.
+// TurnsService resolves lazily through ModuleRef to avoid a circular module edge with AppBuilderModule.
 import { TurnsService } from "../../../app-builder";
 import {
 	ProjectAccessService,
@@ -141,8 +139,7 @@ export class MembershipCleanupService {
 		/** Client IP for the audit rows. Null when the Better Auth hook has no request. */
 		ipAddress: string | null;
 	}): Promise<void> {
-		// No V2 module means no builder turns can exist.
-		if (input.turns.length === 0 || !env.V2_BUILDER_ENABLED) {
+		if (input.turns.length === 0) {
 			return;
 		}
 		const turnsService = this.moduleRef.get(TurnsService, { strict: false });

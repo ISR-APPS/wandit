@@ -13,9 +13,7 @@ import type {
 	ChatMessagesResponse,
 	ChatUsageResponse,
 } from "@wandit/contracts";
-import { env } from "@wandit/env/server";
-// Resolved lazily through ModuleRef: the app-builder module only loads
-// under `V2_BUILDER_ENABLED`, so a static import edge would be wrong.
+// Resolved lazily through ModuleRef to avoid a circular module edge with AppBuilderModule.
 import { BuilderTurnsRepository } from "../../../app-builder/infrastructure/persistence/builder-turns.repository";
 import {
 	type ProjectScope,
@@ -132,15 +130,9 @@ export class ChatService {
 	}
 
 	/**
-	 * The V2 turns repository, or null when `V2_BUILDER_ENABLED` is false.
-	 * `moduleRef.get` throws for an unregistered token, so the env gate
-	 * (same shape as `GenerationQueueService.getQueue`) runs first.
+	 * The V2 turns repository, resolved lazily through ModuleRef.
 	 */
 	private builderTurns(): BuilderTurnsRepository | null {
-		if (!env.V2_BUILDER_ENABLED) {
-			return null;
-		}
-
 		return this.moduleRef.get(BuilderTurnsRepository, { strict: false });
 	}
 }

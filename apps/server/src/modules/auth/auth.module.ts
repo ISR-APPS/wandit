@@ -288,8 +288,7 @@ const adminAuthProvider: Provider<AdminAuth> = {
 		AdminSignupGrantsController,
 		AuthController,
 		AuthMeController,
-		// The OAuth provider plugins load only with V2 (packages/auth), so do its metadata routes.
-		...(env.V2_BUILDER_ENABLED ? [OAuthMetadataController] : []),
+		OAuthMetadataController,
 	],
 	exports: [ADMIN_AUTH_INSTANCE, AUTH_INSTANCE, AuthGuard],
 	imports: [
