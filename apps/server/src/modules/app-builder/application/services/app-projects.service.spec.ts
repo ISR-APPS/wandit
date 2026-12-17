@@ -9,6 +9,7 @@ import {
 	APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 	type CreateAppProjectRequest,
 	createAppProjectRequestSchema,
+	projectCostCapsSchema,
 	type UpdateProjectCostCapsRequest,
 } from "@wandit/contracts";
 import type { StarterTemplate } from "@wandit/contracts/v2/starter-templates";
@@ -1043,6 +1044,15 @@ describe("AppProjectsService.getCostCaps", () => {
 			appAiMonthlyCapCredits: APP_AI_DEFAULT_MONTHLY_CAP_CREDITS,
 			appAiDailyCapCredits: null,
 		});
+	});
+
+	// Bug: the web client parses this answer. A default above the contract max showed an error card.
+	it("answers defaults that the client contract accepts", async () => {
+		const { service } = setup();
+
+		const caps = await service.getCostCaps(SCOPE, "project-1");
+
+		expect(projectCostCapsSchema.safeParse(caps).success).toBe(true);
 	});
 
 	it("404s on a v1_page project without reading caps", async () => {
