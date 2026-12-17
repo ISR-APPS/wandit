@@ -1,7 +1,7 @@
 /**
  * The chat header holds the conversation menu and a new chat shortcut for editors.
  * Local development adds a view switch. Desktop adds a collapse button.
- * A running turn shows its status and a Stop button. While another conversation holds the
+ * A running turn shows its status in the header and a Stop icon in the composer. While another conversation holds the
  * project, the send locks and a strip above the composer opens that
  * conversation. Below sit the message list, one status line while a
  * turn runs, an alert row (`errorText`), and the composer. The list has a
@@ -39,7 +39,6 @@ import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
 import { CodeIcon } from "@phosphor-icons/react/Code";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
-import { StopIcon } from "@phosphor-icons/react/Stop";
 import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import {
 	type BuilderTurnAction,
@@ -174,7 +173,7 @@ export type ChatPaneProps = Pick<
 	chatCost?: ChatCostResponse;
 	/** How full the model context is, from useBuilderThread. The composer shows it as a ring; null shows no ring. */
 	contextUsage: ContextUsage | null;
-	/** Stops the running turn. The Stop button shows only while `isSending`. */
+	/** Stops the running turn. The composer shows the Stop icon while `isSending` is true. */
 	onCancel: () => void;
 	/** Sentence of the last rejected send or lost stream, or null. Shown as an alert under the list. */
 	errorText: string | null;
@@ -363,7 +362,7 @@ export function ChatPane({
 			)}
 		>
 			<div className="ms-4 me-2 flex h-12 shrink-0 items-center gap-1.5 border-b">
-				{/* Truncate long titles so the Stop button stays visible while a turn runs. */}
+				{/* Truncate long titles so the running status and header buttons stay visible. */}
 				<h2 className="flex min-w-0">
 					<ChatSwitcher
 						chats={chats}
@@ -412,24 +411,8 @@ export function ChatPane({
 							onChange={(next) => onChangeDeveloperView(next === "developer")}
 						/>
 					) : null}
-					{/* A cancel needs the editor role, like a send. */}
-					{isSending && !isReadOnly ? (
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={onCancel}
-							className="h-8 gap-1.5 bg-card text-[13px] shadow-raised dark:bg-card"
-						>
-							<StopIcon
-								weight="fill"
-								className="size-3 text-destructive"
-								aria-hidden
-							/>
-							{t("appBuilder.chat.stop")}
-						</Button>
-					) : null}
-					{/* Only editors get a create action. Stop takes its place during a turn. */}
-					{onCreateChat && !isSending ? (
+					{/* Only editors get a create action. */}
+					{onCreateChat ? (
 						<IconAction label={t("appBuilder.chat.conversations.new")}>
 							<Button
 								variant="ghost"
@@ -703,6 +686,8 @@ export function ChatPane({
 						// conversation holds the project. A send without the id drops the
 						// turn; a send before the history puts the reply above it.
 						isSending={!canSend}
+						// Only a running turn in this conversation can stop; other composer locks keep Send.
+						onCancel={isSending ? onCancel : undefined}
 						onSend={(input) => {
 							// A plain message after the skip X also answers the skipped
 							// round, so the paused agent hears it.

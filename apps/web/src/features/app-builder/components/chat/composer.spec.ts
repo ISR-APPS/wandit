@@ -243,6 +243,25 @@ describe("Composer", () => {
 		).toBe(true);
 	});
 
+	it("replaces send and any tray button with Stop when onCancel is set", () => {
+		const onCancel = vi.fn();
+		renderComposer({
+			isSending: true,
+			onCancel,
+			submitOverride: {
+				label: "Choose this option",
+				disabled: false,
+				onSubmit: vi.fn(async () => true),
+			},
+		});
+		expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Choose this option" }),
+		).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+		expect(onCancel).toHaveBeenCalledOnce();
+	});
+
 	it("renders the top slot above the textarea and reports each draft change", () => {
 		const onDraftChange = vi.fn();
 		const { textarea } = renderComposer({

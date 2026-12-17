@@ -5,8 +5,9 @@
  * clone website for a web project; "@" opens it too), the Plan chip, the
  * model menu with the thinking row inside (after the first turn, a lock chip
  * with the thinking row), the context ring,
- * dictation, and send. While the tray shows, send becomes the answer button
- * of the tray. Rendered by chat-pane.tsx. Calls `onSend` with the trimmed
+ * dictation, and send. While a turn runs, a Stop icon replaces send. While the
+ * tray shows, send becomes the answer button of the tray. Rendered by
+ * chat-pane.tsx. Calls `onSend` with the trimmed
  * draft joined to the pasted texts, the uploaded files, and the tag; a send
  * that the API refuses puts them back. Uploads and pastes go through the
  * projects feature.
@@ -94,6 +95,8 @@ export type ComposerProps = {
 	onRemoveTarget: (index: number) => void;
 	/** True while a turn runs or the chat is not ready yet. Locks the textarea and the send button. */
 	isSending: boolean;
+	/** Stops the running turn, from chat-pane.tsx. When set, a Stop icon button replaces send. */
+	onCancel?: () => void;
 	/** Sends the message. Resolves false when the API admitted no turn: the text, the files, and the pasted texts then come back. */
 	onSend: (input: SendBuilderMessageInput) => Promise<boolean>;
 	/** Content at the top of the card, above the textarea: the request tray. */
@@ -163,6 +166,7 @@ export function Composer({
 	targets,
 	onRemoveTarget,
 	isSending,
+	onCancel,
 	onSend,
 	topSlot,
 	submitOverride,
@@ -563,7 +567,24 @@ export function Composer({
 							</Button>
 						</IconAction>
 					) : null}
-					{submitOverride ? (
+					{/* A running turn replaces send and any pending tray button with Stop. */}
+					{onCancel ? (
+						<IconAction key="stop" label={t("appBuilder.chat.stop")}>
+							<Button
+								type="button"
+								variant="outline"
+								size="icon-sm"
+								onClick={onCancel}
+								className="bg-card shadow-raised dark:bg-card"
+							>
+								<StopIcon
+									weight="fill"
+									className="size-3.5 text-destructive"
+									aria-hidden
+								/>
+							</Button>
+						</IconAction>
+					) : submitOverride ? (
 						<KeycapButton
 							type="button"
 							size="sm"
@@ -575,7 +596,7 @@ export function Composer({
 							<span className="truncate">{submitOverride.label}</span>
 						</KeycapButton>
 					) : (
-						<IconAction label={t("appBuilder.chat.send")}>
+						<IconAction key="send" label={t("appBuilder.chat.send")}>
 							<KeycapButton
 								type="button"
 								size="sm"
