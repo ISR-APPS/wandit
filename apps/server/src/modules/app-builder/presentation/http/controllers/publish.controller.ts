@@ -14,7 +14,9 @@ import {
 	HttpCode,
 	Inject,
 	Param,
+	Patch,
 	Post,
+	Query,
 	Req,
 	UseGuards,
 } from "@nestjs/common";
@@ -22,12 +24,17 @@ import type { AuthUser } from "@wandit/auth";
 import {
 	type AppBuild,
 	type AppPublishStatus,
+	type AppSlugAvailabilityResponse,
 	type OverridePublishGateBody,
 	overridePublishGateBodySchema,
 	type PublishAppBody,
 	publishAppBodySchema,
 	type RollbackAppBody,
 	rollbackAppBodySchema,
+	type SlugAvailabilityQuery,
+	slugAvailabilityQuerySchema,
+	type UpdateAppSlugBody,
+	updateAppSlugBodySchema,
 	uuidSchema,
 } from "@wandit/contracts";
 import type { FastifyRequest } from "fastify";
@@ -49,11 +56,13 @@ import {
 } from "../guards/redis-rate-limit.guard";
 import { V2BuilderEnabledGuard } from "../guards/v2-builder-enabled.guard";
 
-// 10 rollbacks or unpublishes per user in 10 minutes (ESTIMATE). Each one
-// uploads or deletes the user Worker, so the cap stops a script that flips
-// the live app in a loop. Each route has its own bucket.
+// 10 rollbacks, unpublishes, or slug renames per user in 10 minutes (ESTIMATE).
+// Each one changes live routing or the user Worker. Each route has its own bucket.
 const ROLLBACK_UNPUBLISH_LIMIT = 10;
 const ROLLBACK_UNPUBLISH_WINDOW_MS = 600_000;
+// 60 availability checks per user per minute (ESTIMATE) to cap subdomain enumeration.
+const SLUG_CHECK_LIMIT = 60;
+const SLUG_CHECK_WINDOW_MS = 60_000;
 
 const projectIdParam = Param("projectId", new ZodValidationPipe(uuidSchema));
 
@@ -66,7 +75,13 @@ export class PublishController {
 		@Inject(PublishService)
 		private readonly publish: Pick<
 			PublishService,
-			"overrideGate" | "publishHead" | "rollback" | "status" | "unpublish"
+			| "overrideGate"
+			| "publishHead"
+			| "rollback"
+			| "slugAvailability"
+			| "status"
+			| "unpublish"
+			| "updateSlug"
 		>,
 	) {}
 
@@ -81,6 +96,52 @@ export class PublishController {
 		return this.publish.status(
 			projectScopeFromAccess(access, user.id),
 			projectId,
+		);
+	}
+
+	// Any project viewer checks whether a subdomain prefix is free for this app.
+	@RequireProjectRole("viewer")
+	@RateLimit({
+		key: "app-publish-slug-check",
+		limit: SLUG_CHECK_LIMIT,
+		windowMs: SLUG_CHECK_WINDOW_MS,
+	})
+	@Get("slug-availability")
+	slugAvailability(
+		@projectIdParam projectId: string,
+		@Query(new ZodValidationPipe(slugAvailabilityQuerySchema))
+		query: SlugAvailabilityQuery,
+		@CurrentUser() user: AuthUser,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
+	): Promise<AppSlugAvailabilityResponse> {
+		return this.publish.slugAvailability(
+			projectScopeFromAccess(access, user.id),
+			projectId,
+			query.slug,
+		);
+	}
+
+	// Renames the live deployment subdomain; shares the same rate cap window as rollback and unpublish.
+	@RequireProjectRole("editor")
+	@RateLimit({
+		key: "app-publish-slug",
+		limit: ROLLBACK_UNPUBLISH_LIMIT,
+		windowMs: ROLLBACK_UNPUBLISH_WINDOW_MS,
+	})
+	@Patch("slug")
+	updateSlug(
+		@projectIdParam projectId: string,
+		@Body(new ZodValidationPipe(updateAppSlugBodySchema))
+		body: UpdateAppSlugBody,
+		@CurrentUser() user: AuthUser,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
+		@Req() request: Pick<FastifyRequest, "headers" | "ip">,
+	): Promise<AppPublishStatus> {
+		return this.publish.updateSlug(
+			projectScopeFromAccess(access, user.id),
+			projectId,
+			body,
+			readClientIp(request),
 		);
 	}
 

@@ -31,6 +31,7 @@ import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
+import { SlugTakenError } from "../../../sites/domain/errors/site.errors";
 import { appBuildStatusesThatMayMoveTo } from "../../domain/app-build";
 import { isUniqueViolation } from "./builder-turns.repository";
 
@@ -51,6 +52,8 @@ export type NewAppBuild = {
 	commitSha: string;
 	/** Set on a rollback: the build whose stored output goes up again. */
 	sourceBuildId: string | null;
+	/** Optional subdomain prefix for this publish attempt; null keeps the live slug or derives one. */
+	requestedSlug: string | null;
 	/** Client uuid of the request. Unique per project. */
 	requestKey: string;
 	/** True on an owner "Publish anyway" attempt: overridable findings do not block it. */
@@ -310,6 +313,52 @@ export class AppPublishRepository {
 			)
 			.limit(1);
 		return row ?? null;
+	}
+
+	/**
+	 * Renames the active app deployment slug with compare-and-set on id and current slug.
+	 * Blocks when a live build exists unless `requireNoLiveBuild` is false, and throws `SlugTakenError` on collision.
+	 */
+	async updateActiveDeploymentSlug(input: {
+		projectId: string;
+		/** Active deployment id read before the rename. */
+		expectedId: string;
+		/** Active slug read before the rename. */
+		expectedSlug: string;
+		/** New lowercase DNS label for the active deployment. */
+		slug: string;
+		/** Defaults to true; set false when reverting inside a running task or after KV failure. */
+		requireNoLiveBuild?: boolean;
+	}): Promise<AppDeploymentRow | null> {
+		const predicates = [
+			eq(deployments.id, input.expectedId),
+			eq(deployments.projectId, input.projectId),
+			eq(deployments.kind, "app"),
+			eq(deployments.status, "active"),
+			eq(deployments.slug, input.expectedSlug),
+		];
+		if (input.requireNoLiveBuild !== false) {
+			// Race guard: stop the rename if a publish started after the pre-check.
+			predicates.push(
+				sql`not exists (select 1 from ${appBuilds} where ${and(
+					eq(appBuilds.projectId, input.projectId),
+					inArray(appBuilds.status, [...liveAppBuildStatuses]),
+				)})`,
+			);
+		}
+		try {
+			const [row] = await this.db
+				.update(deployments)
+				.set({ slug: input.slug })
+				.where(and(...predicates))
+				.returning();
+			return row ?? null;
+		} catch (error) {
+			if (isUniqueViolation(error)) {
+				throw new SlugTakenError(input.slug);
+			}
+			throw error;
+		}
 	}
 
 	/** One app deployment of the project, or null for a page row or another project. */

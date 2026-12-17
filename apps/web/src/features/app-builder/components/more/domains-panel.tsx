@@ -128,7 +128,7 @@ export function DomainsPanel({ projectId, access }: DomainsPanelProps) {
 						!isPublishRunning(publishStatus.data)
 					}
 					// A new key per click, like the Publish button of the top bar.
-					onPublish={() => publish.mutate(crypto.randomUUID())}
+					onPublish={() => publish.mutate({ requestKey: crypto.randomUUID() })}
 				/>
 			) : null}
 		</>

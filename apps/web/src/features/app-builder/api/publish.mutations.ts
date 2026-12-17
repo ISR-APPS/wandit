@@ -1,13 +1,18 @@
 /**
- * Mutations of the web app publish (WANDIT-178): publish, roll back,
- * "Publish anyway" (WANDIT-190), and unpublish. Each writes its answer into
- * the status key, so the poll of publish.queries.ts starts or stops at once.
- * Called by the web body of components/shell/publish-popover.tsx. The last
- * parameter of each hook is the service, so a spec injects a fake.
+ * Mutations of the web app publish (WANDIT-178): publish, rename subdomain,
+ * roll back, "Publish anyway" (WANDIT-190), and unpublish. Each writes its
+ * answer into the status key, so the poll of publish.queries.ts starts or
+ * stops at once. Called by publish-popover.tsx and domains-panel.tsx. The
+ * last parameter of each hook is the service, so a spec injects a fake.
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { AppBuild, AppPublishStatus } from "@wandit/contracts";
+import type {
+	AppBuild,
+	AppPublishStatus,
+	PublishAppBody,
+	UpdateAppSlugBody,
+} from "@wandit/contracts";
 import { toast } from "sonner";
 
 import { isInsufficientCreditsApiError } from "@/features/projects";
@@ -19,6 +24,7 @@ import {
 	publishApp,
 	rollbackApp,
 	unpublishApp,
+	updateAppPublishSlug,
 } from "./publish.services";
 
 /**
@@ -65,14 +71,38 @@ function useQueueBuild<TInput>(
 	});
 }
 
-/** Publishes the saved head. `mutate` takes the request key: pass a new `crypto.randomUUID()` per click. */
+/** Publishes the saved head. `mutate` takes a new request key per click and an optional slug. */
 export function usePublishApp(
 	projectId: string,
 	publish: typeof publishApp = publishApp,
 ) {
-	return useQueueBuild(projectId, "publish", (requestKey: string) =>
-		publish(projectId, requestKey),
+	return useQueueBuild(projectId, "publish", (input: PublishAppBody) =>
+		publish(projectId, input),
 	);
+}
+
+/** Renames the live subdomain. Writes the returned status and refreshes the project. */
+export function useUpdateAppPublishSlug(
+	projectId: string,
+	updateSlug: typeof updateAppPublishSlug = updateAppPublishSlug,
+) {
+	const queryClient = useQueryClient();
+	const key = appPublishKeys.status(projectId);
+	return useMutation({
+		mutationKey: [...key, "slug"],
+		mutationFn: (input: UpdateAppSlugBody) => updateSlug(projectId, input),
+		onSuccess: (status) => {
+			queryClient.setQueryData(key, status);
+			// The live address changed, so project surfaces refresh too.
+			void queryClient.invalidateQueries({
+				queryKey: appBuilderKeys.project(projectId),
+			});
+		},
+		onError: (error) => {
+			toast.error(getApiErrorMessage(error));
+			void queryClient.invalidateQueries({ queryKey: key });
+		},
+	});
 }
 
 /** Puts an earlier deployment live again. `mutate` takes its id; the hook adds a new request key. */

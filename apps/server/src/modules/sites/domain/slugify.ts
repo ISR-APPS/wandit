@@ -129,3 +129,28 @@ export function slugForRequest(
 
 	return withSlugSuffix(slug, suffix);
 }
+
+/**
+ * Resolves a caller-chosen slug for this environment, or returns null when reserved.
+ * Checks production `-stg` exclusion, reserved labels, and the staging base before `-stg`.
+ */
+export function resolveUsableRequestSlug(
+	slug: string,
+	suffix: SlugSuffix,
+): string | null {
+	const publishSlug = slugForRequest(slug, suffix);
+	if (publishSlug === null) {
+		return null;
+	}
+	// Check raw input, suffixed slug, and the staging base so `admin-stg` and truncated `-template-stg` stay blocked.
+	if (
+		isReservedSlug(slug) ||
+		isReservedSlug(publishSlug) ||
+		(suffix !== undefined &&
+			publishSlug.endsWith(suffix) &&
+			isReservedSlug(publishSlug.slice(0, -suffix.length)))
+	) {
+		return null;
+	}
+	return publishSlug;
+}

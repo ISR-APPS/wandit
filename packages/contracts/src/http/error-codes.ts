@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+/** Machine error codes returned in `error.code`. The web maps each code in `errors.codes`. */
 export const apiErrorCodes = [
 	"AUTH_FAILURE",
 	"NETWORK_ERROR",
@@ -107,6 +108,14 @@ export const apiErrorCodes = [
 	"DESKTOP_TEMPLATE_UNAVAILABLE",
 	// 403 on publish, rollback, a desktop build, or a desktop release while staff suspend the app (WANDIT-181).
 	"PROJECT_SUSPENDED",
+	// 409 on publish or slug rename when another live site already uses the slug.
+	"SLUG_TAKEN",
+	// 409 on publish or slug rename when the slug is on the reserved infrastructure list.
+	"SLUG_RESERVED",
+	// 422 on publish or slug rename when the phishing filter blocks the slug.
+	"SLUG_BLOCKED",
+	// 409 on PATCH /api/v2/projects/:id/publish/slug when the project has no live deployment.
+	"PUBLISH_NOT_LIVE",
 	"WRITE_NEEDS_CONFIRM",
 	"INVALID_IDENTIFIER",
 	"QUERY_FAILED",

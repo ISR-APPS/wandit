@@ -3,6 +3,7 @@ import type { appBuilds } from "@wandit/db/schema/app-builds";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Database } from "../../../../infrastructure/database/database.constants";
+import { SlugTakenError } from "../../../sites/domain/errors/site.errors";
 import {
 	type AppBuildRow,
 	AppPublishRepository,
@@ -39,6 +40,7 @@ const ROW: AppBuildRow = {
 	id: BUILD_ID,
 	organizationId: null,
 	projectId: PROJECT_ID,
+	requestedSlug: null,
 	requestKey: REQUEST_KEY,
 	sourceBuildId: null,
 	status: "queued",
@@ -53,6 +55,7 @@ const NEW_BUILD: NewAppBuild = {
 	gateOverride: false,
 	organizationId: null,
 	projectId: PROJECT_ID,
+	requestedSlug: null,
 	requestKey: REQUEST_KEY,
 	sourceBuildId: null,
 	userId: "user-1",
@@ -68,6 +71,7 @@ function fakeDb(options: {
 	insertError?: Error;
 	selected?: AppBuildRow[];
 	updated?: { id: string }[];
+	updateError?: Error;
 }) {
 	const values = vi.fn((_row: AppBuildInsert) => ({
 		returning: async () => {
@@ -83,7 +87,12 @@ function fakeDb(options: {
 		limit,
 		orderBy,
 	}));
-	const returning = vi.fn(async () => options.updated ?? []);
+	const returning = vi.fn(async () => {
+		if (options.updateError) {
+			throw options.updateError;
+		}
+		return options.updated ?? [];
+	});
 	const updateWhere = vi.fn((_predicate: SQL | undefined) => ({ returning }));
 	const set = vi.fn((_columns: Partial<AppBuildInsert>) => ({
 		where: updateWhere,
@@ -270,5 +279,65 @@ describe("AppPublishRepository writes", () => {
 			"uploading",
 			cutoff.toISOString(),
 		]);
+	});
+
+	it("updates the active app deployment with CAS and live-build guard, and maps 23505 to SlugTakenError", async () => {
+		const { repository, set, updateWhere } = fakeDb({
+			updated: [{ id: "deployment-1" }],
+		});
+
+		const updated = await repository.updateActiveDeploymentSlug({
+			expectedId: "deployment-1",
+			expectedSlug: "old-shop",
+			projectId: PROJECT_ID,
+			slug: "my-shop",
+		});
+		expect(updated).toEqual({ id: "deployment-1" });
+		expect(set).toHaveBeenCalledWith({ slug: "my-shop" });
+		const guarded = compile(updateWhere.mock.calls[0]?.[0]);
+		expect(guarded.sql).toBe(
+			'("deployments"."id" = $1 and "deployments"."project_id" = $2 and "deployments"."kind" = $3 and "deployments"."status" = $4 and "deployments"."slug" = $5 and not exists (select 1 from "app_builds" where ("app_builds"."project_id" = $6 and "app_builds"."status" in ($7, $8, $9))))',
+		);
+		expect(guarded.params).toEqual([
+			"deployment-1",
+			PROJECT_ID,
+			"app",
+			"active",
+			"old-shop",
+			PROJECT_ID,
+			"queued",
+			"building",
+			"uploading",
+		]);
+
+		// Reverting inside a running task or after KV failure omits the live-build guard.
+		await repository.updateActiveDeploymentSlug({
+			expectedId: "deployment-1",
+			expectedSlug: "my-shop",
+			projectId: PROJECT_ID,
+			requireNoLiveBuild: false,
+			slug: "old-shop",
+		});
+		const unguarded = compile(updateWhere.mock.calls[1]?.[0]);
+		expect(unguarded.sql).toBe(
+			'("deployments"."id" = $1 and "deployments"."project_id" = $2 and "deployments"."kind" = $3 and "deployments"."status" = $4 and "deployments"."slug" = $5)',
+		);
+		expect(unguarded.params).toEqual([
+			"deployment-1",
+			PROJECT_ID,
+			"app",
+			"active",
+			"my-shop",
+		]);
+
+		const conflict = fakeDb({ updateError: UNIQUE_VIOLATION });
+		await expect(
+			conflict.repository.updateActiveDeploymentSlug({
+				expectedId: "deployment-1",
+				expectedSlug: "old-shop",
+				projectId: PROJECT_ID,
+				slug: "taken-slug",
+			}),
+		).rejects.toBeInstanceOf(SlugTakenError);
 	});
 });
