@@ -28,6 +28,23 @@
 		"submit": "Send",
 		"submitting": "Sending…",
 		"success": "Thank you. We received your feedback.",
-		"error": "We could not send your feedback. Please try again."
+		"error": "We could not send your feedback. Please try again.",
+		"replyReport": {
+			"open": "Report a problem",
+			"title": "Report a problem",
+			"contextWithTime": "Reporting on this AI reply · {time}. We attach the technical details automatically.",
+			"context": "Reporting on this AI reply. We attach the technical details automatically.",
+			"question": "What went wrong?",
+			"placeholder": "e.g. The contact form says it sent but I never get the message...",
+			"uploadPrompt": "Drag a screenshot here, paste, or click to upload",
+			"removeScreenshot": "Remove screenshot",
+			"invalidScreenshot": "Please upload a PNG, JPEG, or WebP image under 10 MB.",
+			"cancel": "Cancel",
+			"submit": "Send report",
+			"submitting": "Sending…",
+			"success": "Report sent. Thank you for helping us improve Wandit.",
+			"todayAt": "Today {time}",
+			"yesterdayAt": "Yesterday {time}"
+		}
 	}
 }

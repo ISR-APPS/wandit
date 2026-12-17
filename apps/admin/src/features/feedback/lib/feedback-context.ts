@@ -1,3 +1,8 @@
+/**
+ * Pure formatters for feedback submission context in the Admin detail panel.
+ * `feedback-detail.tsx` calls these helpers to label URLs, browsers, viewports, and activities.
+ * Uses only standard URL and string parsing with no network calls.
+ */
 import type {
 	AdminFeedbackActivity,
 	AdminFeedbackSummary,
@@ -117,6 +122,10 @@ export function pageLabelFromUrl(pageUrl: string): string {
 
 	if (normalizedPathname.startsWith("/p/")) {
 		return "Workspace";
+	}
+
+	if (normalizedPathname.startsWith("/app/")) {
+		return "App builder";
 	}
 
 	if (normalizedPathname === "/dashboard") {

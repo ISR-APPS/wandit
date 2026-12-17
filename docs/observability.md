@@ -102,6 +102,7 @@ The API's LLM proxy sends one Langfuse generation for each model call of a build
 
 - One trace per turn. The trace id is `builder_turns.id` without dashes. Search for it in Tracing.
 - One session per chat (`chatId`). An older run token uses the project id.
+- **Per-reply bug reports (`user_report` score):** When a user clicks the bug icon under a V2 AI reply and submits a report, `FeedbackService` verifies project access, saves `message_id` and `turn_id` on `feedback`, and posts a numeric `user_report = 0` score (id `feedback-<feedbackId>`) to `<LANGFUSE_BASE_URL>/api/public/scores` for that trace. Set `VITE_LANGFUSE_PROJECT_URL` (e.g. `https://cloud.langfuse.com/project/<projectId>`) on the Railway **admin** service so Admin `/feedback` details link straight to the Langfuse trace.
 - Not sent: `count_tokens`, and the calls the proxy refuses (bad token, model denied, rate limit, caps). The `llm_proxy_requests` row keeps them.
 - **No keys = off.** No network call, no log. This is the same contract as Sentry and PostHog.
 - A failed export logs one warn with the turn id, the run id, and the status. It never logs the payload or the keys. A streamed or JSON answer never waits for Langfuse. On a failed upstream fetch, the export can delay the 502 by a few ms.

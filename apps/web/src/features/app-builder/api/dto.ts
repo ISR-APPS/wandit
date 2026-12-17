@@ -246,18 +246,29 @@ export type BuilderDataParts = {
 	"follow-ups": { followUps: string[] };
 };
 
+/** Optional attribution metadata carried on hydrated and live builder messages. */
+export type BuilderMessageMetadata = {
+	/** ISO timestamp from `messages.created_at` for hydrated rows; absent on live turns. */
+	createdAt?: string;
+	/** V2 `builder_turns.id` UUID extracted from the live `data-turn-created` frame. */
+	turnId?: string;
+};
+
 /** One chat message in the AI SDK shape, as lib/turn-parts.ts maps it from a `TurnMessage`. */
-export type BuilderMessage = UIMessage<never, BuilderDataParts>;
+export type BuilderMessage = UIMessage<
+	BuilderMessageMetadata,
+	BuilderDataParts
+>;
 
 /** A message part of the builder. Same union the AI SDK gives for BuilderMessage. */
 export type BuilderMessagePart = BuilderMessage["parts"][number];
 
 /**
- * The real V2 message shape: no metadata, and the `data-*` parts the turn
+ * The real V2 message shape: optional attribution metadata, and the `data-*` parts the turn
  * stream sends (contracts `v2/turns.ts`). The cards stay on `BuilderMessage`;
  * `lib/turn-parts.ts` maps `TurnMessage` to it.
  */
-export type TurnMessage = UIMessage<never, TurnDataParts>;
+export type TurnMessage = UIMessage<BuilderMessageMetadata, TurnDataParts>;
 
 /** One part of a real V2 message: text, file, reasoning, or a `data-*` card. */
 export type TurnMessagePart = TurnMessage["parts"][number];

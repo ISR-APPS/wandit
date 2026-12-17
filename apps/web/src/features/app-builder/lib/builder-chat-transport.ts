@@ -368,6 +368,13 @@ export function hydrateTurnMessages(
 			// `type`; the text, file, and tool parts keep the writer's word.
 			return [part as TurnMessage["parts"][number]];
 		});
-		return [{ id: row.id, role: row.role, parts }];
+		return [
+			{
+				id: row.id,
+				role: row.role,
+				parts,
+				metadata: { createdAt: row.createdAt },
+			},
+		];
 	});
 }

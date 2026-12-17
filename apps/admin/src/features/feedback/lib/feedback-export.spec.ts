@@ -25,6 +25,8 @@ function makeFeedback(overrides: Partial<FeedbackItem> = {}): FeedbackItem {
 		},
 		context: {
 			chatId: null,
+			messageId: null,
+			turnId: null,
 			authSessionId: "session-1",
 			pageUrl: "https://app.example.com/dashboard",
 			replayUrl: null,

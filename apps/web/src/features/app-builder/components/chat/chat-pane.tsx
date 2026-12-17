@@ -31,7 +31,7 @@
  * panel. The page gives the pane a new React key for each conversation.
  * The draft, the files, the tray, and the scroll state then start again.
  * Renders chat-switcher.tsx, chat-message.tsx, working-row.tsx, composer.tsx,
- * chat-cost-line.tsx, github-update-banner.tsx, and the request tray.
+ * chat-cost-line.tsx, github-update-banner.tsx, ReplyReportDialog, and the request tray.
  */
 
 import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
@@ -61,6 +61,7 @@ import { useRef, useState } from "react";
 
 import { Spark } from "@/components/logo";
 import { OutOfCreditsBanner, useOutOfCredits } from "@/features/credits";
+import { ReplyReportDialog, type ReplyReportTarget } from "@/features/feedback";
 import { useTranslation } from "@/lib/i18n";
 import type { SendBuilderMessageInput } from "../../api/app-builder.services";
 import type { BuilderMessage } from "../../api/dto";
@@ -265,6 +266,9 @@ export function ChatPane({
 	const listRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const [draft, setDraft] = useState("");
+	const [reportTarget, setReportTarget] = useState<ReplyReportTarget | null>(
+		null,
+	);
 	// Product rule: in production the live reply shows only as the status line.
 	// The developer view renders it as it streams, with every step.
 	const shownMessages = isDeveloperView
@@ -544,6 +548,17 @@ export function ChatPane({
 									? (text) => void onSend({ text, files: [] })
 									: undefined
 							}
+							onReportProblem={
+								message.role === "assistant" && message.id !== liveMessageId
+									? (target) =>
+											setReportTarget({
+												...target,
+												...(openChatId !== undefined
+													? { chatId: openChatId }
+													: {}),
+											})
+									: undefined
+							}
 						/>
 					))}
 					{isSending ? (
@@ -733,6 +748,15 @@ export function ChatPane({
 					</div>
 				) : null}
 			</div>
+			<ReplyReportDialog
+				open={reportTarget !== null}
+				onOpenChange={(next) => {
+					if (!next) {
+						setReportTarget(null);
+					}
+				}}
+				target={reportTarget}
+			/>
 		</div>
 	);
 }

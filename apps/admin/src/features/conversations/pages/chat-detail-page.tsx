@@ -1,3 +1,8 @@
+/**
+ * Admin conversation inspector page showing metrics, transcript, and AI usage.
+ * Rendered by `routes/_dashboard/chats.$chatId.tsx` with `chatId` and optional `targetMessageId`.
+ * Queries conversation detail, messages, and AI calls through `conversations.queries.ts`.
+ */
 import { Link } from "@tanstack/react-router";
 import {
 	AlertCircleIcon,
@@ -65,7 +70,16 @@ const METRIC_SKELETON_KEYS = [
 	"recorded-cost",
 ] as const;
 
-export function ChatDetailPage({ chatId }: { chatId: string }) {
+/** Conversation inspector page for one chat, optionally focusing a reported message. */
+export function ChatDetailPage({
+	chatId,
+	targetMessageId,
+}: {
+	/** Conversation UUID from the `/chats/$chatId` route param. */
+	chatId: string;
+	/** Optional `messages.id` from `?messageId=` to scroll into view and highlight. */
+	targetMessageId?: string;
+}) {
 	const [messagesPage, setMessagesPage] = useState(1);
 	const [callsPage, setCallsPage] = useState(1);
 	const [activeTab, setActiveTab] = useState<"transcript" | "usage">(
@@ -312,6 +326,7 @@ export function ChatDetailPage({ chatId }: { chatId: string }) {
 										messagesQuery.isFetching || inlineCallsQuery.isFetching
 									}
 									failureJumpRequest={failureJumpRequest}
+									targetMessageId={targetMessageId}
 								/>
 							)}
 						</CardContent>
