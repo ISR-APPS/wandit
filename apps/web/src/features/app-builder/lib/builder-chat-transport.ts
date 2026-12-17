@@ -16,7 +16,6 @@ import {
 	createTurnResponseSchema,
 	securityFixTargetSchema,
 	turnApprovalAnswerSchema,
-	turnAssistantMessageMetadataSchema,
 	turnDataPartSchema,
 	turnQuestionAnswerSchema,
 	turnSecretAnswerSchema,
@@ -343,9 +342,8 @@ function resumeAfterCut(
 
 /**
  * Rebuilds live messages from persisted chat rows. Drops `system` rows and
- * rows with no parts. A V2 assistant row gets its usage back as a
- * `data-turn-usage` part. The receipt line then keeps its tokens and credits
- * after a reload. A V1 row or an old row parses to nothing and stays as is.
+ * rows with no parts. The history has no turn usage, so a reloaded reply
+ * shows no receipt line.
  */
 export function hydrateTurnMessages(
 	rows: readonly ChatMessage[],
@@ -370,18 +368,6 @@ export function hydrateTurnMessages(
 			// `type`; the text, file, and tool parts keep the writer's word.
 			return [part as TurnMessage["parts"][number]];
 		});
-		if (row.role === "assistant") {
-			const metadata = turnAssistantMessageMetadataSchema.safeParse(
-				row.metadata,
-			);
-			if (metadata.success) {
-				parts.push({
-					type: "data-turn-usage",
-					id: "turn-usage",
-					data: metadata.data.usage,
-				});
-			}
-		}
 		return [
 			{
 				id: row.id,

@@ -1,4 +1,4 @@
-import type { MessagePart } from "@wandit/contracts";
+import type { ChatMessage, MessagePart } from "@wandit/contracts";
 import type { UIMessageChunk } from "ai";
 import { describe, expect, it } from "vitest";
 
@@ -6,6 +6,8 @@ import {
 	createInternalToolChunkFilter,
 	filterInternalMessageParts,
 	toChatHistoryPage,
+	toTurnContextFill,
+	toV2HistoryMessage,
 } from "./chat-history";
 
 const LIMIT = 3;
@@ -165,6 +167,58 @@ describe("createInternalToolChunkFilter", () => {
 		expect(filter(outputChunk)).toEqual([outputChunk]);
 		expect(screenshotRead.flatMap(filter)).toEqual(screenshotRead);
 	});
+
+	// Product rule: the browser gets no token counts, also not in the compaction output.
+	it("keeps only the trigger in the output of a compaction call", () => {
+		const filter = createInternalToolChunkFilter();
+		const chunks: UIMessageChunk[] = [
+			{
+				dynamic: true,
+				toolCallId: "compact-1",
+				toolName: "compaction",
+				type: "tool-input-start",
+			},
+			{
+				dynamic: true,
+				input: {},
+				toolCallId: "compact-1",
+				toolName: "compaction",
+				type: "tool-input-available",
+			},
+			{
+				dynamic: true,
+				output: {
+					summary: "The user builds a shop.",
+					tokensAfter: 42_000,
+					tokensBefore: 301_000,
+					trigger: "auto",
+				},
+				toolCallId: "compact-1",
+				type: "tool-output-available",
+			},
+		];
+
+		expect(chunks.flatMap(filter).at(-1)).toEqual({
+			dynamic: true,
+			output: { trigger: "auto" },
+			toolCallId: "compact-1",
+			type: "tool-output-available",
+		});
+	});
+});
+
+describe("toTurnContextFill", () => {
+	// Zack's rule: on the 300,000 point the warning starts at 250,000.
+	it.each([
+		{ tokens: 249_999, percent: 83, nearLimit: false },
+		{ tokens: 250_000, percent: 83, nearLimit: true },
+		{ tokens: 320_000, percent: 100, nearLimit: true },
+	])("converts $tokens of 300,000 tokens", ({ tokens, percent, nearLimit }) => {
+		expect(toTurnContextFill({ compactAtTokens: 300_000, tokens })).toEqual({
+			nearLimit,
+			percent,
+		});
+	});
 });
 
 describe("filterInternalMessageParts", () => {
@@ -229,7 +283,7 @@ describe("filterInternalMessageParts", () => {
 		]);
 	});
 
-	it("strips modelId from stored data-turn-done receipts and providerLabel from data-turn-error parts", () => {
+	it("drops the receipt of stored data-turn-done parts and providerLabel from data-turn-error parts", () => {
 		const parts: MessagePart[] = [
 			{
 				data: {
@@ -260,16 +314,7 @@ describe("filterInternalMessageParts", () => {
 
 		expect(filterInternalMessageParts(parts)).toEqual([
 			{
-				data: {
-					receipt: {
-						cacheReadTokens: 10,
-						cacheWriteTokens: 0,
-						credits: 5,
-						inputTokens: 100,
-						outputTokens: 50,
-					},
-					status: "succeeded",
-				},
+				data: { status: "succeeded" },
 				id: "turn-done",
 				type: "data-turn-done",
 			},
@@ -283,5 +328,62 @@ describe("filterInternalMessageParts", () => {
 				type: "data-turn-error",
 			},
 		]);
+	});
+
+	it("removes the token counts of old stored context and compaction parts", () => {
+		const parts: MessagePart[] = [
+			{
+				data: { compactAtTokens: 300_000, tokens: 260_000 },
+				id: "context-turn-1",
+				type: "data-turn-context",
+			},
+			{
+				data: { nearLimit: false, percent: 12 },
+				id: "context-turn-2",
+				type: "data-turn-context",
+			},
+			{
+				input: {},
+				output: { summary: "…", tokensAfter: 4_000, trigger: "manual" },
+				state: "output-available",
+				toolCallId: "compact-1",
+				toolName: "compaction",
+				type: "dynamic-tool",
+			},
+		];
+
+		expect(filterInternalMessageParts(parts)).toEqual([
+			{
+				data: { nearLimit: true, percent: 87 },
+				id: "context-turn-1",
+				type: "data-turn-context",
+			},
+			parts[1],
+			{ ...parts[2], output: { trigger: "manual" } },
+		]);
+	});
+});
+
+describe("toV2HistoryMessage", () => {
+	// The usage of each row holds the tokens and credits; a sum would give the cost of the chat.
+	it("drops the usage from the metadata and keeps the other fields", () => {
+		const message: ChatMessage = {
+			chatId: "11111111-1111-4111-8111-111111111111",
+			createdAt: "2026-12-17T10:00:00.000Z",
+			id: "a1",
+			metadata: {
+				harness: "claude_code",
+				outputCommitSha: "sha-1",
+				usage: { credits: 250, inputTokens: 1_400, outputTokens: 500 },
+			},
+			parts: [{ text: "Done.", type: "text" }],
+			role: "assistant",
+			seq: 4,
+		};
+
+		expect(toV2HistoryMessage(message)).toEqual({
+			...message,
+			metadata: { harness: "claude_code", outputCommitSha: "sha-1" },
+		});
 	});
 });

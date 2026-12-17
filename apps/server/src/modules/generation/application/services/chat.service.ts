@@ -2,6 +2,7 @@
  * Read service for the chat routes of `ChatsController`.
  * It checks chat access and reads messages, usage, and the busy state.
  * It reads `ChatsRepository`, the Redis busy flag, and the V2 turns repository.
+ * V2 turn rows get the V2 history filter, which hides internal parts and token counts.
  * It does not save messages, check credits, or enqueue jobs.
  */
 
@@ -13,6 +14,7 @@ import type {
 	ChatMessagesResponse,
 	ChatUsageResponse,
 } from "@wandit/contracts";
+import { toV2HistoryMessage } from "../../../app-builder/domain/chat-history";
 // Resolved lazily through ModuleRef to avoid a circular module edge with AppBuilderModule.
 import { BuilderTurnsRepository } from "../../../app-builder/infrastructure/persistence/builder-turns.repository";
 import {
@@ -89,7 +91,13 @@ export class ChatService {
 
 		return {
 			generationActive: activeJobId !== null,
-			messages: visible.map(mapMessageRow),
+			// Security: a V2 turn row gets the same filter as the V2 history route.
+			// It hides internal tool parts and token counts. V1 rows keep their usage.
+			messages: visible.map((message) =>
+				message.turnId === null
+					? mapMessageRow(message)
+					: toV2HistoryMessage(mapMessageRow(message)),
+			),
 		};
 	}
 

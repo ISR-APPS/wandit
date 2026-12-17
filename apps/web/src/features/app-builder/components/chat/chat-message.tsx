@@ -37,7 +37,6 @@ import {
 	type TurnErrorData,
 } from "@wandit/contracts";
 import { findStarterTemplate } from "@wandit/contracts/v2/starter-template-catalog";
-import { env } from "@wandit/env/web";
 import { Button } from "@wandit/ui/components/button";
 import { cn } from "@wandit/ui/lib/utils";
 import type { FileUIPart } from "ai";
@@ -45,7 +44,7 @@ import { useState } from "react";
 import { Streamdown } from "streamdown";
 
 import { Spark } from "@/components/logo";
-import { formatNumber, useTranslation } from "@/lib/i18n";
+import { useTranslation } from "@/lib/i18n";
 import type {
 	BuilderDataParts,
 	BuilderMessage,
@@ -71,14 +70,6 @@ import { SecurityReportCard } from "./security-report-card";
 import { StepRow } from "./step-row";
 import { TargetChip } from "./target-chip";
 import { ThoughtRow } from "./thought-row";
-
-// The cache counts are for the team, so production users never see them.
-// Production builds strip this branch at compile time.
-const showsCacheTokens =
-	!__IS_PRODUCTION_BUILD__ &&
-	(env.VITE_SENTRY_ENVIRONMENT === "preview" ||
-		env.VITE_SENTRY_ENVIRONMENT === "development" ||
-		(env.VITE_SENTRY_ENVIRONMENT === undefined && import.meta.env.DEV));
 
 // About 24 lines in the bubble. A shorter message shows in full, as before.
 const USER_TEXT_FOLD_MIN_LENGTH = 1_200;
@@ -441,7 +432,7 @@ function MessagePartView({
 	/** The `data-sources` pages of the reply; empty when it made no web search. */
 	sources: BuilderSource[];
 }) {
-	const { t, locale } = useTranslation();
+	const { t } = useTranslation();
 	switch (part.type) {
 		case "text":
 		case "data-note":
@@ -637,7 +628,6 @@ function MessagePartView({
 				</p>
 			);
 		case "data-compaction": {
-			const { tokensBefore, tokensAfter } = part.data;
 			return (
 				<div className="flex items-center gap-3 font-grotesk text-[12px] text-night/50 dark:text-foreground/50">
 					<span
@@ -648,18 +638,7 @@ function MessagePartView({
 						<span className="font-medium text-night/65 dark:text-foreground/65">
 							{t("appBuilder.chat.compaction.title")}
 						</span>
-						<span>
-							{t("appBuilder.chat.compaction.detail")}
-							{/* Product rule: hide raw token counts in production builds. */}
-							{!__IS_PRODUCTION_BUILD__ &&
-							tokensBefore !== undefined &&
-							tokensAfter !== undefined
-								? ` · ${t("appBuilder.chat.compaction.tokens", {
-										before: formatNumber(tokensBefore, locale),
-										after: formatNumber(tokensAfter, locale),
-									})}`
-								: null}
-						</span>
+						<span>{t("appBuilder.chat.compaction.detail")}</span>
 					</p>
 					<span
 						aria-hidden
@@ -724,16 +703,16 @@ function turnErrorText(error: TurnErrorData, t: Translate): string {
 }
 
 /**
- * The cost of one turn in the reply footer: the credits and the tokens.
- * Outside production it also shows the cache counts.
+ * The cost of one turn in the reply footer, in credits. Product rule: no
+ * token count and no model name, so the chat keeps the usage private.
  */
 function ReceiptLine({
 	receipt,
 }: {
-	/** Usage of the turn, from its `data-receipt` part: whole credits and token counts. */
+	/** Cost of the turn, from its `data-receipt` part, in whole credits. */
 	receipt: BuilderDataParts["receipt"];
 }) {
-	const { t, locale } = useTranslation();
+	const { t } = useTranslation();
 	return (
 		<p className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs tabular-nums">
 			<LightningIcon
@@ -741,24 +720,7 @@ function ReceiptLine({
 				className="size-3 shrink-0 text-ember dark:text-spark"
 				aria-hidden
 			/>
-			{t("appBuilder.chat.receipt", {
-				credits: t("appBuilder.chat.estimate", {
-					count: receipt.credits,
-				}),
-				tokens: formatNumber(
-					receipt.inputTokens + receipt.outputTokens,
-					locale,
-				),
-			})}
-			{/* The input count leaves out the cached prompt tokens, so they show on their own. */}
-			{showsCacheTokens &&
-			receipt.cacheReadTokens + receipt.cacheWriteTokens > 0
-				? ` · ${t("appBuilder.chat.receiptCache", {
-						read: formatNumber(receipt.cacheReadTokens, locale),
-						write: formatNumber(receipt.cacheWriteTokens, locale),
-					})}`
-				: null}
-			{/* Product rule: the receipt shows no model name, so a screen recording of the chat keeps the model private. */}
+			{t("appBuilder.chat.estimate", { count: receipt.credits })}
 		</p>
 	);
 }

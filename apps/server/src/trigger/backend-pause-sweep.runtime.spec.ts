@@ -227,7 +227,8 @@ function setup(
 				}
 				return write("markErrorProjectStopped", projectId);
 			},
-			markPaused: (projectId) => write("markPaused", projectId),
+			markPaused: (projectId, reason) =>
+				write(`markPaused(${reason})`, projectId),
 			markRestoreFailed: (projectId) => write("markRestoreFailed", projectId),
 			markRestoreTimedOut: (projectId) =>
 				write("markRestoreTimedOut", projectId),
@@ -308,7 +309,7 @@ describe("runBackendPauseSweep", () => {
 			skipped: null,
 		});
 		expect(world.calls).toEqual([{ method: "pause", ref: "ref-1" }]);
-		expect(world.writes).toEqual(["markPaused:project-1"]);
+		expect(world.writes).toEqual(["markPaused(idle):project-1"]);
 		expect(world.audits).toEqual([
 			{
 				action: "backend.paused",
@@ -360,7 +361,9 @@ describe("runBackendPauseSweep", () => {
 			paused ? [{ method: "pause", ref: "ref-1" }] : [],
 		);
 		expect(world.writes).toEqual(
-			paused ? ["markPaused:project-1", "advanceHostingCursor:project-1"] : [],
+			paused
+				? ["markPaused(no_credits):project-1", "advanceHostingCursor:project-1"]
+				: [],
 		);
 		// One closing event bills the hour between the cursor and the pause.
 		expect(
@@ -413,7 +416,7 @@ describe("runBackendPauseSweep", () => {
 		const result = await runBackendPauseSweep(world.deps);
 
 		expect(result.paused).toBe(1);
-		expect(world.writes).toEqual(["markPaused:project-2"]);
+		expect(world.writes).toEqual(["markPaused(idle):project-2"]);
 	});
 
 	it("pauses at most the batch cap and logs what is left", async () => {
@@ -447,7 +450,7 @@ describe("runBackendPauseSweep", () => {
 
 		expect(result.pauseFailed).toBe(1);
 		expect(result.paused).toBe(1);
-		expect(world.writes).toEqual(["markPaused:project-2"]);
+		expect(world.writes).toEqual(["markPaused(idle):project-2"]);
 		expect(world.lines).toContainEqual({
 			fields: { error: "supabase down", projectId: "project-1", ref: "ref-1" },
 			level: "warn",
@@ -469,7 +472,7 @@ describe("runBackendPauseSweep", () => {
 			{ method: "pause", ref: "ref-1" },
 			{ method: "get", ref: "ref-1" },
 		]);
-		expect(world.writes).toEqual(["markPaused:project-1"]);
+		expect(world.writes).toEqual(["markPaused(idle):project-1"]);
 	});
 
 	it("counts a failed pause when the status read after it fails too", async () => {
@@ -889,7 +892,7 @@ describe("runBackendPauseSweep", () => {
 
 		expect(result.skipped).toBeNull();
 		expect(world.calls).toEqual([{ method: "pause", ref: "ref-1" }]);
-		expect(world.writes).toEqual(["markPaused:project-1"]);
+		expect(world.writes).toEqual(["markPaused(idle):project-1"]);
 		expect(world.recordPostpaidUsage).not.toHaveBeenCalled();
 		expect(world.secretsDeleted).toEqual([]);
 	});

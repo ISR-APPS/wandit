@@ -23,6 +23,7 @@ import type {
 	TurnApprovalData,
 	TurnAssistantMessageMetadata,
 	TurnContextData,
+	TurnContextFillData,
 	TurnDoneData,
 	TurnErrorData,
 	TurnPlanData,
@@ -86,7 +87,10 @@ import {
 	withThemeCardOptions,
 } from "../modules/app-builder/domain/app-theme-deal";
 import { isProjectComingUp } from "../modules/app-builder/domain/backend-lifecycle";
-import { createInternalToolChunkFilter } from "../modules/app-builder/domain/chat-history";
+import {
+	createInternalToolChunkFilter,
+	toTurnContextFill,
+} from "../modules/app-builder/domain/chat-history";
 import { llmModelPrice } from "../modules/app-builder/domain/llm-model-prices";
 import { PLAN_MODE_PROMPT } from "../modules/app-builder/domain/plan-mode";
 import type {
@@ -738,12 +742,6 @@ export type BuilderTurnDeps = {
 	hostTools: HostToolRegistry;
 	/** `mintLlmProxyToken` bound to the env; the spec passes a fake. */
 	mintToken: (claims: LlmProxyTokenClaimsInput) => string;
-	/**
-	 * The payer's settled balance in cc; the task binds
-	 * `CreditsService.getSettledBalance(subjectPayer(subject)).settledBalance`.
-	 * Only the receipt reads it. The stop rules read `metering.reportLiveSpend`.
-	 */
-	readBalance: (subject: MeteringSubject) => Promise<number>;
 	/** True when the payer holds a subscription or $10+ net top-up; false omits paid web tools. */
 	readIsPaidOwner?: (subject: MeteringSubject) => Promise<boolean>;
 	/**
@@ -2131,15 +2129,9 @@ export async function runBuilderTurn(
 								n: checkpointCount,
 								turnId,
 							});
-							const rows = await deps.proxyRows.sumByTurn(turnId);
+							// Product rule: the browser gets the credits only, no token counts.
 							await writeEvent({
-								data: {
-									cacheReadTokens: rows.cacheReadTokens,
-									cacheWriteTokens: rows.cacheWriteTokens,
-									credits: spentNowCredits,
-									inputTokens: rows.inputTokens,
-									outputTokens: rows.outputTokens,
-								},
+								data: { credits: spentNowCredits },
 								type: "usage",
 							});
 						} catch (error) {
@@ -3376,10 +3368,11 @@ export async function runBuilderTurn(
 
 			// The context ring of the composer reads the newest of these parts.
 			// The stored message keeps it, so a reload shows the ring too.
+			// Product rule: the part holds a percent, never the token counts.
 			const contextParts: UIMessage["parts"] = [];
 			if (turnContext !== null) {
 				const contextPart: UIMessage["parts"][number] = {
-					data: turnContext satisfies TurnContextData,
+					data: toTurnContextFill(turnContext) satisfies TurnContextFillData,
 					id: `context-${turnId}`,
 					type: "data-turn-context",
 				};
@@ -3616,17 +3609,10 @@ export async function runBuilderTurn(
 					}),
 				);
 				await closeHostTools();
-				const balanceCredits = await deps.readBalance(subject);
+				// Product rule: the receipt holds the credits only, no token counts.
 				await deps.writer.write(turnId, {
 					data: {
-						receipt: {
-							balanceCredits,
-							cacheReadTokens: rows.cacheReadTokens,
-							cacheWriteTokens: rows.cacheWriteTokens,
-							credits: rowCredits,
-							inputTokens: rows.inputTokens,
-							outputTokens: rows.outputTokens,
-						},
+						receipt: { credits: rowCredits },
 						status: outcome.status,
 						...(outputCommitSha === null ? {} : { outputCommitSha }),
 					},

@@ -999,7 +999,8 @@ warning. Every audit row of these routes goes through `AuditEventsService`
   app at once with the reason `billing`. The hourly task is the fallback.
   It gives 7 days of grace, or none when the newest billed day cost 1
   credit or more. A publish of that app answers 403 `PROJECT_SUSPENDED` with a text
-  that asks for credits. After a top-up, the next hourly run lifts it.
+  that asks for credits. After a top-up, the task `credit-recovery` wakes
+  the backend that the stop paused, then lifts the suspension.
 - `POST /rollback` with `{ deploymentId, requestKey }` answers 202 and a
   `queued` build whose `sourceBuildId` names the stored output to upload
   again. Only a `superseded` or `unpublished` row comes back (409

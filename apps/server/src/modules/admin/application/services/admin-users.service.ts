@@ -2,6 +2,7 @@
  * Reads and changes user accounts for the admin dashboard.
  * AdminUsersController calls it. It calls AdminRepository, the view-grant
  * repository, CreditsService for credit grants, and StarterPassesRepository for the Starter pass.
+ * After a credit grant it calls CreditRecoveryDispatcher, which wakes the hosting of a funded payer.
  */
 import {
 	BadRequestException,
@@ -39,6 +40,7 @@ import { env } from "@wandit/env/server";
 import { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import { userOwner } from "../../../credits/domain/credit-owner";
+import { CreditRecoveryDispatcher } from "../../../credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { canonicalDomainHost } from "../../../domains/domain/domain-hosts";
 import {
 	mapAdminCreditLedgerEntry,
@@ -77,6 +79,11 @@ export class AdminUsersService {
 		private readonly starterPasses: Pick<
 			StarterPassesRepository,
 			"findLive" | "grantIfAbsent" | "revokeLive"
+		>,
+		@Inject(CreditRecoveryDispatcher)
+		private readonly creditRecovery: Pick<
+			CreditRecoveryDispatcher,
+			"dispatchIfFunded"
 		>,
 	) {}
 
@@ -211,13 +218,16 @@ export class AdminUsersService {
 			);
 		}
 
+		const owner = userOwner(userId);
+		const idempotencyKey = `admin-grant:${userId}:${input.requestId}`;
+
 		// The API amount is decimal credits; the ledger takes centi-credits.
 		await this.creditsService.grant(
-			userOwner(userId),
+			owner,
 			creditsToCentiCredits(input.amount),
 			{
 				bucket: "promo",
-				idempotencyKey: `admin-grant:${userId}:${input.requestId}`,
+				idempotencyKey,
 				meta: {
 					reason: "admin_grant",
 					grantedBy: actor.id,
@@ -225,6 +235,8 @@ export class AdminUsersService {
 				},
 			},
 		);
+		// The grant runs in its own transaction, so the new balance is visible here.
+		await this.creditRecovery.dispatchIfFunded(owner, idempotencyKey);
 
 		this.logger.log(
 			`admin_grant_credits admin=${actor.id} role=${normalizeStoredRole(actor.role)} target=${userId} amountCredits=${input.amount}`,

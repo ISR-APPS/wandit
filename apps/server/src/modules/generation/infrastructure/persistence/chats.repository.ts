@@ -513,8 +513,8 @@ export class ChatsRepository {
 		chatId: string;
 		id: string;
 		/**
-		 * `TurnAssistantMessageMetadata`; the web parses it with the schema.
-		 * Null on a failed or canceled turn: it has no receipt to show.
+		 * `TurnAssistantMessageMetadata`. The admin conversation view reads it;
+		 * the history routes drop its `usage`. Null on a failed or canceled turn.
 		 */
 		metadata: TurnAssistantMessageMetadata | null;
 		parts: UIMessage["parts"];

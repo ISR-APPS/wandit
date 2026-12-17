@@ -147,13 +147,7 @@ describe("TurnStreamRelayService.relay", () => {
 			type: "status",
 		});
 		await stream.write("run-1", {
-			data: {
-				cacheReadTokens: 0,
-				cacheWriteTokens: 0,
-				credits: 3,
-				inputTokens: 1,
-				outputTokens: 2,
-			},
+			data: { credits: 3 },
 			type: "usage",
 		});
 		await stream.write("run-1", {
@@ -194,13 +188,7 @@ describe("TurnStreamRelayService.relay", () => {
 				type: "data-turn-status",
 			},
 			{
-				data: {
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 3,
-					inputTokens: 1,
-					outputTokens: 2,
-				},
+				data: { credits: 3 },
 				id: "turn-usage",
 				type: "data-turn-usage",
 			},
@@ -247,13 +235,7 @@ describe("TurnStreamRelayService.relay", () => {
 				type: "data-turn-status",
 			},
 			{
-				data: {
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 3,
-					inputTokens: 1,
-					outputTokens: 2,
-				},
+				data: { credits: 3 },
 				id: "turn-usage",
 				type: "data-turn-usage",
 			},
@@ -309,16 +291,8 @@ describe("TurnStreamRelayService.relay", () => {
 	it.each([
 		true,
 		false,
-	])("sends the done receipt with the payer balance only to a reader who may see it (%s)", async (canReadPayerBalance) => {
-		const receipt = {
-			balanceCredits: 12_345,
-			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
-			credits: 30,
-			inputTokens: 1,
-			modelId: "model-1",
-			outputTokens: 2,
-		};
+	])("sends the done receipt only to a reader who may see the payer spend (%s)", async (canReadPayerBalance) => {
+		const receipt = { credits: 30, modelId: "model-1" };
 		const stream = new FakeTurnEventStream();
 		await stream.write("run-1", {
 			data: { receipt, status: "succeeded" },

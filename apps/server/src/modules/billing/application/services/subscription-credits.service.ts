@@ -4,6 +4,7 @@
  * StripeEventRouter calls it for Stripe webhooks. The Trigger.dev billing maintenance task
  * replays failed webhook events through the same router.
  * It writes credit_ledger and billing_invoice_applications through CreditsService and repositories.
+ * After a grant commits, it calls CreditRecoveryDispatcher, which wakes the hosting of a funded payer.
  */
 import { Inject, Injectable } from "@nestjs/common";
 import {
@@ -29,6 +30,7 @@ import {
 	userOwner,
 } from "../../../credits/domain/credit-owner";
 import type { CreditsTransaction } from "../../../credits/infrastructure/persistence/credits.repository";
+import { CreditRecoveryDispatcher } from "../../../credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { lifecycleEventIdempotencyKey } from "../../../lifecycle-events/domain/lifecycle-event";
 import {
@@ -126,6 +128,11 @@ export class SubscriptionCreditsService {
 		private readonly starterPasses: Pick<
 			StarterPassesRepository,
 			"grantIfAbsent"
+		>,
+		@Inject(CreditRecoveryDispatcher)
+		private readonly creditRecovery: Pick<
+			CreditRecoveryDispatcher,
+			"dispatchIfFunded"
 		>,
 	) {}
 
@@ -346,6 +353,8 @@ export class SubscriptionCreditsService {
 				);
 			},
 		);
+		// The call comes after the commit, because it reads the new balance on its own connection.
+		await this.creditRecovery.dispatchIfFunded(owner, `topup:${session.id}`);
 
 		// Reconciliation remains a separate idempotent insert. A later crash leaves
 		// the webhook failed so replay completes it, while the ledger, cash receipt,
@@ -719,6 +728,11 @@ export class SubscriptionCreditsService {
 
 				return true;
 			},
+		);
+		// The grant of this call or of an earlier delivery has committed. A replay asks again, and the cause starts one run only.
+		await this.creditRecovery.dispatchIfFunded(
+			owner,
+			`inv:${invoice.id}:grant`,
 		);
 
 		if (applied || replayHasGrossGrant) {

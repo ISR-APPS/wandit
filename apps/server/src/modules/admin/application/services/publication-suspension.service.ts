@@ -1,7 +1,8 @@
 /**
  * The take-down switch of a V2 app (WANDIT-181). `AdminPublicationsController`
  * calls `suspend` and `unsuspend` for staff. The `app-hosting` and `zero-credit-pause`
- * Trigger tasks call `suspendForBilling` and `liftBillingSuspension` for a payer with no credits.
+ * Trigger tasks call `suspendForBilling` for a payer with no credits. The `zero-credit-pause`
+ * and `credit-recovery` tasks call `liftBillingSuspension` after a top-up.
  * Each call writes the project columns through `AdminRepository`. Then it
  * rewrites the KV host pointers through `DomainRoutingService`. A suspend with
  * a reason other than `billing` withdraws the desktop release: it clears the
@@ -248,8 +249,8 @@ export class PublicationSuspensionService {
 		try {
 			await this.writeSuspensionEffects(projectId, null);
 		} catch (error) {
-			// The next hourly run lifts only projects with reason `billing`. The
-			// revert lets that run lift the app again and write every pointer.
+			// The `credit-recovery` task lifts only projects with reason `billing`. The
+			// revert lets its retry lift the app again and write every pointer.
 			await this.revertBillingWrite(
 				projectId,
 				{

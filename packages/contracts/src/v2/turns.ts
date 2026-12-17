@@ -438,18 +438,15 @@ export type TurnStatusData = z.infer<typeof turnStatusDataSchema>;
 
 /**
  * Payload of a `usage` envelope event and of the `data-turn-usage`
- * browser part.
+ * browser part. Product rule: the browser gets no token counts. The API
+ * parses each event with this schema, so it drops extra keys of an old worker.
  */
 export const turnUsageDataSchema = z.object({
-	inputTokens: z.int().nonnegative(),
-	outputTokens: z.int().nonnegative(),
-	cacheReadTokens: z.int().nonnegative(),
-	cacheWriteTokens: z.int().nonnegative(),
 	// Turn cost so far in centi-credits (1 credit = 100 centi-credits).
 	credits: z.int().nonnegative(),
 });
 
-/** Inferred from `turnUsageDataSchema`; token counts and centi-credits so far. */
+/** Inferred from `turnUsageDataSchema`; the centi-credits of the turn so far. */
 export type TurnUsageData = z.infer<typeof turnUsageDataSchema>;
 
 /**
@@ -507,21 +504,14 @@ export const turnDoneDataSchema = z.object({
 	status: builderTurnStatusSchema,
 	// code.storage commit the turn produced; absent when nothing changed.
 	outputCommitSha: z.string().optional(),
-	// Final debit receipt. Absent on early failure.
+	// Final debit receipt. Absent on early failure. Product rule: no token
+	// counts and no balance; the API parse drops them from an old worker.
 	receipt: z
 		.object({
 			// Centi-credits settled from the llm_proxy_requests rows.
 			credits: z.int().nonnegative(),
 			// Optional for older stored rows; new streams and history reads omit it.
 			modelId: z.string().min(1).optional(),
-			// Token counts summed from the proxy rows.
-			inputTokens: z.int().nonnegative(),
-			outputTokens: z.int().nonnegative(),
-			cacheReadTokens: z.int().nonnegative(),
-			cacheWriteTokens: z.int().nonnegative(),
-			// The payer's settled balance in centi-credits after the settle;
-			// can be negative after an accepted overdraft.
-			balanceCredits: z.int(),
 		})
 		.optional(),
 });
@@ -835,11 +825,9 @@ export const turnSummaryDataPartSchema = z.object({
 export type TurnSummaryData = z.infer<typeof turnSummaryDataSchema>;
 
 /**
- * `data` of the `data-turn-context` part the task writes once, at the end
- * of a turn that ended normally. A turn that pauses for the user writes none.
- * Both counts come from Claude Code. The composer shows them as a context
- * ring. The ring turns to its warning tone when `tokens` nears
- * `compactAtTokens`. `ClaudeCodeHarness` parses the bridge value with it too.
+ * The context size that Claude Code reports at the end of a turn.
+ * `ClaudeCodeHarness` parses the bridge value with it. It stays on the
+ * server: the task converts it to `turnContextFillDataSchema` for the browser.
  */
 export const turnContextDataSchema = z.object({
 	// Tokens of the conversation that Claude Code sends on its next model call.
@@ -849,15 +837,31 @@ export const turnContextDataSchema = z.object({
 	compactAtTokens: z.int().positive(),
 });
 
+/** Inferred from `turnContextDataSchema`; the conversation size after one turn, in tokens. */
+export type TurnContextData = z.infer<typeof turnContextDataSchema>;
+
+/**
+ * `data` of the `data-turn-context` part the task writes once, at the end
+ * of a turn that ended normally. A turn that pauses for the user writes none.
+ * The composer shows it as a context ring. Product rule: the browser gets
+ * no token counts, so the task sends only the percent and the warning flag.
+ */
+export const turnContextFillDataSchema = z.object({
+	// Whole percent of the compaction point that the conversation fills, at most 100.
+	percent: z.int().min(0).max(100),
+	// True when the next turns come near the compaction point. The ring then shows its warning tone.
+	nearLimit: z.boolean(),
+});
+
+/** Inferred from `turnContextFillDataSchema`; how full the context is, with no token count. */
+export type TurnContextFillData = z.infer<typeof turnContextFillDataSchema>;
+
 /** One `data-turn-context` part; id is `context-${turnId}`. */
 export const turnContextDataPartSchema = z.object({
 	type: z.literal("data-turn-context"),
 	id: z.string(),
-	data: turnContextDataSchema,
+	data: turnContextFillDataSchema,
 });
-
-/** Inferred from `turnContextDataSchema`; the conversation size after one turn. */
-export type TurnContextData = z.infer<typeof turnContextDataSchema>;
 
 /**
  * `data` of the `data-starter-template` part: the note of a project that
@@ -891,15 +895,13 @@ export type StarterTemplateNoteData = z.infer<
 export const HARNESS_COMPACTION_TOOL_NAME = "compaction";
 
 /**
- * `output` of the compaction tool part. The vendor output also holds the
- * summary text; the chat does not show it, so the parse drops it.
+ * `output` of the compaction tool part, as the browser gets it. The vendor
+ * output also holds the summary text and the token counts. The server parse
+ * drops them, because the browser gets no token counts (product rule).
  */
 export const harnessCompactionOutputSchema = z.object({
 	// `auto` when Claude Code reached its compaction point, `manual` for `/compact`.
 	trigger: z.enum(["auto", "manual"]),
-	// Conversation tokens before and after the summary. Claude Code can omit them.
-	tokensBefore: z.int().nonnegative().optional(),
-	tokensAfter: z.int().nonnegative().optional(),
 });
 
 /** Inferred from `harnessCompactionOutputSchema`; one compaction of the conversation. */
@@ -956,7 +958,7 @@ export type TurnDataParts = {
 	// The input type: live parts skip the zod parse, so `mode` can be absent
 	// on a summary from a worker before Plan Mode.
 	"turn-summary": z.input<typeof turnSummaryDataSchema>;
-	"turn-context": TurnContextData;
+	"turn-context": TurnContextFillData;
 	"security-report": TurnSecurityReportData;
 	"starter-template": StarterTemplateNoteData;
 };

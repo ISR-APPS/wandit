@@ -3,6 +3,7 @@
  * SlickpayBillingController calls localPricing, startCheckout, and confirm. The Trigger.dev sweep calls sweep.
  * It calls the SlickPay client, the slickpay_payments repository, CreditsService, the receipts and Starter pass repositories.
  * A Starter pass checkout also calls BillingService to close the open card checkouts of the pool.
+ * After a top-up commits, it calls CreditRecoveryDispatcher, which wakes the hosting of a funded payer.
  */
 import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { AuthUser } from "@wandit/auth";
@@ -33,6 +34,7 @@ import {
 	type CreditOwner,
 	ownerFromIds,
 } from "../../../credits/domain/credit-owner";
+import { CreditRecoveryDispatcher } from "../../../credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { lifecycleEventIdempotencyKey } from "../../../lifecycle-events/domain/lifecycle-event";
 import { ProductSettingsService } from "../../../settings/application/services/product-settings.service";
@@ -177,6 +179,11 @@ export class SlickpayPaymentsService {
 		private readonly cardCheckouts: Pick<
 			BillingService,
 			"expireOpenTopupSessions"
+		>,
+		@Inject(CreditRecoveryDispatcher)
+		private readonly creditRecovery: Pick<
+			CreditRecoveryDispatcher,
+			"dispatchIfFunded"
 		>,
 	) {}
 
@@ -582,7 +589,17 @@ export class SlickpayPaymentsService {
 	 */
 	private async fulfill(row: SlickpayPaymentRow): Promise<SlickpayPaymentRow> {
 		try {
-			return await this.grantTopup(row);
+			const granted = await this.grantTopup(row);
+
+			// The grant transaction has committed. dispatchIfFunded never throws, so the catch below gets only grant errors.
+			if (granted.status === "fulfilled") {
+				await this.creditRecovery.dispatchIfFunded(
+					ownerFromIds(granted.userId, granted.organizationId),
+					`slickpay-topup:${granted.id}`,
+				);
+			}
+
+			return granted;
 		} catch (error) {
 			const message = getErrorMessage(error);
 
