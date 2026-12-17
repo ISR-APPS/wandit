@@ -254,6 +254,8 @@ export const env = createEnv({
 		// single client can then exhaust for everybody, Google sign-in
 		// included. With it set, the address is taken from the last hop the
 		// proxy actually appended, so a spoofed header cannot shift it.
+		// X-Real-IP from the Railway edge wins over X-Forwarded-For. This list
+		// covers the fallback: Cloudflare and the Railway CDN, 79.127.178.0/24.
 		TRUSTED_PROXY_CIDRS: z.string().optional(),
 		META_APP_ID: z.string().min(1).optional(),
 		META_APP_SECRET: z.string().min(1).optional(),

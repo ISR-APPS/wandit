@@ -11,6 +11,17 @@ describe("readTrustedClientIp", () => {
 		expect(readTrustedClientIp(request("203.0.113.9"))).toBe("203.0.113.9");
 	});
 
+	// Before the fix, every user got the Railway CDN hop of X-Forwarded-For.
+	// Only the edge-set X-Real-IP names the visitor.
+	it("answers X-Real-IP before X-Forwarded-For", () => {
+		const headers = {
+			"x-forwarded-for": "79.127.178.81",
+			"x-real-ip": "105.96.193.229",
+		};
+
+		expect(readTrustedClientIp({ headers })).toBe("105.96.193.229");
+	});
+
 	// Security: the client writes the first hop, so with no trusted proxy
 	// list a two-hop header must not give the client its chosen value.
 	it.each([

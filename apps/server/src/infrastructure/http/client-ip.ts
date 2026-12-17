@@ -1,9 +1,10 @@
 /**
  * Reads the client IP of one API request for audit rows and rate keys.
  * Controllers and `RedisRateLimitGuard` call it with the Fastify request.
- * It uses the Better Auth rule with `TRUSTED_PROXY_CIDRS`: the last
- * `x-forwarded-for` hop that no trusted proxy appended, so a client cannot
- * choose the value by sending its own header.
+ * It uses the Better Auth rule: `x-real-ip` first, then the last
+ * `x-forwarded-for` hop that no proxy in `TRUSTED_PROXY_CIDRS` appended.
+ * Railway's public edge overwrites both headers, so a client cannot choose
+ * them. A caller that skips the edge must not forward a client value.
  */
 import { env } from "@wandit/env/server";
 import { getIP } from "better-auth/api";
@@ -16,6 +17,11 @@ const trustedProxies = (env.TRUSTED_PROXY_CIDRS ?? "")
 	.map((cidr) => cidr.trim())
 	.filter((cidr) => cidr.length > 0);
 
+// Railway's edge writes `x-real-ip` on each public request and drops a value
+// that the client sent. Behind Cloudflare it holds the visitor IP, and
+// `x-forwarded-for` holds only proxy hops. packages/auth uses the same order.
+const CLIENT_IP_HEADERS = ["x-real-ip", "x-forwarded-for"];
+
 /**
  * The client IP that the trusted proxies vouch for, or null when no hop can
  * be trusted (for example a spoofed hop and no `TRUSTED_PROXY_CIDRS`). In
@@ -24,12 +30,18 @@ const trustedProxies = (env.TRUSTED_PROXY_CIDRS ?? "")
 export function readTrustedClientIp(
 	request: Pick<FastifyRequest, "headers">,
 ): string | null {
-	const forwarded = request.headers["x-forwarded-for"];
-	const value = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
-	return getIP(
-		new Headers(value === undefined ? {} : { "x-forwarded-for": value }),
-		{ advanced: { ipAddress: { trustedProxies } } },
-	);
+	const headers = new Headers();
+	for (const name of CLIENT_IP_HEADERS) {
+		const value = request.headers[name];
+		if (value !== undefined) {
+			headers.set(name, Array.isArray(value) ? value.join(",") : value);
+		}
+	}
+	return getIP(headers, {
+		advanced: {
+			ipAddress: { ipAddressHeaders: CLIENT_IP_HEADERS, trustedProxies },
+		},
+	});
 }
 
 /**
