@@ -16,10 +16,14 @@
 		"backToTop": "Wandit — back to top",
 		"home": "Wandit — home"
 	},
-	"v2Banner": {
-		"title": "Wandit V2 is coming soon.",
-		"body": "You will be able to build mobile and web apps. Customers who top up get it first.",
-		"cta": "See pricing"
+	"v2Dialog": {
+		"title": "Wandit V2 is now live",
+		"body": "Wandit V2 is open for everyone. Start building real apps from a single prompt.",
+		"featureWeb": "Build full web apps ready to publish on your own domain.",
+		"featureDesktop": "Build desktop apps for Windows and macOS.",
+		"featureBackend": "Every app includes a backend: database, user sign-in, and AI.",
+		"mobileComingSoon": "Mobile apps for iPhone and Android are coming soon.",
+		"dismiss": "Start building"
 	},
 	"hero": {
 		"leadStart": "Build me a",

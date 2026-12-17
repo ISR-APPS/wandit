@@ -1,67 +1,96 @@
-import { describe, expect, it } from "vitest";
+import { env } from "@wandit/env/server";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { type MessageRow, mapMessageRow } from "./chat-message.mapper";
 
-function messageRow(overrides: Partial<MessageRow> = {}): MessageRow {
-	return {
-		chatId: "chat-1",
-		createdAt: new Date("2026-10-01T12:00:00.000Z"),
-		failureKind: null,
-		failureProvider: null,
-		failureProviderMessage: null,
-		failureRequestId: null,
-		failureSource: null,
-		id: "msg-1",
-		metadata: null,
-		parts: [],
-		role: "assistant",
-		sentryEventId: null,
-		seq: 1,
-		turnId: null,
-		...overrides,
-	};
-}
+const originalNodeEnv = env.NODE_ENV;
+afterEach(() => {
+	Object.assign(env, { NODE_ENV: originalNodeEnv });
+});
 
-describe("mapMessageRow", () => {
-	it("strips raw model, provider, gatewayGenerationId, and tool builderModel from returned messages", () => {
-		const mapped = mapMessageRow(
-			messageRow({
-				metadata: {
-					gatewayGenerationId: "gen_123",
-					model: "anthropic/claude-opus-5.5",
-					provider: "anthropic",
-					usage: { totalTokens: 500 },
-				},
-				parts: [
-					{ text: "Built your page.", type: "text" },
-					{
-						output: {
-							attemptId: "attempt-1",
-							builderModel: "openai/gpt-5.6-luna",
-							status: "queued",
-							versionNumber: 1,
-						},
-						state: "output-available",
-						toolCallId: "call-1",
-						type: "tool-generate_page",
-					},
-				],
-			}),
-		);
-
-		expect(mapped.metadata).toEqual({ usage: { totalTokens: 500 } });
-		expect(mapped.parts).toEqual([
-			{ text: "Built your page.", type: "text" },
-			{
-				output: {
-					attemptId: "attempt-1",
-					status: "queued",
-					versionNumber: 1,
-				},
-				state: "output-available",
-				toolCallId: "call-1",
-				type: "tool-generate_page",
+describe("mapMessageRow model and harness privacy", () => {
+	it.each([
+		"production",
+		"test",
+	] as const)("hides stored model, provider, and harness details in %s without changing user content or credits", (nodeEnv) => {
+		Object.assign(env, { NODE_ENV: nodeEnv });
+		const row: MessageRow = {
+			id: "message-1",
+			chatId: "chat-1",
+			role: "assistant",
+			seq: 1,
+			turnId: null,
+			createdAt: new Date(0),
+			failureKind: null,
+			failureSource: null,
+			failureProvider: null,
+			failureProviderMessage: null,
+			failureRequestId: null,
+			sentryEventId: null,
+			metadata: {
+				harness: "claude_code",
+				model: "private/chat-model",
+				provider: "private-provider",
+				gatewayGenerationId: "private-generation",
+				outputCommitSha: "sha-1",
+				usage: { inputTokens: 20 },
 			},
-		]);
+			parts: [
+				{
+					type: "text",
+					text: "Compare OpenAI and Anthropic.",
+					harnessMetadata: { harness: "claude_code" },
+					providerMetadata: { private: { model: "private/chat-model" } },
+				},
+				{
+					type: "tool-generate_page",
+					output: {
+						status: "queued",
+						message: "Queued",
+						builderModel: "private/builder-model",
+					},
+				},
+				{
+					type: "tool-read_file",
+					output: { model: "UserProduct", provider: "UserVendor" },
+				},
+				{
+					type: "data-turn-done",
+					data: {
+						status: "succeeded",
+						receipt: {
+							modelId: "private/turn-model",
+							credits: 125,
+							balanceCredits: 300,
+						},
+					},
+				},
+			],
+		};
+		const response = mapMessageRow(row);
+		expect(JSON.stringify(response)).not.toContain("private/");
+		expect(JSON.stringify(response)).not.toContain("private-provider");
+		expect(JSON.stringify(response)).not.toContain("private-generation");
+		expect(JSON.stringify(response)).not.toContain("claude_code");
+		expect(response.metadata).toEqual({
+			outputCommitSha: "sha-1",
+			usage: { inputTokens: 20 },
+		});
+		expect(response.parts).toContainEqual({
+			type: "text",
+			text: "Compare OpenAI and Anthropic.",
+		});
+		expect(response.parts).toContainEqual({
+			type: "tool-read_file",
+			output: { model: "UserProduct", provider: "UserVendor" },
+		});
+		expect(response.parts.at(-1)).toEqual({
+			type: "data-turn-done",
+			data: {
+				status: "succeeded",
+				receipt: { credits: 125 },
+			},
+		});
+		expect(JSON.stringify(row)).toContain("private/chat-model");
 	});
 });

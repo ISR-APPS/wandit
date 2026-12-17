@@ -366,14 +366,18 @@ describe("filterInternalMessageParts", () => {
 
 describe("toV2HistoryMessage", () => {
 	// The usage of each row holds the tokens and credits; a sum would give the cost of the chat.
-	it("drops the usage from the metadata and keeps the other fields", () => {
+	it("drops harness, model, provider, and usage from metadata and keeps safe fields", () => {
 		const message: ChatMessage = {
 			chatId: "11111111-1111-4111-8111-111111111111",
 			createdAt: "2026-12-17T10:00:00.000Z",
 			id: "a1",
 			metadata: {
+				gatewayGenerationId: "gen-1",
 				harness: "claude_code",
+				model: "anthropic/claude-opus-5.5",
 				outputCommitSha: "sha-1",
+				provider: "anthropic",
+				rawFinishReason: "end_turn",
 				usage: { credits: 250, inputTokens: 1_400, outputTokens: 500 },
 			},
 			parts: [{ text: "Done.", type: "text" }],
@@ -383,7 +387,7 @@ describe("toV2HistoryMessage", () => {
 
 		expect(toV2HistoryMessage(message)).toEqual({
 			...message,
-			metadata: { harness: "claude_code", outputCommitSha: "sha-1" },
+			metadata: { outputCommitSha: "sha-1" },
 		});
 	});
 });

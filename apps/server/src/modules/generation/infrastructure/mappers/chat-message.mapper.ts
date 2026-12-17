@@ -3,65 +3,29 @@
  * Called by `ChatService` and `ChatHistoryService`.
  * Strips raw AI model identifiers from metadata and tool outputs before returning JSON.
  */
-import type { ChatMessage, MessagePart } from "@wandit/contracts";
+import { type ChatMessage, messagePartsSchema } from "@wandit/contracts";
 // Drizzle can infer the TypeScript row type from the table schema.
 import type { messages } from "@wandit/db/schema/chats";
-import { z } from "zod";
+import {
+	publicAiMetadata,
+	publicAiPart,
+} from "../../../../infrastructure/http/public-ai-response";
 
 // Type of one row from the messages table.
 export type MessageRow = typeof messages.$inferSelect;
 
-const rawMetadataSchema = z.record(z.string(), z.unknown());
-const rawPartSchema = z.looseObject({
-	type: z.string(),
-});
-const generatePagePartSchema = z.looseObject({
-	output: z.looseObject({
-		builderModel: z.string(),
-	}),
-	type: z.literal("tool-generate_page"),
-});
-
-/** Converts one DB message row to one API message with internal model ids stripped. */
+/** Removes internal model and harness details from stored V1 and V2 messages before the browser receives them. */
 export function mapMessageRow(row: MessageRow): ChatMessage {
-	const parsedMeta = rawMetadataSchema.safeParse(row.metadata);
-	// Security: never expose raw model, provider, or gateway ids in user-facing chat metadata.
-	const metadata = parsedMeta.success
-		? (() => {
-				const {
-					model: _model,
-					provider: _provider,
-					gatewayGenerationId: _gatewayGenerationId,
-					...rest
-				} = parsedMeta.data;
-				return rest;
-			})()
-		: null;
-	const parsedParts = z.array(rawPartSchema).safeParse(row.parts);
-	const parts: MessagePart[] = parsedParts.success
-		? parsedParts.data.map(stripPartModelFields)
-		: [];
+	const parts = messagePartsSchema.safeParse(row.parts);
 	return {
 		chatId: row.chatId,
 		// Send dates as strings over JSON.
 		createdAt: row.createdAt.toISOString(),
 		id: row.id,
-		metadata,
-		parts,
+		metadata: publicAiMetadata(row.metadata),
+		// Invalid historical part containers keep the previous empty-message fallback.
+		parts: parts.success ? parts.data.map((part) => publicAiPart(part)) : [],
 		role: row.role,
 		seq: row.seq,
-	};
-}
-
-/** Strips `builderModel` from `tool-generate_page` outputs so V1 history never exposes model ids. */
-function stripPartModelFields(part: MessagePart): MessagePart {
-	const parsed = generatePagePartSchema.safeParse(part);
-	if (!parsed.success) {
-		return part;
-	}
-	const { builderModel: _builderModel, ...safeOutput } = parsed.data.output;
-	return {
-		...part,
-		output: safeOutput,
 	};
 }

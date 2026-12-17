@@ -79,6 +79,7 @@ import {
 } from "ai";
 import type { FastifyReply } from "fastify";
 
+import { publicAiStream } from "../../../../infrastructure/http/public-ai-response";
 import { getPageHtml } from "../../../../infrastructure/storage/r2";
 import {
 	type AiErrorContext,
@@ -207,8 +208,9 @@ export type PreparedAiChatStream = {
 };
 
 /**
- * Admits, streams, and settles one V1 chat turn. The stream slots and the turn keys live in memory,
- * so they are per API replica. The credit hold and its lease are the cross-replica guards.
+ * Admits, streams, and settles one V1 chat turn while the response filter keeps model diagnostics inside the server.
+ * The stream slots and the turn keys live in memory, so they are per API replica.
+ * The credit hold and its lease are the cross-replica guards.
  */
 @Injectable()
 export class AiChatService {
@@ -1491,7 +1493,7 @@ export class AiChatService {
 						}
 					: undefined,
 				response: reply.raw,
-				stream,
+				stream: publicAiStream(stream),
 			});
 		} catch (error) {
 			queueGatewayErrorCapture(error);

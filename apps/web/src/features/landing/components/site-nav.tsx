@@ -3,8 +3,8 @@
  * pages/pricing-page.tsx render it. It is clear over the top of the ember
  * hero and the closing panel, solid ember when their content is under it,
  * and frosted paper in between.
- * It holds the section links, the language menu, and sign-in. The V2 strip
- * above it scrolls away with the page, and the bar then moves to the window top.
+ * It holds the section links, the language menu, sign-in, and the one-time
+ * V2 launch modal.
  */
 
 import { Link, useLocation } from "@tanstack/react-router";
@@ -28,7 +28,7 @@ import { LANDING_NAV_LINK_IDS } from "../lib/constants";
 import { CLOSING_PANEL_ID, HERO_PANEL_ID, scrollToTop } from "../lib/scroll";
 import { useSectionNav } from "../lib/use-section-nav";
 import { KeycapButton, keycapClassName } from "./keycap-button";
-import { V2ComingSoonBanner } from "./v2-coming-soon-banner";
+import { V2RolloutDialog } from "./v2-rollout-dialog";
 
 // 32 px below the header top: the middle of the 64 px row when the bar is
 // filled. The bar takes an ember look while this line is over an ember panel.
@@ -128,9 +128,8 @@ export function SiteNav() {
 
 	return (
 		<>
-			<V2ComingSoonBanner />
-			{/* The sticky wrapper has no height, so the bar still lies over the hero.
-			    It stays under the strip, then sticks to the window top. */}
+			<V2RolloutDialog />
+			{/* The sticky wrapper has no height, so the bar lies over the hero. */}
 			<div className="sticky top-0 z-40 h-0">
 				<header
 					ref={headerRef}
