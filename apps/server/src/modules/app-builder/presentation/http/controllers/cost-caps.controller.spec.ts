@@ -109,13 +109,13 @@ describe("CostCapsController route metadata", () => {
 		}
 	});
 
-	// 250_001 cc is one over the `agent_session` reserve ceiling max in the schema.
-	it("rejects a per-turn cap above the reserve ceiling in the body pipe", () => {
+	// 1_000_001 cc is one over the per-turn max in the schema.
+	it("rejects a per-turn cap above the schema max in the body pipe", () => {
 		expect(() =>
 			new ZodValidationPipe(updateProjectCostCapsRequestSchema).transform(
 				{
 					monthlyCapCredits: null,
-					perTurnCapCredits: 250_001,
+					perTurnCapCredits: 1_000_001,
 					appAiMonthlyCapCredits: null,
 				},
 				{ type: "body" },

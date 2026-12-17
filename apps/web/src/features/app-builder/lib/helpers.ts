@@ -439,7 +439,7 @@ export function toCostCapsBody(draft: {
 	) {
 		return null;
 	}
-	// The contract holds the API bounds, for example 250,000 cc at most per turn.
+	// The contract holds the API bounds, for example 1,000,000 cc at most per turn.
 	const parsed = updateProjectCostCapsRequestSchema.safeParse({
 		perTurnCapCredits,
 		monthlyCapCredits,
