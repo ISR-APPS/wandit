@@ -12,7 +12,6 @@ import {
 	type ProductSettingsUpdateResponse,
 	type PublicSettings,
 } from "@wandit/contracts";
-import { env } from "@wandit/env/server";
 
 import { SettingsVersionConflictError } from "../../domain/errors/settings-version-conflict.error";
 import { StarterPassSignupGrantConflictError } from "../../domain/errors/starter-pass-signup-grant-conflict.error";
@@ -86,8 +85,8 @@ export class ProductSettingsService {
 			),
 			// The web hides each referral entry while the Starter pass gate is off.
 			userReferralsEnabled: isUserReferralProgramOn(settings),
-			// The web opens V2 only when this API serves it. On production, the env forces V2_BUILDER_ENABLED off.
-			v2BuilderEnabled: settings.v2BuilderEnabled && env.V2_BUILDER_ENABLED,
+			// Admin product setting controls whether V2 is open to users.
+			v2BuilderEnabled: settings.v2BuilderEnabled,
 		};
 	}
 

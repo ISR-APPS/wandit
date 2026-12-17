@@ -24,7 +24,7 @@ import { ImageGenerationsController } from "./presentation/http/controllers/imag
 		ImageGenerationsRepository,
 		ImageGenerationsService,
 		// LIMIT: this module holds its own lazy Redis connection for the limits, because AppBuilderModule
-		// loads only with V2_BUILDER_ENABLED. Upgrade: move the guard to infrastructure/http with one global provider.
+		// does not export RATE_LIMIT_STORE. Upgrade: move the guard to infrastructure/http with one global provider.
 		{ provide: RATE_LIMIT_STORE, useClass: RedisRateLimitStore },
 	],
 })

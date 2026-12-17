@@ -1683,13 +1683,10 @@ export function PromptBox({
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const submitInFlightRef = useRef(false);
 	const fileDragDepthRef = useRef(0);
-	// Product rule: only a web app can copy a web page. The constant removes the
-	// clone row from the production bundle.
-	const canCloneSite =
-		__V2_BUILDER_IN_BUILD__ && platformChoice?.value === "web";
+	// Product rule: only a web app can copy a web page.
+	const canCloneSite = platformChoice?.value === "web";
 	// A V2 create refuses video and audio: no builder model or agent tool opens them.
-	const isBuilderCreate =
-		__V2_BUILDER_IN_BUILD__ && platformChoice !== undefined;
+	const isBuilderCreate = platformChoice !== undefined;
 	const sources = usePromptSources({
 		draft: value,
 		setDraft: (next) => {
@@ -2269,8 +2266,7 @@ export function PromptBox({
 					)}
 				>
 					<TooltipProvider>
-						{/* The constant removes the sources menu from the production bundle. The tray answer hides it, like the chips. */}
-						{__V2_BUILDER_IN_BUILD__ && platformChoice ? (
+						{platformChoice ? (
 							submitOverride ? null : (
 								<PromptSourcesMenu
 									sources={sources}
@@ -2315,8 +2311,7 @@ export function PromptBox({
 								isHero={isHero}
 							/>
 						)}
-						{/* The constant removes the app-builder Plan chip from the production bundle. */}
-						{__V2_BUILDER_IN_BUILD__ && platformChoice && planChoice ? (
+						{platformChoice && planChoice ? (
 							<PlanModeToggle
 								isPlanMode={planChoice.value}
 								onPlanModeChange={(isOn) => {
@@ -2330,8 +2325,7 @@ export function PromptBox({
 								size={isHero ? "md" : "sm"}
 							/>
 						) : null}
-						{/* The same constant removes the model menu from the production bundle. */}
-						{__V2_BUILDER_IN_BUILD__ && platformChoice && modelChoice ? (
+						{platformChoice && modelChoice ? (
 							<BuilderModelPicker
 								pick={modelChoice}
 								disabled={submissionPending || disabled}

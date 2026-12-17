@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-	// Specs run the V2 code and staging branches, like a local build. vite.config.ts sets the build value.
+	// Specs run the staging UI branches, like a local build. vite.config.ts sets the build value.
 	define: {
-		__V2_BUILDER_IN_BUILD__: "true",
 		__IS_PRODUCTION_BUILD__: "false",
 	},
 	resolve: {

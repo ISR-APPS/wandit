@@ -12,10 +12,7 @@ import { pageTitle } from "@/lib/i18n";
 
 export const Route = createFileRoute("/_auth/templates/$templateId")({
 	loader: ({ params }) => {
-		// The build constant drops the catalog from the production bundle. The parent route redirects there first.
-		const starterTemplate = __V2_BUILDER_IN_BUILD__
-			? findStarterTemplate(params.templateId)
-			: undefined;
+		const starterTemplate = findStarterTemplate(params.templateId);
 		if (!starterTemplate) throw notFound();
 		return starterTemplate;
 	},

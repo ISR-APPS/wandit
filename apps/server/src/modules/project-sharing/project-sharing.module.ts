@@ -1,7 +1,7 @@
 /**
  * Project sharing of V2 app projects: the Share dialog routes, transfer, move, and the
  * invitee routes of project email invitations (workspaces-sharing.md 2.2 and 5).
- * AppModule loads it only with `V2_BUILDER_ENABLED`, next to AppBuilderModule.
+ * AppModule mounts it unconditionally, next to AppBuilderModule.
  * WorkspacesModule (global) gives the links, grants, members, and the membership cleanup.
  */
 import { Module } from "@nestjs/common";
