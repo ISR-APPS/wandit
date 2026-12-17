@@ -1959,37 +1959,10 @@ describe("LlmProxyService", () => {
 		}
 	});
 
-	it("answers 402 when the user daily cap is reached", async () => {
+	it("forwards past the former daily spend threshold while run credit cap stays enforced", async () => {
 		const upstream = await startUpstream(jsonOk("{}"));
 		try {
 			const env = makeEnv(upstream.baseUrl);
-			const { service, counters, inserted } = makeService(env);
-			const dayKey = new Date().toISOString().slice(0, 10).replaceAll("-", "");
-			await counters.addUserSpend(
-				"user_1",
-				dayKey,
-				// USD to micros: the day counter stores micros.
-				LLM_PROXY_DAILY_USER_CAP_USD * 1_000_000,
-			);
-
-			const reply = new FakeReply();
-			await service.proxyAnthropic(inbound(env).input, reply);
-
-			expect(reply.statusCode).toBe(402);
-			expect(inserted[0]?.status).toBe("cap_rejected");
-			expect(inserted[0]?.reason).toBe("daily_cap");
-		} finally {
-			await upstream.close();
-		}
-	});
-
-	it("forwards past the daily cap when LLM_DAILY_CAP_OFF is on", async () => {
-		const upstream = await startUpstream(jsonOk("{}"));
-		try {
-			const env: LlmProxyEnv = {
-				...makeEnv(upstream.baseUrl),
-				LLM_DAILY_CAP_OFF: true,
-			};
 			const { service, counters } = makeService(env);
 			const dayKey = new Date().toISOString().slice(0, 10).replaceAll("-", "");
 			await counters.addUserSpend(
@@ -2009,7 +1982,7 @@ describe("LlmProxyService", () => {
 		}
 	});
 
-	it("forwards past both spend caps when billing is off", async () => {
+	it("forwards past the run spend cap when billing is off", async () => {
 		const upstream = await startUpstream(jsonOk("{}"));
 		try {
 			const env: LlmProxyEnv = {
@@ -2017,14 +1990,7 @@ describe("LlmProxyService", () => {
 				GENERATION_BILLING_MODE: "off",
 			};
 			const { service, counters } = makeService(env);
-			const dayKey = new Date().toISOString().slice(0, 10).replaceAll("-", "");
 			await counters.addRunSpend("run_test", 1_000_000, 3600);
-			await counters.addUserSpend(
-				"user_1",
-				dayKey,
-				// USD to micros: the day counter stores micros.
-				LLM_PROXY_DAILY_USER_CAP_USD * 1_000_000,
-			);
 
 			const reply = new FakeReply();
 			await service.proxyAnthropic(inbound(env).input, reply);

@@ -118,8 +118,7 @@ export class DevUserSeedService implements OnModuleInit {
 
 	/**
 	 * Tops up the personal wallet of the dev user one time. The top-up makes
-	 * it a paid owner (spec section 6), so it gets one V2 backend. More backends
-	 * need `BACKEND_LIMIT_OFF=true` in `apps/server/.env`. It also grants an
+	 * it a paid owner (spec section 6). It also grants an
 	 * admin-source Starter pass, so the dev user can spend when the pass is required.
 	 */
 	private async seedTopup(userId: string): Promise<void> {
