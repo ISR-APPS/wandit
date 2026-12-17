@@ -1,3 +1,4 @@
+import { turnStreamEventSchema } from "@wandit/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -45,7 +46,7 @@ function fakeMulti() {
 }
 
 describe("RedisTurnEventWriter", () => {
-	it("stamps ids in write order and appends with MAXLEN ~ 2000", async () => {
+	it("stamps ids in write order and appends to the turn stream", async () => {
 		const { appended, expired, redis } = fakeMulti();
 		const writer = new RedisTurnEventWriter(redis, () => 1_000);
 
@@ -63,13 +64,11 @@ describe("RedisTurnEventWriter", () => {
 			{ at: 1_000, data: { phase: "running" }, id: "1", type: "status" },
 			{ at: 1_000, data: { status: "succeeded" }, id: "2", type: "done" },
 		]);
-		expect(appended[0]).toMatchObject({
-			approx: "~",
-			key: turnEventsKey("turn-1"),
-			limit: "2000",
-			maxlen: "MAXLEN",
-		});
-		expect(expired).toEqual([turnEventsKey("turn-1"), turnEventsKey("turn-1")]);
+		expect(appended.map((entry) => entry.key)).toEqual([
+			turnEventsKey("turn-1"),
+			turnEventsKey("turn-1"),
+		]);
+		expect(expired).toContain(turnEventsKey("turn-1"));
 	});
 
 	it("continues the ids after the entries a dead writer left", async () => {
@@ -92,37 +91,13 @@ describe("RedisTurnEventWriter", () => {
 		expect(appended).toHaveLength(0);
 	});
 
-	it("drops non-terminal writes past the 500-entry queue cap but still writes done", async () => {
-		let releaseFirst: (() => void) | undefined;
-		const firstGate = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
-		const appendedJson: string[] = [];
-		let firstCall = true;
-		const redis: TurnEventsWriteClient = {
-			multi: () => {
-				let eventJson = "";
-				const chain: TurnEventsWriteChain = {
-					exec: async () => {
-						if (firstCall) {
-							firstCall = false;
-							await firstGate;
-						}
-						appendedJson.push(eventJson);
-						return [];
-					},
-					expire: () => chain,
-					xadd: (_key, _maxlen, _approx, _limit, _id, _field, event) => {
-						eventJson = event;
-						return chain;
-					},
-				};
-				return chain;
-			},
-		};
+	// Fails on the old writer: it dropped every event past 500 queued appends,
+	// and the browser stream broke on the gap.
+	it("appends a burst behind a slow Redis in batches, without a dropped event", async () => {
+		const { appendedIds, execCount, redis, releaseFirst } = gatedMulti();
 		const writer = new RedisTurnEventWriter(redis, () => 1_000);
 
-		for (let i = 0; i < 510; i += 1) {
+		for (let i = 0; i < 1_200; i += 1) {
 			await writer.write("turn-1", {
 				data: { phase: "running" },
 				type: "status",
@@ -132,14 +107,87 @@ describe("RedisTurnEventWriter", () => {
 			data: { status: "succeeded" },
 			type: "done",
 		});
-		releaseFirst?.();
+		releaseFirst();
 		await writer.close();
 
-		// 500 queued status writes + 1 terminal done write; the extra 10 dropped.
-		expect(appendedJson).toHaveLength(501);
-		expect(appendedJson.at(-1)).toContain('"type":"done"');
+		expect(appendedIds()).toEqual(
+			Array.from({ length: 1_201 }, (_, index) => String(index + 1)),
+		);
+		// The gated first MULTI holds 1 event; the other 1,200 need 3 more.
+		expect(execCount()).toBe(4);
+	});
+
+	it("makes the caller wait at 5,000 queued events until Redis drains them", async () => {
+		const { appendedIds, redis, releaseFirst } = gatedMulti();
+		const writer = new RedisTurnEventWriter(redis, () => 1_000);
+		// The first write sits in the gated MULTI and 4,999 wait in the queue.
+		// The next write makes 5,000 queued events.
+		for (let i = 0; i < 5_000; i += 1) {
+			await writer.write("turn-1", {
+				data: { phase: "running" },
+				type: "status",
+			});
+		}
+		let isLastWriteDone = false;
+		const lastWrite = writer
+			.write("turn-1", { data: { status: "succeeded" }, type: "done" })
+			.then(() => {
+				isLastWriteDone = true;
+			});
+		await Promise.resolve();
+
+		expect(isLastWriteDone).toBe(false);
+		releaseFirst();
+		await lastWrite;
+		await writer.close();
+		expect(appendedIds()).toHaveLength(5_001);
 	});
 });
+
+/**
+ * A `multi()` fake whose first `exec` waits until `releaseFirst` is called,
+ * like a slow Redis. It records the id of each appended event and the
+ * number of `exec` calls.
+ */
+function gatedMulti() {
+	let releaseFirst: () => void = () => undefined;
+	const firstGate = new Promise<void>((resolve) => {
+		releaseFirst = () => resolve();
+	});
+	const ids: string[] = [];
+	let execs = 0;
+	const redis: TurnEventsWriteClient = {
+		multi: () => {
+			const batch: string[] = [];
+			const chain: TurnEventsWriteChain = {
+				exec: async () => {
+					execs += 1;
+					if (execs === 1) {
+						await firstGate;
+					}
+					ids.push(
+						...batch.map(
+							(event) => turnStreamEventSchema.parse(JSON.parse(event)).id,
+						),
+					);
+					return [];
+				},
+				expire: () => chain,
+				xadd: (_key, _maxlen, _approx, _limit, _id, _field, event) => {
+					batch.push(event);
+					return chain;
+				},
+			};
+			return chain;
+		},
+	};
+	return {
+		appendedIds: () => ids,
+		execCount: () => execs,
+		redis,
+		releaseFirst: () => releaseFirst(),
+	};
+}
 
 /** A read client that answers each XREAD with the next scripted batch. */
 function fakeReadClient(batches: [string, string[]][][]): TurnEventsReadClient {

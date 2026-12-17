@@ -27,10 +27,19 @@ import type {
 const STREAM_TTL_SECONDS = 60 * 60;
 // The field of each stream entry; the value is one event as JSON.
 const EVENT_FIELD = "event";
-// Approximate entry cap on each turn event stream so a long turn stays bounded in Redis.
-const STREAM_MAX_LEN = "2000";
-// Cap queued appends waiting on Redis; non-terminal events drop when full to bound memory.
-const MAX_PENDING_WRITES = 500;
+// Approximate entry cap on each turn event stream. A full build turn writes
+// 15,000 to 30,000 events, and the key expires 1 h after the last append.
+// An entry uses about 300 bytes in Redis, so a full stream holds about 15 MB.
+// LIMIT: a turn past 50,000 events loses its oldest entries, so a reopen
+// replays from the middle and the browser chunk-count skip can fail.
+// Upgrade: resume the browser from a stream cursor, not a chunk count.
+const STREAM_MAX_LEN = "50000";
+// Most events that one MULTI appends. One round trip carries the whole batch,
+// so a fast model burst does not wait one round trip per event.
+const MAX_BATCH_EVENTS = 500;
+// Queued events at which `write` waits for the queue to drain. The harness
+// stream loop then slows down, and no event is dropped.
+const MAX_QUEUED_EVENTS = 5_000;
 // Valid Redis Stream cursor (`<ms>-<seq>` or `<ms>`). Rejects `$` and invalid input.
 const STREAM_CURSOR_PATTERN = /^\d+(?:-\d+)?$/;
 // 5 s per blocking read: the reader checks its abort signal between reads.
@@ -67,17 +76,24 @@ export type TurnEventsWriteChain = {
 /** The client calls the writer makes; an ioredis client fits it. */
 export type TurnEventsWriteClient = { multi(): TurnEventsWriteChain };
 
+/** One queued append: the stream key, the turn id for logs, and the event as JSON. */
+type QueuedTurnEvent = { key: string; turnId: string; eventJson: string };
+
 /**
- * `TurnEventWriter` of the harness host. `write` stamps `id` (1-based write
- * order) and `at`, then queues the append: the stream loop does not wait for
- * Redis, and the appends keep their order. `close` waits for the queue.
+ * `TurnEventWriter` of the harness host. The host makes one writer for each
+ * turn run, and recovery makes one for each append. `write` stamps `id`
+ * (1-based write order) and `at`, then queues the event. One drain loop
+ * appends the queue in batches of up to 500 events per MULTI, in write
+ * order. At 5,000 queued events `write` waits for the drain, so a burst
+ * slows the caller and never drops an event. `close` waits for the queue.
  */
 export class RedisTurnEventWriter implements TurnEventWriter {
 	private readonly logger = new Logger(RedisTurnEventWriter.name);
 	private sequence: number;
-	private tail: Promise<void> = Promise.resolve();
-	// LIMIT: 500 queued appends per writer; non-terminal events drop when full. Upgrade: backpressure the harness loop.
-	private pendingWrites = 0;
+	private queue: QueuedTurnEvent[] = [];
+	// The running drain loop. A resolved promise when no drain runs.
+	private drain: Promise<void> = Promise.resolve();
+	private isDraining = false;
 	private isClosed = false;
 
 	constructor(
@@ -98,54 +114,78 @@ export class RedisTurnEventWriter implements TurnEventWriter {
 			this.logger.warn(`Dropping ${event.type} for turn ${turnId}: closed`);
 			return;
 		}
-		// Keep `done` even under backpressure so the browser stream closes promptly.
-		if (this.pendingWrites >= MAX_PENDING_WRITES && event.type !== "done") {
-			this.logger.warn(
-				`Dropping ${event.type} for turn ${turnId}: write queue full`,
-			);
-			return;
-		}
 		this.sequence += 1;
 		const stamped: TurnStreamEvent = {
 			...event,
 			at: this.now(),
 			id: String(this.sequence),
 		};
-		const key = turnEventsKey(turnId);
-		this.pendingWrites += 1;
-		this.tail = this.tail.then(async () => {
-			try {
-				await this.redis
-					.multi()
-					.xadd(
-						key,
-						"MAXLEN",
-						"~",
-						STREAM_MAX_LEN,
-						"*",
-						EVENT_FIELD,
-						JSON.stringify(stamped),
-					)
-					.expire(key, STREAM_TTL_SECONDS)
-					.exec();
-			} catch (error) {
-				// A lost event is a gap in the browser stream, not a lost turn:
-				// the row and the message row keep the truth.
-				this.logger.warn(
-					`Turn event append failed for turn ${turnId}: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
-				);
-			} finally {
-				this.pendingWrites -= 1;
-			}
+		this.queue.push({
+			key: turnEventsKey(turnId),
+			turnId,
+			eventJson: JSON.stringify(stamped),
 		});
+		if (!this.isDraining) {
+			this.isDraining = true;
+			this.drain = this.drainQueue();
+		}
+		// Backpressure: a dropped part breaks the AI SDK stream in the browser,
+		// so the caller waits for Redis instead.
+		if (this.queue.length >= MAX_QUEUED_EVENTS) {
+			await this.drain;
+		}
 	}
 
 	/** Waits until every queued append reached Redis. */
 	async close(): Promise<void> {
 		this.isClosed = true;
-		await this.tail;
+		await this.drain;
+	}
+
+	// Appends the queue in batches until it is empty. A write during a batch
+	// joins the next batch, so the stream keeps the write order.
+	private async drainQueue(): Promise<void> {
+		try {
+			while (this.queue.length > 0) {
+				await this.appendBatch(this.queue.splice(0, MAX_BATCH_EVENTS));
+			}
+		} finally {
+			this.isDraining = false;
+		}
+	}
+
+	// Never rejects: nobody awaits the drain between writes, so a rejection
+	// would be unhandled and stop the host process.
+	private async appendBatch(batch: QueuedTurnEvent[]): Promise<void> {
+		try {
+			const chain = this.redis.multi();
+			const keys = new Set<string>();
+			for (const entry of batch) {
+				chain.xadd(
+					entry.key,
+					"MAXLEN",
+					"~",
+					STREAM_MAX_LEN,
+					"*",
+					EVENT_FIELD,
+					entry.eventJson,
+				);
+				keys.add(entry.key);
+			}
+			for (const key of keys) {
+				chain.expire(key, STREAM_TTL_SECONDS);
+			}
+			await chain.exec();
+		} catch (error) {
+			// A lost batch is a gap in the browser stream, not a lost turn:
+			// the row and the message row keep the truth.
+			const turnIds = [...new Set(batch.map((entry) => entry.turnId))];
+			this.logger.warn(
+				`Turn event append failed for ${batch.length} events of turns ${turnIds.join(", ")}: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
 	}
 }
 
