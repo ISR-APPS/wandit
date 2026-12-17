@@ -40,14 +40,14 @@ describe("server env billing guard", () => {
 			issuePaths: [["SLICKPAY_ENVIRONMENT"]],
 		},
 		{
-			name: "refuses a user key on Railway production",
+			name: "accepts a production user key on Railway production",
 			values: {
 				RAILWAY_ENVIRONMENT_NAME: "production",
 				SLICKPAY_PUBLIC_KEY: "key",
 				SLICKPAY_ENVIRONMENT: "production",
 				SLICKPAY_ACCOUNT_TYPE: "user",
 			},
-			issuePaths: [["SLICKPAY_ENVIRONMENT"]],
+			issuePaths: [],
 		},
 		{
 			name: "accepts the sandbox test key on Railway staging",

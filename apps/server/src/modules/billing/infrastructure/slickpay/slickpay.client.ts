@@ -50,7 +50,7 @@ export type SlickpayClientDeps = {
 	/** `SLICKPAY_PUBLIC_KEY`, the SlickPay API key. It stays on the server: it can read every invoice. */
 	publicKey: string;
 	environment: SlickpayEnvironment;
-	/** `SLICKPAY_ACCOUNT_TYPE`: "merchant" for the Wandit production key, "user" for the shared sandbox test key. */
+	/** `SLICKPAY_ACCOUNT_TYPE`: selects `merchants/invoices` or `users/invoices` to match the account that owns the key. */
 	accountType: keyof typeof INVOICES_PATHS;
 };
 
