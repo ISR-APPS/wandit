@@ -36,9 +36,7 @@ import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
-import { assertBackendEntitlement } from "../../../app-builder/domain/backend-lifecycle";
 import { TERMINAL_TURN_STATUSES } from "../../../app-builder/domain/turn-queue";
-import { AppBackendsRepository } from "../../../app-builder/infrastructure/persistence/app-backends.repository";
 import {
 	creditOwnerLockValue,
 	ownerFromIds,
@@ -78,8 +76,6 @@ const RELEASED_BACKEND_STATUSES = ["deleting", "error"] as const;
 export class ProjectSharingRepository {
 	constructor(
 		@Inject(DATABASE) private readonly db: Database,
-		@Inject(AppBackendsRepository)
-		private readonly backends: AppBackendsRepository,
 		@Inject(InviteLinksRepository)
 		private readonly inviteLinks: InviteLinksRepository,
 	) {}
@@ -251,17 +247,14 @@ export class ProjectSharingRepository {
 	}
 
 	/**
-	 * Moves a project to another workspace (workspaces-sharing.md 5). The slot
-	 * count and the owner-column writes run under the destination payer's lock,
-	 * so two moves cannot both take the last backend slot.
+	 * Moves a project to another workspace (workspaces-sharing.md 5). The move
+	 * checks and owner-column writes run under the destination payer's lock.
 	 */
 	async moveProject(input: {
 		projectId: string;
 		/** The owner columns the caller saw. The move answers `changed` when they differ. */
 		source: ProjectOwnerColumns;
 		destination: ProjectOwnerColumns;
-		/** Backends the destination payer may hold, from `backendLimitFor`. */
-		destinationBackendLimit: number;
 		/** True keeps direct grants and pending invitations. The new owner's grant goes away either way. */
 		keepCollaborators: boolean;
 	}): Promise<MoveResult> {
@@ -314,10 +307,8 @@ export class ProjectSharingRepository {
 						)
 						.limit(1),
 				),
-				destinationHasBackendSlot: assertBackendEntitlement(
-					input.destinationBackendLimit,
-					await this.backends.countActiveForOwner(destinationPayer, tx),
-				).allowed,
+				// Product rule: backend slot limits are disabled; destination payers are billed by credits.
+				destinationHasBackendSlot: true,
 				deviceSessionActive: await has(
 					tx
 						.select({ id: deviceSessions.id })

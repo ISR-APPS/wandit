@@ -75,7 +75,6 @@ import {
 } from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import {
 	LLM_PRECALL_RESERVE_MICROS,
-	LLM_PROXY_DAILY_USER_CAP_USD,
 	LLM_RUN_RATE_LIMIT_PER_MINUTE,
 	type LlmRequestAdmission,
 	type LlmSpendCounterStore,
@@ -658,12 +657,14 @@ export class LlmProxyService {
 			return;
 		}
 
-		// GENERATION_BILLING_MODE=off is the local test mode. It skips both
-		// spend caps, so a long build runs to its end. The env schema refuses
+		// GENERATION_BILLING_MODE=off is the local test mode. It skips the run
+		// spend cap, so a long build runs to its end. The env schema refuses
 		// `off` when NODE_ENV=production.
 		const spendCapsOff = this.env.GENERATION_BILLING_MODE === "off";
 
 		// 4. Per-run spend cap from the token claims (plus atomic pending holds).
+		// Product rule: no per-user daily LLM cap applies; users are charged by
+		// credits, and `claims.capUsd` enforces the payer's credit budget.
 		// UNIT: claims carry USD; counters carry micros.
 		const capMicros = Math.round(claims.capUsd * 1_000_000);
 		if (
@@ -678,23 +679,6 @@ export class LlmProxyService {
 				reason: "run_cap",
 				rowStatus: "cap_rejected",
 				bodyFields: { capUsd: claims.capUsd },
-			});
-			return;
-		}
-
-		// 5. Per-user daily spend cap. LLM_DAILY_CAP_OFF removes only this cap,
-		// for staging tests; the run cap above still stops a turn.
-		if (
-			!spendCapsOff &&
-			this.env.LLM_DAILY_CAP_OFF !== true &&
-			admission.userSpendMicros >= LLM_PROXY_DAILY_USER_CAP_USD * 1_000_000
-		) {
-			await this.reject(reply, claims, input, startedAt, {
-				status: 402,
-				code: "V2_DAILY_CAP_REACHED",
-				message: "Daily LLM spend cap reached",
-				reason: "daily_cap",
-				rowStatus: "cap_rejected",
 			});
 			return;
 		}
@@ -785,9 +769,7 @@ export class LlmProxyService {
 		}
 	}
 
-	private requireEnv(
-		name: Exclude<keyof LlmProxyEnv, "LLM_DAILY_CAP_OFF">,
-	): string {
+	private requireEnv(name: keyof LlmProxyEnv): string {
 		const value = this.env[name];
 		if (value === undefined) {
 			throw new ServiceUnavailableException({

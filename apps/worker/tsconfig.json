@@ -24,6 +24,7 @@
 		"../server/src/modules/credits/domain/errors/insufficient-credits.error.ts",
 		"../server/src/modules/credits/domain/errors/member-credit-limit.error.ts",
 		"../server/src/modules/credits/infrastructure/persistence/credits.repository.ts",
+		"../server/src/modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service.ts",
 		"../server/src/modules/lifecycle-events/application/services/lifecycle-events.service.ts",
 		"../server/src/modules/lifecycle-events/domain/lifecycle-event.ts",
 		"../server/src/modules/lifecycle-events/infrastructure/persistence/lifecycle-events.repository.ts",

@@ -560,12 +560,9 @@ steps that a restore can undo. There it pauses idle backends, but it never
 deletes, never bills, and never stops a published app. `BACKEND_IDLE_DAYS`
 and `BACKEND_IDLE_DAYS_PUBLISHED` override the idle windows; leave them
 unset in production until WANDIT-153 settles the numbers.
-`LLM_DAILY_CAP_OFF=true` on the API removes the $50 daily LLM spend cap per
-user; the run cap still applies. Set it only on staging; on Railway
-production the API forces it to false.
-`BACKEND_LIMIT_OFF=true` on the API removes the paid-owner limit on
-backends, so testers who never topped up get one. Set it only on staging or on a
-local API for tests; on Railway production the API forces it to false.
+The per-payer backend slot limit and the $50 daily LLM spend cap per user are
+disabled; users are charged by credits, and the per-run cap and zero-credit
+pause enforce the payer's credit budget.
 
 ## Mobile builds (WANDIT-194)
 
