@@ -518,13 +518,13 @@ on the namespace of that environment. Log lines in Sentry:
   debit stops at 1,000 credits. Check the app.
 - `hosting.orphan-usage` (warning): Cloudflare reports usage of a project
   that has no payer now (a purged project). The platform pays this usage.
-- `hosting.bill-failed`, `hosting.payment-failed`, `hosting.lift-failed`:
-  one project failed. The next hour tries it again.
+- `hosting.bill-failed`, `hosting.payment-failed`: one project failed. The
+  next hour tries it again.
 
 A payer with a settled balance of 0 or less gets 7 days of grace. Then the
 task suspends the app with the reason `billing`. A newest billed day of 1
-credit or more suspends it at once. After a top-up, the next run lifts the
-suspension.
+credit or more suspends it at once. After a top-up, the next run queues the
+task `credit-recovery` for the payer (see below).
 
 The task `zero-credit-pause` does not wait for this grace. It suspends the
 live apps of a payer when a debit or a revoke leaves a balance of 0 or less.
@@ -543,10 +543,52 @@ each start that is lost.
 A top-up during a stop logs `zero-credit-pause.app-undone` or
 `zero-credit-pause.backend-undone`. `zero-credit-pause.row-moved` says that
 another writer, for example a project delete, changed the row first.
-`zero-credit-pause.backend-undo-failed` needs an operator. The payer has
-credits, but its backend is still paused, and no later run restores it. Sentry
-gets this event at once, with the project id and the ref. Restore the backend
-by hand (section "Backend lifecycle").
+`zero-credit-pause.backend-undo-failed` sends a Sentry event at once, with the
+project id and the ref. The task then queues `credit-recovery`, which tries the
+wake again. Restore the backend by hand (section "Backend lifecycle") only when
+`credit-recovery.backend-stuck` or `credit-recovery.start-failed` follows after
+the last attempt.
+
+The task `credit-recovery` brings the apps of a payer back online after a
+top-up. The Stripe top-up, the Stripe invoice, the Slickpay top-up, the
+offline top-up, and the admin credit grants queue it. The task
+`zero-credit-pause` queues it after a top-up during a stop. The hourly task
+queues it for each payer with a `billing` stop, or with a live app whose
+backend a `no_credits` pause stopped. That is the fallback.
+
+The run does these steps for each live app of the payer:
+
+1. It finds the backend that a pause stopped for `no_credits`
+   (`app_backends.pause_reason`). Under a `billing` stop, a paused backend with
+   no reason wakes too: a worker older than migration 0111 paused it. It wakes
+   that backend and waits until Supabase reports `ACTIVE_HEALTHY`. The wait
+   ends 10 minutes after the start of the run.
+2. When the backend is active, it lifts the `billing` suspension. A site
+   with a sleeping backend never comes back online, because sign-in and data
+   calls would fail.
+
+The run never wakes a backend that an idle pause stopped. It never lifts a
+staff reason, and it never wakes the backend of an app with a staff reason.
+The two payer tasks share the queue `payer-billing`, so a pause and a recovery
+of one payer never run at the same time.
+
+Log lines:
+
+- `credit-recovery.start-failed`, `credit-recovery.finish-failed`: one
+  project failed. The task makes 4 attempts. After the last one, Sentry gets
+  one event.
+- `credit-recovery.backend-stuck`: the outcome `restore_failed` says that
+  Supabase cannot restore the project. The outcome `moved` says that another
+  writer moved the row during the wait, for example a restore timeout of the
+  Cloud tab. Under a `billing` stop, Sentry gets this event at once. The app
+  stays offline. Check the backend in the Cloud tab or in Supabase.
+- `credit-recovery.backend-not-wakeable`: the credit-paused row is `error`
+  (an earlier restore failed), `creating` (a retry runs), or `deleting`. The
+  app stays offline until the backend works again. Under a `billing` stop,
+  Sentry gets an event each hour until the backend is fixed.
+- `credit-recovery.restore-refused`: Supabase refused every restore for 5
+  minutes, for example for a project paused past its restore limit. Sentry
+  gets an event. The hourly fallback tries again each hour.
 
 ## Backend lifecycle (WANDIT-184)
 

@@ -337,6 +337,7 @@ describe("AppBackendsRepository.markActive", () => {
 			failureRequestId: null,
 			failureSource: null,
 			lastActiveAt,
+			pauseReason: null,
 			sentryEventId: null,
 			status: "active",
 		});
@@ -445,13 +446,16 @@ describe("AppBackendsRepository.touchActive", () => {
 });
 
 describe("AppBackendsRepository.markPaused", () => {
-	it("moves an active row to paused and stamps pausedAt", async () => {
+	it("moves an active row to paused and stamps pausedAt and the reason", async () => {
 		const { repository, set, where } = setupCasUpdate([{ id: "backend-1" }]);
 
-		await expect(repository.markPaused("project-1")).resolves.toBe(true);
+		await expect(
+			repository.markPaused("project-1", "no_credits"),
+		).resolves.toBe(true);
 
 		expect(set).toHaveBeenCalledWith({
 			pausedAt: expect.any(Date),
+			pauseReason: "no_credits",
 			status: "paused",
 		});
 		const predicate = compile(where.mock.calls[0]?.[0]);
@@ -462,12 +466,14 @@ describe("AppBackendsRepository.markPaused", () => {
 	it("answers false when the row left active", async () => {
 		const { repository } = setupCasUpdate([]);
 
-		await expect(repository.markPaused("project-1")).resolves.toBe(false);
+		await expect(repository.markPaused("project-1", "idle")).resolves.toBe(
+			false,
+		);
 	});
 });
 
 describe("AppBackendsRepository.markRestored", () => {
-	it("moves a restoring row to active, clears pausedAt, and stamps activity", async () => {
+	it("moves a restoring row to active, clears pausedAt and the reason, and stamps activity", async () => {
 		const { repository, set, where } = setupCasUpdate([{ id: "backend-1" }]);
 
 		await expect(repository.markRestored("project-1")).resolves.toBe(true);
@@ -476,6 +482,7 @@ describe("AppBackendsRepository.markRestored", () => {
 			computeBilledThrough: expect.any(Date),
 			lastActiveAt: expect.any(Date),
 			pausedAt: null,
+			pauseReason: null,
 			status: "active",
 		});
 		const predicate = compile(where.mock.calls[0]?.[0]);

@@ -1,7 +1,8 @@
 /**
  * Zero-credit pause runtime: suspends the published V2 apps of one payer with no
  * credits, then pauses its Supabase backends. Both keep their data for a later restore.
- * When a top-up lands during a stop, it undoes that stop.
+ * When a top-up lands during a stop, it undoes that stop. The `credit-recovery` task
+ * reuses `restoreBackend` and `isFunded`.
  * `zero-credit-pause.task.ts` calls `createZeroCreditPauseRuntime`; the spec calls
  * `runZeroCreditPause` with fakes. It calls `PublicationSuspensionService`, the hosting and
  * backend repositories, `SupabaseManagementClient`, the turn lock, and the hosting meter.
@@ -29,6 +30,7 @@ import { AuditEventsRepository } from "../modules/app-builder/infrastructure/per
 import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-builds.repository";
 import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
 import {
+	type BackendRef,
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
@@ -57,7 +59,7 @@ const RESTORE_RETRY_MS = 15_000;
 export type ZeroCreditPauseDeps = {
 	/** Reads the settled balance of the payer, in centi-credits. */
 	credits: Pick<CreditsService, "getSettledBalance">;
-	/** The live apps of the payer, and the column that lets the hourly run lift a suspension. */
+	/** The live apps of the payer, and the column that lets the `credit-recovery` task lift a suspension. */
 	hosting: Pick<AppHostingRepository, "listLiveApps" | "setUnpaidSince">;
 	/** Stops an app with reason `billing`, and serves it again when a top-up lands during the stop. */
 	suspension: Pick<
@@ -202,7 +204,7 @@ async function suspendApps(
 				);
 			}
 			const now = deps.now();
-			// The hourly run lifts only rows with the column set, so it is set before the stop.
+			// The `credit-recovery` task lifts only rows with the column set, so it is set before the stop.
 			if (app.hostingUnpaidSince === null) {
 				await deps.hosting.setUnpaidSince(app.projectId, now);
 			}
@@ -215,7 +217,7 @@ async function suspendApps(
 				continue;
 			}
 			deps.logger.info("zero-credit-pause.app-suspended", fields);
-			// A top-up can land during the stop. A paying customer must not wait for the hourly lift.
+			// A top-up can land during the stop. A paying customer must not wait for the recovery run.
 			if (!(await isFunded(deps, payer))) {
 				result.suspended += 1;
 				continue;
@@ -234,7 +236,7 @@ async function suspendApps(
 				...fields,
 				error: getErrorMessage(error),
 			});
-			// The undo failed. The column is still set, so the hourly `app-hosting` run lifts the app.
+			// The undo failed. The column is still set, so the `credit-recovery` run that the task queues lifts the app.
 			if (result.funded) {
 				return;
 			}
@@ -243,7 +245,7 @@ async function suspendApps(
 }
 
 // Pauses each active backend of the payer. A backend that is already paused or changing stays as it is.
-// LIMIT: a top-up after the check that follows a pause does not wake that backend; the owner or the next turn wakes it. Upgrade: restore the `no_credits` backends of a payer at its top-up.
+// A top-up after the check that follows a pause starts the `credit-recovery` task, which wakes the backend.
 async function pauseBackends(
 	deps: ZeroCreditPauseDeps,
 	payer: CreditOwner,
@@ -356,13 +358,18 @@ async function undoPauseIfFunded(
 	}
 }
 
-// Sends the restore call until Supabase takes it, then moves the row to `restoring`.
-// The Cloud tab, the next turn, or the daily sweep then moves it to `active`.
-// False when another writer moved the row first, for example a project delete.
-async function restoreBackend(
-	deps: ZeroCreditPauseDeps,
-	client: NonNullable<ZeroCreditPauseDeps["client"]>,
-	row: BackendLifecycleRow,
+/**
+ * Sends the restore call until Supabase takes it, then moves the row to `restoring`.
+ * The `credit-recovery` task, the Cloud tab, the next turn, or the daily sweep then moves it to `active`.
+ * False when another writer moved the row first, for example a project delete. Rejects after 5 min of refusals.
+ */
+export async function restoreBackend(
+	deps: Pick<ZeroCreditPauseDeps, "now" | "sleep"> & {
+		/** Re-reads the row before each call, and moves it to `restoring` at the end. */
+		backends: Pick<AppBackendsRepository, "findByProjectId" | "markRestoring">;
+	},
+	client: Pick<SupabaseManagementClient, "getProject" | "restoreProject">,
+	row: BackendRef,
 ): Promise<boolean> {
 	const scope = { projectId: row.projectId, ref: row.ref };
 	const deadline = deps.now().getTime() + RESTORE_WINDOW_MS;
@@ -404,8 +411,8 @@ async function restoreBackend(
 	return true;
 }
 
-// True when the payer can pay again: the same rule as the hourly lift of a suspension.
-async function isFunded(
+/** True when the payer can pay again: a settled balance above 0. The `credit-recovery` task reads the same rule. */
+export async function isFunded(
 	deps: Pick<ZeroCreditPauseDeps, "credits">,
 	payer: CreditOwner,
 ): Promise<boolean> {

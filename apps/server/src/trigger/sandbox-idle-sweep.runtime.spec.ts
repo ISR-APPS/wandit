@@ -323,7 +323,7 @@ describe("runSandboxIdleSweep", () => {
 			projectId: "proj-ok",
 			ref: "ref-ok-1234567890123",
 		});
-		expect(markPaused).toHaveBeenCalledWith("proj-ok");
+		expect(markPaused).toHaveBeenCalledWith("proj-ok", "idle");
 		expect(auditInsert).toHaveBeenCalledWith(
 			expect.objectContaining({
 				action: "backend.paused",

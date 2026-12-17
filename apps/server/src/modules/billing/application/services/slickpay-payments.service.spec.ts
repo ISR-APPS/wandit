@@ -494,6 +494,7 @@ function createContext(options: ContextOptions = {}) {
 			},
 		},
 		cardCheckouts,
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return {
