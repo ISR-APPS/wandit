@@ -268,7 +268,8 @@ export function authCookiePrefix(input: {
 }
 
 function createBaseAuthOptions() {
-	// See TRUSTED_PROXY_CIDRS in @wandit/env: without these, a request whose
+	// See TRUSTED_PROXY_CIDRS in @wandit/env. The list matters when X-Real-IP
+	// is missing: without these, a request whose
 	// X-Forwarded-For has more than one hop resolves to NO client IP, and
 	// Better Auth then rate-limits every such caller through a single shared
 	// bucket per path. Empty list = single-hop/direct deployments only.
@@ -315,7 +316,13 @@ function createBaseAuthOptions() {
 						},
 					}
 				: {}),
-			...(trustedProxies.length > 0 ? { ipAddress: { trustedProxies } } : {}),
+			ipAddress: {
+				// Railway's edge sets `x-real-ip` to the visitor and drops a client value.
+				// Behind Cloudflare, `x-forwarded-for` holds only proxy hops.
+				// apps/server client-ip.ts reads the same headers in the same order.
+				ipAddressHeaders: ["x-real-ip", "x-forwarded-for"],
+				...(trustedProxies.length > 0 ? { trustedProxies } : {}),
+			},
 		},
 		account: { encryptOAuthTokens: true },
 		database: drizzleAdapter(db, {
