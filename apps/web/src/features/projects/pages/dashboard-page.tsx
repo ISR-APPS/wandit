@@ -1,21 +1,27 @@
 /**
  * Dashboard page at `/dashboard`: the prompt box that creates a project and
- * the project grid with search and status filters. The route file imports
+ * the project grid with a search, a kind filter, and a status filter. The
+ * "Templates" pill of the kind filter shows the starter template catalog in the
+ * grid. The grid grows by infinite scroll. The route file imports
  * it by path. Calls the projects queries, the V1 and V2 create hooks, and
  * the credits banners. From the landing it uses the key button, the platform
- * word, the V2 strip, and the V2 modal. It owns the app type and the Plan chip
- * of a V2 create.
+ * word, and the V2 launch modal. It owns the app type, the Plan chip, and the model
+ * menu with its thinking row of a V2 create. Below the grid, "Shared with me" lists the projects of
+ * other workspaces that the user has a direct grant on (features/project-sharing).
  */
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/MagnifyingGlass";
-import type { TargetPlatform } from "@wandit/contracts";
+import { useQuery } from "@tanstack/react-query";
+import { STARTER_TEMPLATES } from "@wandit/contracts/v2/starter-template-catalog";
 import { Button } from "@wandit/ui/components/button";
 import { Input } from "@wandit/ui/components/input";
 import { Tabs, TabsList, TabsTrigger } from "@wandit/ui/components/tabs";
 import { cn } from "@wandit/ui/lib/utils";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Spark } from "@/components/logo";
 import {
+	sentThinkingOf,
+	useBuilderModelPick,
 	useCreateAppProjectWithPrompt,
 	useV2BuilderEnabled,
 } from "@/features/app-builder";
@@ -27,11 +33,20 @@ import {
 } from "@/features/credits";
 import {
 	KeycapButton,
+	nextTargetPlatform,
 	PlatformToken,
-	V2ComingSoonBanner,
 	V2RolloutDialog,
 } from "@/features/landing";
+import {
+	sharedProjectsQuery,
+	useSharingEnabled,
+} from "@/features/project-sharing";
+import {
+	filterStarterTemplates,
+	StarterTemplateCard,
+} from "@/features/templates";
 import { PendingInvitesBanner } from "@/features/workspaces/components/pending-invites-banner";
+import { type AppTypeChoice, toAppTypeTarget } from "@/lib/app-type-choice";
 import { useDictionary, useTranslation } from "@/lib/i18n";
 import type { Project } from "../api/dto";
 import { useProjectsQuery } from "../api/projects.queries";
@@ -46,11 +61,63 @@ import {
 
 type StatusFilter = "all" | "published" | "drafts";
 
-function matchesFilter(project: Project, filter: StatusFilter): boolean {
+function matchesStatus(project: Project, filter: StatusFilter): boolean {
 	if (filter === "all") return true;
 	if (filter === "published") return project.status === "published";
 	return project.status !== "published";
 }
+
+/** "templates" shows the starter template catalog in the grid, in place of the projects. */
+type KindFilter = "all" | "web" | "mobile" | "templates";
+
+function matchesKind(
+	project: Project,
+	filter: Exclude<KindFilter, "templates">,
+): boolean {
+	return filter === "all" || project.targetPlatform === filter;
+}
+
+/** Cards per step of the infinite scroll. 12 fills whole rows of 1, 2, 3, and 4 columns. */
+const GRID_STEP = 12;
+
+/**
+ * Infinite scroll of a grid that has all its items in memory. It shows
+ * GRID_STEP more cards each time the sentinel under the grid comes near the
+ * viewport. A new `resetKey` (a filter change) starts again at the first step.
+ */
+// LIMIT: the API sends every project in one answer, and only the render is in steps. Upgrade: the
+// `/api/v1/projects/paged` route with kind and status params, read with useInfiniteQuery.
+function useRevealedCount(total: number, resetKey: string) {
+	const sentinelRef = useRef<HTMLDivElement>(null);
+	const [step, setStep] = useState({ count: GRID_STEP, resetKey });
+	const count = step.resetKey === resetKey ? step.count : GRID_STEP;
+
+	// A new observer after each step reads the new layout. On a tall screen the
+	// sentinel is still near, so its first callback adds the next step at once.
+	useEffect(() => {
+		const sentinel = sentinelRef.current;
+		if (!sentinel || count >= total) return;
+		const observer = new IntersectionObserver(
+			([entry]) => {
+				if (entry?.isIntersecting) {
+					setStep({ count: count + GRID_STEP, resetKey });
+				}
+			},
+			// 600px: the next cards load before the user reaches the end of the grid.
+			{ rootMargin: "0px 0px 600px 0px" },
+		);
+		observer.observe(sentinel);
+		return () => observer.disconnect();
+	}, [count, total, resetKey]);
+
+	return { sentinelRef, visibleCount: count };
+}
+
+/** The selected filter is a night pill, like the language switch of the landing page. */
+const FILTER_LIST_CLASS =
+	"h-9 rounded-full border-0 bg-night/[0.05] p-1 dark:bg-white/[0.06]";
+const FILTER_TRIGGER_CLASS =
+	"rounded-full px-3 font-grotesk font-semibold text-night/60 text-xs hover:text-night data-[state=active]:bg-night data-[state=active]:text-paper data-[state=active]:hover:text-paper dark:text-foreground/60 dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-spark dark:data-[state=active]:text-night dark:hover:text-foreground dark:data-[state=active]:hover:text-night";
 
 /** No project yet: a night app tile, like the ideas wall of the landing, and the build key. */
 function EmptyState({ onCta }: { onCta: () => void }) {
@@ -88,7 +155,7 @@ function NoResultsState({
 	query,
 	onClear,
 }: {
-	/** The trimmed search text. Empty when only the status filter hides the projects. */
+	/** The trimmed search text. Empty when only a filter hides the projects. */
 	query: string;
 	onClear: () => void;
 }) {
@@ -122,7 +189,7 @@ function NoResultsState({
 }
 
 export default function DashboardPage() {
-	const { t } = useTranslation();
+	const { t, locale } = useTranslation();
 	const landingHero = useDictionary().landing.hero;
 	const { data: projects, isPending } = useProjectsQuery();
 	// Product rule: a user in the V2 rollout builds an app with the V2 engine;
@@ -136,18 +203,31 @@ export default function DashboardPage() {
 	// first render: the autostart below creates with this state, and it can
 	// run before an effect could set it. The title word and the mode menu of
 	// the prompt box both show and set this one state.
-	const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>(
-		() => promptStash.peek()?.targetPlatform ?? "web",
-	);
+	const [appType, setAppTypeState] = useState<AppTypeChoice>(() => {
+		const stashed = promptStash.peek()?.targetPlatform;
+		// Product rule: mobile app creation is coming soon, so stashed mobile drafts fall back to web.
+		return stashed === "desktop" ? "desktop" : "web";
+	});
+	// Product rule: prevent selecting mobile until mobile creation launches.
+	const setAppType = (next: AppTypeChoice) => {
+		setAppTypeState(next === "mobile" ? "web" : next);
+	};
+	// The title word reads the platform field of the selected app type.
+	const { targetPlatform } = toAppTypeTarget(appType);
 	// Product rule: Plan Mode is on by default for a new V2 app. A landing
 	// draft carries its own mode, read on the first render for the same reason.
 	const [isPlanMode, setIsPlanMode] = useState(
 		() => (promptStash.peek()?.mode ?? "plan") === "plan",
 	);
+	// The model of the first turn. null is the scope of the next new project,
+	// so the menu remembers the last pick of a create.
+	const modelPick = useBuilderModelPick(null, v2Enabled);
 	const v1Flow = useCreateProjectWithPrompt();
 	const v2Flow = useCreateAppProjectWithPrompt(
-		targetPlatform,
+		appType,
 		isPlanMode ? "plan" : "build",
+		modelPick.modelId,
+		sentThinkingOf(modelPick.tiers, modelPick.modelId, modelPick.thinking),
 	);
 	const { create, isCreating, insufficientOpen, setInsufficientOpen } =
 		v2Enabled ? v2Flow : v1Flow;
@@ -161,21 +241,60 @@ export default function DashboardPage() {
 
 	const [query, setQuery] = useState("");
 	const [filter, setFilter] = useState<StatusFilter>("all");
+	const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+	// The pills hide when the V2 switch turns off, so a hidden pick must not hide projects.
+	const activeKindFilter: KindFilter = v2Enabled ? kindFilter : "all";
 	const promptSectionRef = useRef<HTMLDivElement>(null);
 
+	const isTemplatesView = activeKindFilter === "templates";
 	const filtered = useMemo(() => {
+		if (activeKindFilter === "templates") return [];
 		const q = query.trim().toLowerCase();
 		return (projects ?? []).filter(
 			(project) =>
-				matchesFilter(project, filter) &&
+				matchesStatus(project, filter) &&
+				matchesKind(project, activeKindFilter) &&
 				(!q ||
 					project.name.toLowerCase().includes(q) ||
 					project.prompt.toLowerCase().includes(q)),
 		);
-	}, [projects, query, filter]);
+	}, [projects, query, filter, activeKindFilter]);
+	// The catalog is static, so the "Templates" pill filters it here with the same search text.
+	const templateResults = useMemo(
+		() =>
+			isTemplatesView
+				? filterStarterTemplates(
+						STARTER_TEMPLATES,
+						{ q: query },
+						locale,
+						(category) => t(`templates.categories.${category}`),
+					)
+				: [],
+		[isTemplatesView, query, locale, t],
+	);
+	const { sentinelRef, visibleCount } = useRevealedCount(
+		isTemplatesView ? templateResults.length : filtered.length,
+		`${activeKindFilter}|${filter}|${query}`,
+	);
+	// The badge counts the list of the grid: every project, or the templates that match the search.
+	const listCount = isTemplatesView ? templateResults.length : projects?.length;
+
+	const isSharingEnabled = useSharingEnabled();
+	// A failed load hides the section. The query cache reports the error.
+	const { data: sharedProjects } = useQuery(
+		sharedProjectsQuery(isSharingEnabled),
+	);
+	// A grant on a project of the active workspace already shows it in the main grid.
+	const sharedOnly = useMemo(() => {
+		const gridIds = new Set((projects ?? []).map((project) => project.id));
+		return (sharedProjects?.projects ?? []).filter(
+			(project) => !gridIds.has(project.id),
+		);
+	}, [projects, sharedProjects]);
 
 	const hasProjects = (projects?.length ?? 0) > 0;
-	const isFiltering = query.trim().length > 0 || filter !== "all";
+	const isFiltering =
+		query.trim().length > 0 || filter !== "all" || activeKindFilter !== "all";
 
 	const focusPrompt = () => {
 		promptSectionRef.current?.scrollIntoView({
@@ -190,15 +309,14 @@ export default function DashboardPage() {
 	const clearFilters = () => {
 		setQuery("");
 		setFilter("all");
+		setKindFilter("all");
 	};
 
 	return (
 		<DashboardShell>
 			<div className="mx-auto w-full max-w-6xl px-4 pb-16 md:px-6">
-				{/* "/" sends signed-in users to the dashboard, so the dashboard repeats the V2 strip. */}
-				<V2ComingSoonBanner className="mt-4 rounded-2xl md:mt-6 dark:ring-1 dark:ring-white/10" />
-				{/* Product rule: only a user without V2 gets the "access soon" modal. */}
-				{v2Enabled ? null : <V2RolloutDialog />}
+				{/* Product rule: announce the V2 launch once to every signed-in user. */}
+				<V2RolloutDialog />
 				<PendingInvitesBanner className="mt-6" />
 				{/* The prompt panel repeats the ember hero of the landing page. The first
 				    screen after sign-in then looks like the landing. */}
@@ -218,9 +336,7 @@ export default function DashboardPage() {
 									<PlatformToken
 										platform={targetPlatform}
 										onFlip={() =>
-											setTargetPlatform((current) =>
-												current === "mobile" ? "web" : "mobile",
-											)
+											setAppType(nextTargetPlatform(targetPlatform))
 										}
 									/>
 								</>
@@ -248,7 +364,7 @@ export default function DashboardPage() {
 									showModes
 									platformChoice={
 										v2Enabled
-											? { value: targetPlatform, onChange: setTargetPlatform }
+											? { value: appType, onChange: setAppType }
 											: undefined
 									}
 									planChoice={
@@ -256,6 +372,9 @@ export default function DashboardPage() {
 											? { value: isPlanMode, onChange: setIsPlanMode }
 											: undefined
 									}
+									modelChoice={v2Enabled ? modelPick : undefined}
+									// The V2 create route takes long prompts; the V1 route keeps 2,000 chars.
+									acceptsLongText={v2Enabled}
 									attachmentsEnabled
 									disabled={promptLocked}
 									initialValue={restoredPrompt}
@@ -279,9 +398,9 @@ export default function DashboardPage() {
 							<h2 className="font-bold font-grotesk text-[1.75rem] text-night tracking-[-0.035em] dark:text-foreground">
 								{t("projects.toolbarTitle")}
 							</h2>
-							{projects ? (
+							{listCount !== undefined ? (
 								<span className="rounded-full bg-night/[0.06] px-2 py-0.5 font-grotesk font-semibold text-night/60 text-xs tabular-nums dark:bg-white/[0.08] dark:text-foreground/60">
-									{projects.length}
+									{listCount}
 								</span>
 							) : null}
 						</div>
@@ -301,35 +420,96 @@ export default function DashboardPage() {
 									aria-label={t("projects.searchPlaceholder")}
 								/>
 							</div>
-							<Tabs
-								value={filter}
-								onValueChange={(value) => setFilter(value as StatusFilter)}
-							>
-								{/* The selected filter is a night pill, like the language switch of the landing page. */}
-								<TabsList className="h-9 rounded-full border-0 bg-night/[0.05] p-1 dark:bg-white/[0.06]">
-									{(
-										[
-											["all", "projects.filterAll"],
-											["published", "projects.filterPublished"],
-											["drafts", "projects.filterDrafts"],
-										] as const
-									).map(([value, labelKey]) => (
-										<TabsTrigger
-											key={value}
-											value={value}
-											className="rounded-full px-3 font-grotesk font-semibold text-night/60 text-xs hover:text-night data-[state=active]:bg-night data-[state=active]:text-paper data-[state=active]:hover:text-paper dark:text-foreground/60 dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-spark dark:data-[state=active]:text-night dark:hover:text-foreground dark:data-[state=active]:hover:text-night"
-										>
-											{t(labelKey)}
-										</TabsTrigger>
-									))}
-								</TabsList>
-							</Tabs>
+							{/* Product rule: only a V2 user builds web, mobile, and desktop apps, so only a V2 user gets the kind filter. */}
+							{v2Enabled ? (
+								<Tabs
+									// min-w-0 lets the root shrink below its pills, so the list can scroll on a phone.
+									className="min-w-0 max-w-full"
+									value={kindFilter}
+									// SAFETY: each TabsTrigger below has a KindFilter value.
+									onValueChange={(value) => setKindFilter(value as KindFilter)}
+								>
+									{/* On a phone the four pills scroll sideways and do not cut the row. */}
+									<TabsList
+										aria-label={t("projects.filterKindLabel")}
+										className={cn(
+											FILTER_LIST_CLASS,
+											"max-w-full justify-start overflow-x-auto [scrollbar-width:none]",
+										)}
+									>
+										{(
+											[
+												["all", "projects.filterAllKinds"],
+												["web", "projects.promptBox.platforms.web.label"],
+												["mobile", "projects.promptBox.platforms.mobile.label"],
+												["templates", "projects.filterTemplates"],
+											] as const
+										).map(([value, labelKey]) => (
+											<TabsTrigger
+												key={value}
+												value={value}
+												className={FILTER_TRIGGER_CLASS}
+											>
+												{t(labelKey)}
+											</TabsTrigger>
+										))}
+									</TabsList>
+								</Tabs>
+							) : null}
+							{/* A starter template has no status, so the status filter hides with the templates. */}
+							{isTemplatesView ? null : (
+								<Tabs
+									value={filter}
+									// SAFETY: each TabsTrigger below has a StatusFilter value.
+									onValueChange={(value) => setFilter(value as StatusFilter)}
+								>
+									<TabsList
+										aria-label={t("projects.filterStatusLabel")}
+										className={FILTER_LIST_CLASS}
+									>
+										{(
+											[
+												["all", "projects.filterAll"],
+												["published", "projects.filterPublished"],
+												["drafts", "projects.filterDrafts"],
+											] as const
+										).map(([value, labelKey]) => (
+											<TabsTrigger
+												key={value}
+												value={value}
+												className={FILTER_TRIGGER_CLASS}
+											>
+												{t(labelKey)}
+											</TabsTrigger>
+										))}
+									</TabsList>
+								</Tabs>
+							)}
 						</div>
 					</div>
 
 					{/* Grid */}
 					<div className="mt-5">
-						{isPending ? (
+						{isTemplatesView ? (
+							templateResults.length > 0 ? (
+								<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+									{templateResults
+										.slice(0, visibleCount)
+										.map((starterTemplate) => (
+											<StarterTemplateCard
+												key={starterTemplate.id}
+												starterTemplate={starterTemplate}
+											/>
+										))}
+								</div>
+							) : (
+								// The catalog is never empty, so only the search hides every template.
+								<NoResultsState
+									query={query.trim()}
+									onClear={() => setQuery("")}
+								/>
+							)
+						) : isPending ? (
 							<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
 								{Array.from({ length: GRID_SKELETON_COUNT }, (_, i) => (
 									// biome-ignore lint/suspicious/noArrayIndexKey: static placeholder list
@@ -338,7 +518,7 @@ export default function DashboardPage() {
 							</div>
 						) : filtered.length > 0 ? (
 							<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-								{filtered.map((project) => (
+								{filtered.slice(0, visibleCount).map((project) => (
 									<ProjectCard key={project.id} project={project} />
 								))}
 							</div>
@@ -347,8 +527,23 @@ export default function DashboardPage() {
 						) : (
 							<EmptyState onCta={focusPrompt} />
 						)}
+						{/* The infinite scroll watches this line. It stays mounted, so the observer always has a target. */}
+						<div ref={sentinelRef} aria-hidden />
 					</div>
 				</section>
+
+				{sharedOnly.length > 0 ? (
+					<section className="mt-12">
+						<h2 className="font-bold font-grotesk text-[1.75rem] text-night tracking-[-0.035em] dark:text-foreground">
+							{t("sharing.sharedWithMe.title")}
+						</h2>
+						<div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+							{sharedOnly.map((project) => (
+								<ProjectCard key={project.id} project={project} />
+							))}
+						</div>
+					</section>
+				) : null}
 			</div>
 		</DashboardShell>
 	);

@@ -1,12 +1,13 @@
 /**
  * Provisions the hidden Supabase backend of a new V2 project (D18).
+ * A desktop project never gets one: it keeps its data in a local SQLite file.
  * `AppProjectsService.create` calls it after the create transaction.
  * The Cloud route `POST backend` also calls it.
  * `TurnsService.create` calls it for each new chat message.
  * Both provision a missing row or a failed (`error`) row again.
- * It checks the plan entitlement (D3, WANDIT-184), writes the
- * `app_backends` row through `AppBackendsRepository`, and hands off to the
- * `provision-backend` task through `ProvisionBackendTaskStarter`.
+ * Backend slot limits are disabled; callers enforce credit balance before calling.
+ * It writes the `app_backends` row through `AppBackendsRepository` and hands off
+ * to the `provision-backend` task through `ProvisionBackendTaskStarter`.
  * Picks the region with pickSupabaseRegion from the request country code.
  */
 import { randomUUID } from "node:crypto";
@@ -14,10 +15,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { type SupabaseRegion, supabaseRegionSchema } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 
-import { resolveBillingPlan } from "../../../billing/application/services/resolve-billing-plan";
-import { SubscriptionsRepository } from "../../../billing/infrastructure/persistence/subscriptions.repository";
 import { subjectPayer } from "../../../credits/domain/credit-owner";
-import { assertBackendEntitlement } from "../../domain/backend-lifecycle";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import {
 	PROVISION_BACKEND_TASK_STARTER,
@@ -29,6 +27,8 @@ import {
 	type AppBackendRow,
 	AppBackendsRepository,
 } from "../../infrastructure/persistence/app-backends.repository";
+import { TurnProjectRepository } from "../../infrastructure/persistence/turn-project.repository";
+import { TEMPLATE_PROFILES } from "../../infrastructure/sandbox/template-profiles";
 
 @Injectable()
 export class BackendsService {
@@ -47,21 +47,17 @@ export class BackendsService {
 		private readonly starter: ProvisionBackendTaskStarter,
 		@Inject(V2_ENV)
 		private readonly v2Env: V2EnvSource,
-		/** The payer's subscription; the plan decides the backend limit. */
-		@Inject(SubscriptionsRepository)
-		private readonly subscriptions: Pick<
-			SubscriptionsRepository,
-			"findActiveByOwner"
-		>,
+		/** Reads the template of the project: a desktop app gets no backend. */
+		@Inject(TurnProjectRepository)
+		private readonly projects: Pick<TurnProjectRepository, "findForTurn">,
 	) {}
 
 	/**
 	 * The single entry of backend provisioning: project create, the Cloud
 	 * route `POST backend`, and each new chat message call it. An `error`
 	 * row gets a new run; any other row comes back as it is. Answers the
-	 * `app_backends` row; null means provisioning is not configured and
-	 * nothing was written. Throws
-	 * `BackendLimitReachedError` when the payer's plan has no free slot.
+	 * `app_backends` row; null means provisioning is not configured, or the
+	 * project is a desktop app, and nothing was written.
 	 */
 	async provisionBackend(
 		projectId: string,
@@ -86,19 +82,23 @@ export class BackendsService {
 			return null;
 		}
 
+		// Product rule: a desktop app keeps its data in a local SQLite file. A backend
+		// would take a plan slot and a Supabase project that the app never reaches.
+		const project = await this.projects.findForTurn(projectId);
+		if (project?.framework === TEMPLATE_PROFILES.desktop.framework) {
+			return null;
+		}
+
 		// Only a failed row needs the locked write: it provisions again.
 		const existing = await this.backends.findByProjectId(projectId);
 		if (existing !== null && existing.status !== "error") {
 			return existing;
 		}
 
-		// D3 product rule: the payer's plan caps the backends it holds. The
-		// payer is the org of an org project, else the user.
-		const subject = {
+		const payer = subjectPayer({
 			actorUserId: input.userId,
 			organizationId: input.organizationId,
-		};
-		const plan = await resolveBillingPlan(this.subscriptions, subject);
+		});
 
 		let region: SupabaseRegion = pickSupabaseRegion(input.countryCode);
 		const regionOverride = this.v2Env.SUPABASE_PLATFORM_REGION;
@@ -115,9 +115,8 @@ export class BackendsService {
 			}
 		}
 
-		// The count and the write run under one lock per payer, so two
-		// parallel creates cannot both pass the limit, and two retries of one
-		// `error` row cannot both start a run.
+		// Product rule: backend slot limits are disabled; payers are billed by credits.
+		// The per-payer lock still serializes concurrent creates and retries of one `error` row.
 		const outcome = await this.backends.writeCreatingWithinLimit(
 			{
 				organizationId: input.organizationId,
@@ -126,17 +125,14 @@ export class BackendsService {
 				requestKey: randomUUID(),
 				userId: input.userId,
 			},
-			subjectPayer(subject),
-			(ownedBackends) => assertBackendEntitlement(plan, ownedBackends),
+			payer,
+			() => ({ allowed: true }),
 		);
 		if (outcome.kind === "refused") {
 			this.logger.warn(
-				`supabase.provisioning.limit-reached project=${projectId} plan=${plan} limit=${outcome.refusal.limit}`,
+				`supabase.provisioning.limit-reached project=${projectId} payer=${payer.type} limit=${outcome.refusal.limit}`,
 			);
-			throw new BackendLimitReachedError(
-				outcome.refusal.plan,
-				outcome.refusal.limit,
-			);
+			throw new BackendLimitReachedError(outcome.refusal.limit, payer.type);
 		}
 		const row = outcome.row;
 		if (outcome.kind === "exists") {

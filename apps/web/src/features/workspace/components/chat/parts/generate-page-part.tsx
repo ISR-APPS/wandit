@@ -31,8 +31,8 @@ import {
 import { useState } from "react";
 import { useStopwatch } from "react-timer-hook";
 
-import { useBillingModal } from "@/features/billing/components/billing-modal-provider";
-import { usePurchasesEnabled } from "@/features/billing/lib/purchases";
+import { useBillingModal, usePurchasesEnabled } from "@/features/billing";
+import { useOutOfCredits } from "@/features/credits";
 import { invalidateBalanceAfterGenerationTerminal } from "@/features/credits/lib/terminal-balance-invalidation";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -184,6 +184,7 @@ function PageBuildCard({
 }) {
 	const { projectId } = useWorkspace();
 	const queryClient = useQueryClient();
+	const { starterPassRequired } = useOutOfCredits();
 	// A Retry/Resume replaces the transcript's dead handle for the rest of
 	// this mount: with the new run's handle when the server minted one, or
 	// with null (drop the old handle entirely) when it did not — the old
@@ -322,6 +323,7 @@ function PageBuildCard({
 				onDismiss={dismiss}
 				onRetry={retry}
 				retrying={retryMutation.isPending}
+				starterPassRequired={starterPassRequired}
 			/>
 		);
 	}
@@ -374,6 +376,7 @@ const PHASE_RANK: Record<PageBuildPhase, number> = {
 
 type RowState = "pending" | "active" | "done" | "hidden";
 
+/** A disconnected subscription keeps the last checklist visible without live animations. */
 export function PageBuildProgressView({
 	progress,
 	runState,
@@ -466,7 +469,7 @@ export function PageBuildProgressView({
 				: (progress?.headline ?? "Starting up…");
 
 	return (
-		<div className="rounded-xl border border-border bg-background p-[15px]">
+		<div className="rounded-[14px] border bg-card p-3.5 shadow-raised">
 			<span
 				role="status"
 				aria-live="polite"
@@ -476,16 +479,18 @@ export function PageBuildProgressView({
 				{`${header}. ${headline}`}
 			</span>
 			<div className="mb-2.5 flex items-center justify-between gap-3">
-				<span className="min-w-0 truncate text-sm">
+				<span className="min-w-0 text-sm">
 					<span
 						className={cn(
-							"font-medium",
+							"font-semibold",
 							failed ? "text-destructive" : "text-foreground",
 						)}
 					>
 						{header}
 					</span>
-					<span className="text-muted-foreground"> · {headline}</span>
+					<span className="mt-0.5 block text-muted-foreground text-xs leading-relaxed [overflow-wrap:anywhere]">
+						{headline}
+					</span>
 				</span>
 				{failed ? (
 					<AlertTriangle
@@ -499,7 +504,7 @@ export function PageBuildProgressView({
 								type="button"
 								onClick={onStop}
 								disabled={stopping}
-								className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-60"
+								className="inline-flex h-7 items-center gap-1.5 rounded-xl border px-2 text-muted-foreground text-xs transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-60"
 							>
 								<Square
 									className="size-2.5 fill-current"
@@ -521,7 +526,7 @@ export function PageBuildProgressView({
 			{failed ? null : (
 				<div className="mb-[13px] h-1 overflow-hidden rounded-full bg-border">
 					<div
-						className="h-full rounded-full bg-gradient-ember transition-[width] duration-700"
+						className="h-full rounded-full bg-ember transition-[width] duration-700 motion-reduce:transition-none"
 						style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
 					/>
 				</div>
@@ -680,7 +685,7 @@ export function PageBuildProgressView({
 				<button
 					type="button"
 					onClick={() => setTab("page")}
-					className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/5 px-3 py-1.5 text-[12.5px] text-ember-text transition-colors hover:bg-primary/10"
+					className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-xl border bg-card px-3 font-medium text-[13px] text-foreground transition-colors hover:bg-muted"
 				>
 					<ExternalLink className="size-3.5" aria-hidden />
 					Open the Page tab
@@ -729,6 +734,7 @@ export function FailedBuildCard({
 	onDismiss,
 	onRetry,
 	retrying = false,
+	starterPassRequired,
 }: {
 	/** Each action owns its pending label — a dismiss must never read "Retrying…". */
 	dismissing?: boolean;
@@ -736,10 +742,22 @@ export function FailedBuildCard({
 	onDismiss: (() => void) | undefined;
 	onRetry: (() => void) | undefined;
 	retrying?: boolean;
+	/** True when the active workspace pool must buy the Starter pass, from useOutOfCredits. */
+	starterPassRequired: boolean;
 }) {
-	const { openPlanPicker } = useBillingModal();
+	const { t } = useTranslation();
+	const { openTopup } = useBillingModal();
 	const purchasesEnabled = usePurchasesEnabled();
-	const copy = buildFailureCopy(failureCode);
+	// The server refuses a pool with no Starter pass with the same insufficient_credits code.
+	const isStarterPass =
+		starterPassRequired && failureCode === "insufficient_credits";
+	const copy = isStarterPass
+		? {
+				kicker: buildFailureCopy(failureCode).kicker,
+				title: t("workspace.chat.pageBuild.starterPass.title"),
+				message: t("workspace.chat.pageBuild.starterPass.message"),
+			}
+		: buildFailureCopy(failureCode);
 	// While all purchases are paused (beta), the top-up CTA is a dead end —
 	// fall through to Retry, which works once an admin grants credits.
 	const outOfCredits =
@@ -774,9 +792,11 @@ export function FailedBuildCard({
 							size="sm"
 							className="h-8 flex-1 text-[13px]"
 							disabled={busy}
-							onClick={() => openPlanPicker("generate_page")}
+							onClick={() => openTopup("generate_page")}
 						>
-							Top up wallet
+							{isStarterPass
+								? t("workspace.chat.pageBuild.starterPass.cta")
+								: "Top up wallet"}
 						</Button>
 					) : retryable && onRetry ? (
 						<Button

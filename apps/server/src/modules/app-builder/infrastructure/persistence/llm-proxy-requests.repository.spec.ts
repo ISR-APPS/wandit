@@ -100,6 +100,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "12000",
 					cache_read_tokens: "180000",
 					cache_write_tokens: "20000",
+					unpriced_gateway_rows: "1",
 				},
 				{
 					model: "anthropic/claude-haiku-4-5",
@@ -108,6 +109,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "1000",
 					cache_read_tokens: "0",
 					cache_write_tokens: "0",
+					unpriced_gateway_rows: "2",
 				},
 			],
 		});
@@ -138,12 +140,13 @@ describe("LlmProxyRequestsRepository", () => {
 					cacheWriteTokens: 0,
 				},
 			],
+			unpricedGatewayRows: 3,
 		});
 
 		const compiled = compile(execute.mock.calls[0]?.[0]);
 		expect(compiled.sql).toContain('"llm_proxy_requests"."turn_id" = $1');
 		expect(compiled.sql).toContain(
-			"\"llm_proxy_requests\".\"status\" in ('ok', 'client_aborted')",
+			'("llm_proxy_requests"."status" in (\'ok\', \'client_aborted\') or ("llm_proxy_requests"."status" = \'upstream_error\' and "llm_proxy_requests"."reason" = \'stream_failed\'))',
 		);
 		expect(compiled.sql).toContain("group by");
 		expect(compiled.params).toEqual(["turn_1"]);
@@ -160,6 +163,7 @@ describe("LlmProxyRequestsRepository", () => {
 					output_tokens: "10",
 					cache_read_tokens: "0",
 					cache_write_tokens: "0",
+					unpriced_gateway_rows: "1",
 				},
 			],
 		});
@@ -171,6 +175,7 @@ describe("LlmProxyRequestsRepository", () => {
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			byModel: [],
+			unpricedGatewayRows: 0,
 		});
 	});
 
@@ -185,6 +190,7 @@ describe("LlmProxyRequestsRepository", () => {
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			byModel: [],
+			unpricedGatewayRows: 0,
 		});
 	});
 
@@ -209,5 +215,33 @@ describe("LlmProxyRequestsRepository", () => {
 		execute.mockResolvedValue({ rows: [{ started_at_ms: null }] });
 
 		expect(await repository.firstRequestStartedAtMs("turn_none")).toBeNull();
+	});
+
+	it("lists up to 500 unpriced gateway rows by default and respects a caller-supplied limit", async () => {
+		const { execute, repository } = setup();
+		execute.mockResolvedValue({
+			rows: [
+				{
+					model: "anthropic/claude-sonnet-5",
+					generation_id: "gen_1",
+					usd_micros: "0",
+				},
+			],
+		});
+
+		const rows = await repository.listUnpricedGatewayRows("turn_1");
+		expect(rows).toEqual([
+			{
+				model: "anthropic/claude-sonnet-5",
+				generationId: "gen_1",
+				usdMicros: 0,
+			},
+		]);
+		const defaultCompiled = compile(execute.mock.calls[0]?.[0]);
+		expect(defaultCompiled.params).toEqual(["turn_1", 500]);
+
+		await repository.listUnpricedGatewayRows("turn_1", 250);
+		const customCompiled = compile(execute.mock.calls[1]?.[0]);
+		expect(customCompiled.params).toEqual(["turn_1", 250]);
 	});
 });

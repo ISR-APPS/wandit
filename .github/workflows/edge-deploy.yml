@@ -1,18 +1,19 @@
 name: Edge Worker
 
 # Deploys the edge Worker that serves every published site. The staging
-# branch deploys env staging (wandit-edge-staging, a test host on
-# workers.dev). The main branch deploys env production (wandit-edge with
-# the */* route). A pull request runs a dry run against env production.
+# branch deploys env staging (wandit-edge-staging with the route
+# *-stg.wandit.app/*). The main branch deploys env production (wandit-edge
+# with the */* route). A pull request runs a dry run against env production.
 # That dry run validates the exact config a merge to main deploys. The
 # steps live in the reusable worker-deploy.yml.
 on:
   pull_request:
     # Only changes that can break the Worker run it. That is its source,
-    # the one workspace package it imports, the lockfile, and the two
-    # deploy workflows.
+    # the two workspace packages it imports (contracts and observability),
+    # the lockfile, and the two deploy workflows.
     paths:
       - apps/edge/**
+      - packages/contracts/**
       - packages/observability/**
       - pnpm-lock.yaml
       - .github/workflows/edge-deploy.yml
@@ -22,6 +23,7 @@ on:
     # A push that does not touch the edge Worker must not redeploy it.
     paths:
       - apps/edge/**
+      - packages/contracts/**
       - packages/observability/**
       - pnpm-lock.yaml
       - .github/workflows/edge-deploy.yml

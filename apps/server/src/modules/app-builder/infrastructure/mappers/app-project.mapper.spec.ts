@@ -7,8 +7,10 @@ import { mapAppProjectRow } from "./app-project.mapper";
 // spec must not import from another spec file.
 function projectRow(overrides: Partial<ProjectQueryRow> = {}): ProjectQueryRow {
 	return {
+		access: null,
 		activeSlug: null,
 		createdAt: new Date("2026-08-01T08:00:00.000Z"),
+		desktopEngine: null,
 		engine: "v2_app",
 		framework: "web-app",
 		hideWanditBadge: false,
@@ -21,6 +23,7 @@ function projectRow(overrides: Partial<ProjectQueryRow> = {}): ProjectQueryRow {
 		pendingDeploymentCount: 0,
 		previewImageUrl: null,
 		prompt: "Build me a booking app",
+		starterTemplateId: null,
 		targetPlatform: "web",
 		templateVersion: "web-app@1.0.0",
 		tiktokPixelId: null,

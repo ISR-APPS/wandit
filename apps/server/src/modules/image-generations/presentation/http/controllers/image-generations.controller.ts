@@ -1,4 +1,9 @@
-import { Controller, Get, Inject, Param, Res } from "@nestjs/common";
+/**
+ * HTTP routes of one image generation attempt: the poll and the forced download.
+ * They call ImageGenerationsService with the project scope of the caller.
+ * `RedisRateLimitGuard` counts each download in the store of ImageGenerationsModule.
+ */
+import { Controller, Get, Inject, Param, Res, UseGuards } from "@nestjs/common";
 import type { AuthUser } from "@wandit/auth";
 import {
 	type ImageGenerationAttempt,
@@ -10,6 +15,7 @@ import { z } from "zod";
 
 import { SkipResponseEnvelope } from "../../../../../infrastructure/http/skip-envelope.decorator";
 import { ZodValidationPipe } from "../../../../../infrastructure/http/zod-validation.pipe";
+import { RateLimit, RedisRateLimitGuard } from "../../../../app-builder";
 import { CurrentUser } from "../../../../auth";
 import { projectScopeFrom } from "../../../../projects/domain/project-scope";
 import type { WorkspaceContext } from "../../../../workspaces/domain/workspace-context";
@@ -45,6 +51,10 @@ export class ImageGenerationsController {
 
 	@Get(":attemptId/download/:index")
 	@SkipResponseEnvelope()
+	// Each call reads the full object into API memory and sends it out of Railway,
+	// which bills egress. So 60 per user in 10 min.
+	@UseGuards(RedisRateLimitGuard)
+	@RateLimit({ key: "image-download", limit: 60, windowMs: 600_000 })
 	async download(
 		@Param("attemptId", new ZodValidationPipe(uuidSchema))
 		attemptId: string,

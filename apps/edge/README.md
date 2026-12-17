@@ -7,6 +7,9 @@ published HTML from R2. A V2 app pointer (`kind: "app"`) hands the request
 to the app's own Worker in the dispatch namespace (see "V2 apps" below).
 Full design + production checklist: `docs/features/edge-serving.md`.
 
+Exception: the hosts `<id>-template.wandit.app` never reach this Worker. Each one has its own
+starter template preview Worker with a more specific route (`templates/starters/README.md`, "Live previews").
+
 ## Configs
 
 - `wrangler.jsonc` — canonical; used by deploy and by the vitest pool.
@@ -59,8 +62,9 @@ pnpm --filter edge check-types
 `.github/workflows/edge-deploy.yml` deploys the Worker through the reusable
 `.github/workflows/worker-deploy.yml`:
 
-- A push to `staging` deploys `wandit-edge-staging` (env `staging`): a test
-  host on `workers.dev`, the `wandit-staging` bucket, no route.
+- A push to `staging` deploys `wandit-edge-staging` (env `staging`): the
+  `wandit-staging` bucket and the route `*-stg.wandit.app/*`. Staging slugs
+  end with `-stg` (`SITES_SLUG_SUFFIX`), so staging sites open there.
 - A push to `main` deploys `wandit-edge` (env `production`) with the `*/*`
   route on the `wandit.app` zone.
 - A pull request runs the tests and a deploy dry run of env `production`.

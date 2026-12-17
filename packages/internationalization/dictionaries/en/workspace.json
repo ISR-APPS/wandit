@@ -2,11 +2,11 @@
 	"backToDashboard": "Back to dashboard",
 	"tabsAriaLabel": "Workspace views",
 	"autosaved": "Saved",
-	"upgrade": "Upgrade",
-	"upgradeCard": {
-		"titlePro": "Upgrade to Pro",
-		"titleBusiness": "Upgrade to Business",
-		"body": "More credits and features"
+	"topup": "Top up",
+	"topupCard": {
+		"titlePersonal": "Top up your wallet",
+		"titleTeam": "Top up the team wallet",
+		"body": "Credits never expire"
 	},
 	"meta": {
 		"title": "Workspace — Wandit"
@@ -707,8 +707,8 @@
 			"notCharged": "You were not charged.",
 			"connectorRefunded": "Your Wandit credits were returned. Check your {connector} balance.",
 			"attribution": {
-				"viaGateway": "{provider} via Vercel AI Gateway",
-				"viaOpenrouter": "{provider} via OpenRouter",
+				"viaGateway": "{provider}",
+				"viaOpenrouter": "{provider}",
 				"refusedPrompt": "{provider} refused this prompt: {text}",
 				"refusedPromptNoText": "{provider} refused this prompt.",
 				"outputFilter": "The content filter of {provider} stopped this generation.",
@@ -897,7 +897,12 @@
 			"receiptStoppedAt": "Build stopped at {percent}% — discarded.",
 			"receiptDismissed": "Failed build dismissed.",
 			"errorCode": "error · {code}",
-			"openPageTab": "Open the Page tab"
+			"openPageTab": "Open the Page tab",
+			"starterPass": {
+				"title": "This build needs the Starter pass.",
+				"message": "Your account cannot spend credits before the Starter pass. Your last version is safe. Get the pass, then retry.",
+				"cta": "Get the Starter pass"
+			}
 		},
 		"leadScrape": {
 			"title": "Scraping leads",
@@ -1249,12 +1254,12 @@
 			},
 			"limit": {
 				"inUse": {
-					"one": "Your {plan} plan includes {count} app database, and it is in use.",
-					"other": "Your {plan} plan includes {count} app databases, and all are in use."
+					"one": "This workspace includes {count} app database, and it is in use.",
+					"other": "This workspace includes {count} app databases, and all are in use."
 				},
-				"notIncluded": "Your current plan does not include an app database.",
-				"generic": "Your plan has no free app database.",
-				"seePlans": "See plans"
+				"notIncluded": "An app database comes with the first top-up of this wallet.",
+				"generic": "This workspace has no free app database.",
+				"topup": "Top up"
 			},
 			"waiting": "Setting up your backend. This takes about 2 minutes.",
 			"restoring": "Waking up your database.",
@@ -1399,7 +1404,7 @@
 				"value": "Value",
 				"save": "Save secret",
 				"hint": "To replace a value, use the name of a secret in the list.",
-				"nameInvalid": "Use A to Z, 0 to 9, and _. Start with a letter. Use 64 characters or fewer. Names that start with SUPABASE_ are reserved.",
+				"nameInvalid": "Use A to Z, 0 to 9, and _. Start with a letter. Use 64 characters or fewer. Names that start with SUPABASE_ or WANDIT_ are reserved.",
 				"valueInvalid": "Enter a value of 8 KB or less.",
 				"saved": "{name} is saved."
 			},

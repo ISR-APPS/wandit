@@ -27,4 +27,62 @@ describe("server env billing guard", () => {
 		);
 		expect(development.addIssue).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		{
+			name: "refuses the sandbox host on Railway production",
+			values: {
+				RAILWAY_ENVIRONMENT_NAME: "production",
+				SLICKPAY_PUBLIC_KEY: "key",
+				SLICKPAY_ENVIRONMENT: "sandbox",
+				SLICKPAY_ACCOUNT_TYPE: "merchant",
+			},
+			issuePaths: [["SLICKPAY_ENVIRONMENT"]],
+		},
+		{
+			name: "accepts a production user key on Railway production",
+			values: {
+				RAILWAY_ENVIRONMENT_NAME: "production",
+				SLICKPAY_PUBLIC_KEY: "key",
+				SLICKPAY_ENVIRONMENT: "production",
+				SLICKPAY_ACCOUNT_TYPE: "user",
+			},
+			issuePaths: [],
+		},
+		{
+			name: "accepts the sandbox test key on Railway staging",
+			values: {
+				RAILWAY_ENVIRONMENT_NAME: "staging",
+				SLICKPAY_PUBLIC_KEY: "key",
+				SLICKPAY_ENVIRONMENT: "sandbox",
+				SLICKPAY_ACCOUNT_TYPE: "user",
+			},
+			issuePaths: [],
+		},
+		{
+			name: "accepts Railway production without a SlickPay key",
+			values: {
+				RAILWAY_ENVIRONMENT_NAME: "production",
+				SLICKPAY_ENVIRONMENT: "sandbox",
+				SLICKPAY_ACCOUNT_TYPE: "merchant",
+			},
+			issuePaths: [],
+		},
+		{
+			name: "accepts the production merchant key on Railway production",
+			values: {
+				RAILWAY_ENVIRONMENT_NAME: "production",
+				SLICKPAY_PUBLIC_KEY: "key",
+				SLICKPAY_ENVIRONMENT: "production",
+				SLICKPAY_ACCOUNT_TYPE: "merchant",
+			},
+			issuePaths: [],
+		},
+	])("SlickPay guard $name", ({ values, issuePaths }) => {
+		const ctx = { addIssue: vi.fn<(issue: { path?: string[] }) => void>() };
+		refineServerEnv(values, ctx);
+		expect(ctx.addIssue.mock.calls.map(([issue]) => issue.path)).toEqual(
+			issuePaths,
+		);
+	});
 });

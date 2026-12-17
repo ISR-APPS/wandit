@@ -6,6 +6,10 @@
 	"filterAll": "الكل",
 	"filterPublished": "منشورة",
 	"filterDrafts": "مسودات",
+	"filterAllKinds": "كل الأنواع",
+	"filterTemplates": "القوالب",
+	"filterKindLabel": "التصفية حسب النوع",
+	"filterStatusLabel": "التصفية حسب الحالة",
 	"emptyTitle": "لا توجد مشاريع بعد",
 	"emptyBody": "لا توجد مشاريع بعد — صِف صفحتك الأولى في الأعلى.",
 	"emptyCta": "اكتب أول وصف لك",
@@ -61,8 +65,7 @@
 		"projects": "المشاريع",
 		"leads": "العملاء المحتملون",
 		"assets": "الوسائط",
-		"analytics": "التحليلات",
-		"support": "الدعم"
+		"analytics": "التحليلات"
 	},
 	"assetsPage": {
 		"metaTitle": "الوسائط — Wandit",
@@ -112,6 +115,7 @@
 		"micError": "تعذّر تفريغ الصوت. حاول مرة أخرى.",
 		"addMenuLabel": "إضافة سياق",
 		"addSkillLabel": "إضافة مهارة",
+		"addSkillHint": "أدلة توجّه الوكيل",
 		"attachLabel": "إرفاق",
 		"attachHint": "أرفق صورًا أو فيديوهات أو ملفات صوتية أو ملفات PDF أو مستندات أو جداول بيانات",
 		"connectApps": "ربط التطبيقات",
@@ -123,9 +127,12 @@
 			"unsupported": "صيغة غير مدعومة",
 			"tooLarge": "الملف كبير جدًا (الفيديو 50 م.ب، الصوت 25 م.ب، الصور والمستندات 15 م.ب كحد أقصى؛ والصور حتى 30 ميغابكسل و8000 بكسل لكل جانب و7 م.ب بعد المعالجة)",
 			"failed": "فشل الرفع",
-			"signInFirst": "سجّل الدخول لإرفاق الملفات"
+			"signInFirst": "سجّل الدخول لإرفاق الملفات",
+			"pastedText": "نص · {size} حرف",
+			"textTooLong": "يمكن أن تحتوي رسالتك على {max} حرف كحد أقصى."
 		},
 		"modeLabel": "الوضع",
+		"comingSoon": "قريبًا",
 		"platforms": {
 			"web": {
 				"label": "تطبيق ويب",
@@ -134,6 +141,10 @@
 			"mobile": {
 				"label": "تطبيق جوال",
 				"description": "لأجهزة iPhone وAndroid. جرّبه على هاتفك."
+			},
+			"desktop": {
+				"label": "تطبيق سطح مكتب",
+				"description": "لنظام Windows. تبقى البيانات على الحاسوب."
 			}
 		},
 		"outputLabel": "المُخرَج",

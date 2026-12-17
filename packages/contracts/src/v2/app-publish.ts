@@ -99,6 +99,8 @@ export const secretScanRules = [
 	"anthropic_api_key",
 	"google_api_key",
 	"private_key",
+	// The per-project key of the app AI gateway (`APP_AI_KEY_PREFIX`).
+	"wandit_ai_api_key",
 ] as const;
 
 /** Why the anonymous RLS probe flagged a relation (WANDIT-190). */
@@ -239,7 +241,7 @@ export const appLiveSchema = z.object({
 /** TypeScript live app. */
 export type AppLive = z.infer<typeof appLiveSchema>;
 
-/** Why and since when staff suspended the app (WANDIT-181). */
+/** Why and since when staff or the `app-hosting` meter suspended the app (WANDIT-181). */
 export const appSuspensionSchema = z.object({
 	reasonCode: z.enum(suspendedReasonCodes),
 	suspendedAt: isoDateTimeSchema,
@@ -262,7 +264,7 @@ export const appPublishStatusSchema = z.object({
 	latestBuild: appBuildSchema.nullable(),
 	/** The newest app deployments, newest first, at most `APP_PUBLISH_HISTORY_LIMIT`. */
 	history: z.array(appDeploymentSchema),
-	/** Set while staff suspend the app. Publish and rollback then answer 403 `PROJECT_SUSPENDED`. */
+	/** Set while staff or the hosting meter suspend the app. Publish and rollback then answer 403 `PROJECT_SUSPENDED`. */
 	suspension: appSuspensionSchema.nullable(),
 	/**
 	 * True when the viewer may "Publish anyway": the newest attempt is
@@ -270,6 +272,10 @@ export const appPublishStatusSchema = z.object({
 	 * created the project, and the project is not suspended.
 	 */
 	gateOverrideAllowed: z.boolean(),
+	/** Live slug when published, or name-derived slug before first publish. */
+	suggestedSlug: deploymentSlugSchema,
+	/** Public root domain such as `wandit.app`, from server env. */
+	sitesDomain: z.string().min(1),
 });
 
 /** TypeScript publish status. */
@@ -279,10 +285,46 @@ export type AppPublishStatus = z.infer<typeof appPublishStatusSchema>;
 export const publishAppBodySchema = z.object({
 	/** A new uuid per click. A retried request with the same key answers the same build. */
 	requestKey: uuidSchema,
+	/** Optional subdomain prefix. Omitting it keeps the live slug or derives one. */
+	slug: deploymentSlugSchema.optional(),
 });
 
 /** TypeScript publish body. */
 export type PublishAppBody = z.infer<typeof publishAppBodySchema>;
+
+/** Body of `PATCH /api/v2/projects/:id/publish/slug`. Renames the live deployment subdomain. */
+export const updateAppSlugBodySchema = z.object({
+	/** New lowercase DNS label for `{slug}.{sitesDomain}`. */
+	slug: deploymentSlugSchema,
+});
+
+/** Payload of `PATCH .../publish/slug`. Staging adds the `-stg` suffix on the server. */
+export type UpdateAppSlugBody = z.infer<typeof updateAppSlugBodySchema>;
+
+/** Why a requested app subdomain is unavailable on the slug availability check. */
+export const appSlugUnavailableReasons = [
+	"taken",
+	"reserved",
+	"blocked",
+] as const;
+
+/**
+ * Answer of `GET /api/v2/projects/:id/publish/slug-availability`.
+ * Reports whether this project can publish or rename to the requested slug.
+ */
+export const appSlugAvailabilityResponseSchema = z.object({
+	/** Normalized lowercase DNS label that the server checks. */
+	slug: deploymentSlugSchema,
+	/** True when this project can use the slug. */
+	available: z.boolean(),
+	/** Why the slug is unavailable, or null when `available` is true. */
+	reason: z.enum(appSlugUnavailableReasons).nullable(),
+});
+
+/** Result of `GET .../publish/slug-availability`. `reason` is null when available and `"blocked"` on phishing names. */
+export type AppSlugAvailabilityResponse = z.infer<
+	typeof appSlugAvailabilityResponseSchema
+>;
 
 /** Body of `POST /api/v2/projects/:id/publish/rollback`. */
 export const rollbackAppBodySchema = z.object({
@@ -319,6 +361,11 @@ export const appPublishRoutes = {
 	rollback: (projectId: string) => `${publishBase(projectId)}/rollback`,
 	// POST builds the commit of a blocked attempt again past its overridable findings.
 	override: (projectId: string) => `${publishBase(projectId)}/override`,
+	// GET checks whether this project can use the requested subdomain prefix.
+	slugAvailability: (projectId: string, slug: string) =>
+		`${publishBase(projectId)}/slug-availability?slug=${encodeURIComponent(slug)}`,
+	// PATCH renames the live deployment to a new subdomain prefix.
+	slug: (projectId: string) => `${publishBase(projectId)}/slug`,
 } as const;
 
 // --- Build output ----------------------------------------------------------

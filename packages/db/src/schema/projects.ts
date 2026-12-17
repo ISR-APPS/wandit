@@ -47,11 +47,29 @@ export const projectSuspendedReason = pgEnum("project_suspended_reason", [
 	"manual_review",
 ]);
 
+/**
+ * The "Workspace access" row of a project: what workspace members get by
+ * their workspace role. `restricted` leaves only the workspace owner, the
+ * creator, and direct `project_members` grants (workspaces-sharing.md 2.2).
+ */
+export const projectWorkspaceAccess = pgEnum("project_workspace_access", [
+	"can_edit",
+	"can_view",
+	"restricted",
+]);
+
 /** Device family a V2 app project targets. Null on V1 page projects. */
 export const projectTargetPlatform = pgEnum("project_target_platform", [
 	"web",
 	"mobile",
+	"desktop",
 ]);
+
+/**
+ * Native shell of a desktop app project. Matches `desktopEngines` in
+ * @wandit/contracts. "electron" is the experimental engine.
+ */
+export const desktopEngine = pgEnum("desktop_engine", ["tauri", "electron"]);
 
 // Main workspace table.
 export const projects = pgTable(
@@ -91,11 +109,24 @@ export const projects = pgTable(
 		engine: projectEngine("engine").notNull().default("v1_page"),
 		// Device family the app targets. Null on V1 page projects.
 		targetPlatform: projectTargetPlatform("target_platform"),
-		// App template of a V2 project, `web-app` or `mobile-app`: the prefix of
+		// Native shell of a desktop app. Null on a non-desktop project. Null on a
+		// desktop project means "tauri": rows older than this column. It never
+		// changes after the create.
+		desktopEngine: desktopEngine("desktop_engine"),
+		// What workspace members get on this project. A move to another
+		// workspace resets it to `can_edit`.
+		workspaceAccess: projectWorkspaceAccess("workspace_access")
+			.notNull()
+			.default("can_edit"),
+		// App template of a V2 project, `web-app`, `mobile-app`, or `desktop-app`: the prefix of
 		// the archive `templates/<framework>-<semver>.tar.gz`.
 		framework: text("framework"),
 		// Version of the app template the project was created from.
 		templateVersion: text("template_version"),
+		// Id of the starter template of a V2 project: an entry of `STARTER_TEMPLATES` in
+		// `@wandit/contracts/v2/starter-template-catalog`. Null for a project from a prompt, and
+		// after the host could not apply the starter template.
+		starterTemplateId: text("starter_template_id"),
 		// UI locale at project creation (D7): a hint for the app language only.
 		// The check below allows only ar, fr, and en.
 		languages: text("languages").array().notNull().default(sql`'{}'::text[]`),
@@ -106,13 +137,19 @@ export const projects = pgTable(
 			.$type<string[]>()
 			.notNull()
 			.default(sql`'[]'::jsonb`),
-		// Staff take-down of a V2 app (WANDIT-181). Set together with
+		// Take-down of a V2 app (WANDIT-181). Staff set it, or the app-hosting
+		// task sets it with reason `billing`. Set together with
 		// `suspendedReasonCode`; publish and rollback refuse the project, and
 		// every host pointer carries the suspended state while it is set.
 		suspendedAt: timestamp("suspended_at", { withTimezone: true }),
 		suspendedReasonCode: projectSuspendedReason("suspended_reason_code"),
 		// Free text of the staff member for support. Never shown to the user.
 		suspendedNote: text("suspended_note"),
+		// Set by the app-hosting task when the payer balance is 0 or less after
+		// a hosting debit. Start of the grace period. Null when the payer can pay.
+		hostingUnpaidSince: timestamp("hosting_unpaid_since", {
+			withTimezone: true,
+		}),
 		// Soft delete marker.
 		deletedAt: timestamp("deleted_at", { withTimezone: true }),
 		// Timestamps used for dashboard sorting.

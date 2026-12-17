@@ -16,21 +16,61 @@
  * top level, above this line, and a `let` would not exist yet then.
  */
 var liveQuery;
+/** Monotonic turn id across this bridge process; isolates late callbacks from newer turns. */
+var nextTurnId = 0;
+
+/**
+ * True when a Bash command invokes a production build or smoke run.
+ * Production builds belong to Publish and can stall a 2-vCPU builder sandbox.
+ */
+function isDisallowedBuildCommand(command) {
+	return /(?:^|[;&|(\n]\s*)(?:(?:pnpm(?:\s+(?:run|exec))?|npx|npm\s+run)\s+(?:vite\s+)?(?:build|smoke)|vite\s+build)(?=$|[\s;&|)\n])/i.test(
+		command,
+	);
+}
+
+/**
+ * True when a Bash command runs `agent-browser` for anything other than `close`.
+ * Availability checks (`command -v`) and shutdown (`close`) never count against the cap.
+ */
+function isCountedBrowserCommand(command) {
+	const segments = command.split(/&&|\|\||[;|\n]/);
+	for (const raw of segments) {
+		const trimmed = raw.trim();
+		const match =
+			/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)*agent-browser(?:\s+(.*))?$/.exec(trimmed);
+		if (!match) {
+			continue;
+		}
+		const rest = (match[1] ?? "").trim();
+		if (rest === "close" || rest.startsWith("close ")) {
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
 
 // biome-ignore lint/correctness/noUnusedVariables: the vendor bundle calls it after the splice.
 async function runTurn(start, turn) {
 	const key = queryKeyOf(start);
-	// A changed tool list, model, instruction, or env needs a new CLI process:
-	// the vendor SDK fixes them when the query starts.
+	// A changed tool list, model, instruction, resume id, or env needs a new CLI
+	// process: the vendor SDK fixes them when the query starts.
 	if (liveQuery != null && (liveQuery.closed || liveQuery.key !== key)) {
 		closeQuery(liveQuery);
 	}
+	const reused = liveQuery != null;
 	if (liveQuery == null) {
 		liveQuery = openQuery(start, key, turn.firstTurn);
 	} else {
 		liveQuery.input.push(userMessageOf(start.prompt));
 	}
-	await driveTurn(liveQuery, start, turn);
+	const outcome = await driveTurn(liveQuery, start, turn, reused);
+	// An idle CLI subprocess can exit between turns; reopen once when nothing streamed yet.
+	if (outcome === "reopen" && !turn.abortSignal.aborted) {
+		liveQuery = openQuery(start, key, false);
+		await driveTurn(liveQuery, start, turn, false);
+	}
 }
 
 /** The options a running query cannot change, as one comparable string. */
@@ -45,6 +85,7 @@ function queryKeyOf(start) {
 		model: start.model ?? null,
 		permissionMode: start.permissionMode ?? null,
 		responseFormat: start.responseFormat ?? null,
+		resumeSessionId: start.resumeSessionId ?? null,
 		skills: start.skills ?? null,
 		thinking: start.thinking ?? null,
 		tools: start.tools ?? null,
@@ -66,13 +107,14 @@ function createInputQueue() {
 	const pending = [];
 	const waiters = [];
 	let closed = false;
+	const close = () => {
+		closed = true;
+		while (waiters.length > 0) {
+			waiters.shift()({ done: true, value: undefined });
+		}
+	};
 	return {
-		close() {
-			closed = true;
-			while (waiters.length > 0) {
-				waiters.shift()({ done: true, value: undefined });
-			}
-		},
+		close,
 		iterable: {
 			[Symbol.asyncIterator]() {
 				return {
@@ -84,6 +126,10 @@ function createInputQueue() {
 							return Promise.resolve({ done: true, value: undefined });
 						}
 						return new Promise((resolve) => waiters.push(resolve));
+					},
+					return() {
+						close();
+						return Promise.resolve({ done: true, value: undefined });
 					},
 				};
 			},
@@ -118,12 +164,48 @@ function openQuery(start, key, firstTurn) {
 		key,
 		state: createClaudeStreamEventState(),
 		turn: null,
+		turnBrowserCalls: 0,
+		turnId: 0,
+		turnToolSteps: 0,
+		wrapUpSent: false,
 	};
-	const emit = (event) => query.turn?.emit(event);
+	const emitForTurn = (expectedTurnId, event) => {
+		if (query.turn !== null && query.turnId === expectedTurnId) {
+			query.turn.emit(event);
+		}
+	};
+	const emit = (event) => {
+		if (query.turn !== null) {
+			query.turn.emit(event);
+		}
+	};
 	const currentTurn = {
-		requestToolApproval: (approvalId) =>
-			query.turn.requestToolApproval(approvalId),
-		requestToolResult: (request) => query.turn.requestToolResult(request),
+		requestToolApproval: (approvalId) => {
+			const activeTurn = query.turn;
+			const activeTurnId = query.turnId;
+			if (activeTurn === null) {
+				return Promise.resolve({ approved: false, reason: "No active turn" });
+			}
+			return Promise.resolve(activeTurn.requestToolApproval(approvalId)).then(
+				(decision) =>
+					query.turnId === activeTurnId && query.turn === activeTurn
+						? decision
+						: { approved: false, reason: "Turn ended" },
+			);
+		},
+		requestToolResult: (request) => {
+			const activeTurn = query.turn;
+			const activeTurnId = query.turnId;
+			if (activeTurn === null) {
+				return Promise.resolve({ isError: true, output: "No active turn" });
+			}
+			return Promise.resolve(activeTurn.requestToolResult(request)).then(
+				(result) =>
+					query.turnId === activeTurnId && query.turn === activeTurn
+						? result
+						: { isError: true, output: "Turn ended" },
+			);
+		},
 	};
 	const toolCallNames = {
 		set: (id, name) => query.state.nativeToolCallNames.set(id, name),
@@ -145,12 +227,22 @@ function openQuery(start, key, firstTurn) {
 					inputSchema: jsonSchemaToZodObject(tool.inputSchema),
 				},
 				async (toolInput, extra) => {
+					const activeTurn = query.turn;
+					const activeTurnId = query.turnId;
+					if (activeTurn === null) {
+						return {
+							content: [
+								{ text: JSON.stringify("No active turn"), type: "text" },
+							],
+							isError: true,
+						};
+					}
 					const metadataToolCallId = extra._meta?.["claudecode/toolUseId"];
 					const toolCallId =
 						typeof metadataToolCallId === "string"
 							? metadataToolCallId
 							: randomUUID3();
-					emit({
+					emitForTurn(activeTurnId, {
 						input: JSON.stringify(toolInput),
 						providerExecuted: false,
 						toolCallId,
@@ -159,7 +251,14 @@ function openQuery(start, key, firstTurn) {
 					});
 					const { output, isError } =
 						await currentTurn.requestToolResult(toolCallId);
-					emit({
+					// A late tool result from an older turn must never leak into the next turn.
+					if (query.turnId !== activeTurnId || query.turn !== activeTurn) {
+						return {
+							content: [{ text: JSON.stringify("Turn ended"), type: "text" }],
+							isError: true,
+						};
+					}
+					emitForTurn(activeTurnId, {
 						isError: !!isError,
 						result: output ?? null,
 						toolCallId,
@@ -185,7 +284,7 @@ function openQuery(start, key, firstTurn) {
 	const inactiveNativeTools = resolveInactiveNativeTools(
 		start.builtinToolFiltering,
 	);
-	const permissionOptions = createPermissionOptions({
+	const rawPermissionOptions = createPermissionOptions({
 		approvalRequestedToolUseIds: approvalIds,
 		emit,
 		finishApprovalStep: (approvalId) => {
@@ -196,11 +295,100 @@ function openQuery(start, key, firstTurn) {
 		start,
 		turn: currentTurn,
 	});
-	const questionPreToolUseHook = createQuestionPreToolUseHook({
+	const permissionOptions =
+		typeof rawPermissionOptions.canUseTool === "function"
+			? {
+					...rawPermissionOptions,
+					canUseTool: (toolName, toolInput, opts) => {
+						if (query.turn === null) {
+							return Promise.resolve({
+								behavior: "deny",
+								message: "No active turn",
+								toolUseID: opts?.toolUseID,
+							});
+						}
+						return rawPermissionOptions.canUseTool(toolName, toolInput, opts);
+					},
+				}
+			: rawPermissionOptions;
+	const rawQuestionPreToolUseHook = createQuestionPreToolUseHook({
 		emit,
 		nativeToolCallNames: toolCallNames,
 		turn: currentTurn,
 	});
+	const questionPreToolUseHook = async (hookInput, toolUseID) => {
+		if (query.turn === null) {
+			return {};
+		}
+		return rawQuestionPreToolUseHook(hookInput, toolUseID);
+	};
+	// Guardrails enforced inside the bridge so both existing and new projects get them.
+	// 8 browser calls leaves room for 1-2 smoke screenshots while stopping QA click loops.
+	const maxBrowserCallsPerTurn = 8;
+	const bashGuardPreToolUseHook = async (hookInput) => {
+		if (
+			query.turn === null ||
+			hookInput?.hook_event_name !== "PreToolUse" ||
+			hookInput?.tool_name !== "Bash"
+		) {
+			return {};
+		}
+		const command =
+			typeof hookInput.tool_input?.command === "string"
+				? hookInput.tool_input.command
+				: "";
+		if (isDisallowedBuildCommand(command)) {
+			return {
+				hookSpecificOutput: {
+					hookEventName: "PreToolUse",
+					permissionDecision: "deny",
+					permissionDecisionReason:
+						"Production builds (pnpm run build / vite build) are disabled during chat turns. Run pnpm run typecheck and pnpm run lint instead; Publish runs the production build.",
+				},
+			};
+		}
+		if (isCountedBrowserCommand(command)) {
+			query.turnBrowserCalls += 1;
+			if (query.turnBrowserCalls > maxBrowserCallsPerTurn) {
+				return {
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						permissionDecision: "deny",
+						permissionDecisionReason:
+							"Browser check limit reached for this turn. Run `agent-browser close` and finish your answer.",
+					},
+				};
+			}
+		}
+		return {};
+	};
+	// Warn 35 steps before the build cap (step 125 for 160 turns) so the agent has room for checks and summary.
+	const softWrapUpStep =
+		typeof start.maxTurns === "number"
+			? Math.max(70, start.maxTurns - 35)
+			: 125;
+	const stepBudgetPostToolUseHook = async () => {
+		if (query.turn === null) {
+			return {};
+		}
+		query.turnToolSteps += 1;
+		if (
+			typeof start.maxTurns === "number" &&
+			start.maxTurns >= 80 &&
+			!query.wrapUpSent &&
+			query.turnToolSteps >= softWrapUpStep
+		) {
+			query.wrapUpSent = true;
+			return {
+				hookSpecificOutput: {
+					additionalContext:
+						"Step budget notice: you are nearing the step limit for this turn. Stop adding new features or extra browser checks. Finish any in-progress files, run pnpm run typecheck and pnpm run lint, run agent-browser close if open, and summarize what is complete and what remains.",
+					hookEventName: "PostToolUse",
+				},
+			};
+		}
+		return {};
+	};
 	const resumeId = start.resumeSessionId ?? lastClaudeSessionId;
 	query.q = claudeSdk.query({
 		options: {
@@ -230,7 +418,10 @@ function openQuery(start, key, firstTurn) {
 					{
 						hooks: [
 							async (hookInput) => {
-								if (typeof hookInput?.compact_summary === "string") {
+								if (
+									query.turn !== null &&
+									typeof hookInput?.compact_summary === "string"
+								) {
 									query.compaction.onSummary(hookInput.compact_summary);
 								}
 								return {};
@@ -238,8 +429,10 @@ function openQuery(start, key, firstTurn) {
 						],
 					},
 				],
+				PostToolUse: [{ hooks: [stepBudgetPostToolUseHook] }],
 				PreToolUse: [
 					{ hooks: [questionPreToolUseHook], matcher: "AskUserQuestion" },
+					{ hooks: [bashGuardPreToolUseHook], matcher: "Bash" },
 				],
 			},
 			// The same continuation rule as the vendor driver: the exact
@@ -284,21 +477,28 @@ function closeQuery(query) {
 /**
  * Streams the messages of one turn until its `result`, then emits `finish`
  * and leaves the query open. An error or an ended CLI closes the query.
+ * Returns `"reopen"` when a reused query ended before emitting any event.
  */
-async function driveTurn(query, start, turn) {
+async function driveTurn(query, start, turn, allowReopen) {
+	const turnId = ++nextTurnId;
 	query.turn = turn;
+	query.turnId = turnId;
+	query.turnBrowserCalls = 0;
+	query.turnToolSteps = 0;
+	query.wrapUpSent = false;
 	query.state = createClaudeStreamEventState();
-	const emit = (event) => turn.emit(event);
-	let hardAbortTimer;
-	// Esc semantics: the interrupt ends this turn and keeps the conversation.
-	// The hard stop closes the CLI when the interrupt does not settle.
+	let emittedAny = false;
+	const emit = (event) => {
+		if (query.turnId !== turnId || query.turn !== turn) {
+			return;
+		}
+		emittedAny = true;
+		turn.emit(event);
+	};
+	query.compaction = createCompactionLatch((event) => emit(event));
+	// Close the live query cleanly on host abort so the next turn starts a fresh CLI.
 	const onHostAbort = () => {
-		// 5 s: the same hard-stop fallback as the vendor driver.
-		hardAbortTimer = setTimeout(() => closeQuery(query), 5e3);
-		hardAbortTimer.unref?.();
-		void Promise.resolve()
-			.then(() => query.q.interrupt())
-			.catch(() => closeQuery(query));
+		closeQuery(query);
 	};
 	if (turn.abortSignal.aborted) {
 		onHostAbort();
@@ -307,8 +507,19 @@ async function driveTurn(query, start, turn) {
 	}
 	// The fork does not support steering messages; a reject tells the host.
 	void (async () => {
-		for await (const message of turn.experimental_userMessages) {
-			message.reject(new Error("The persistent bridge does not steer turns."));
+		try {
+			if (turn.experimental_userMessages) {
+				for await (const message of turn.experimental_userMessages) {
+					message.reject(
+						new Error("The persistent bridge does not steer turns."),
+					);
+				}
+			}
+		} catch (error) {
+			// Keep the bridge process alive if the message stream closes with an error.
+			process.stderr.write(
+				`[harness:claude-code:warn] user message loop failed: ${error?.message ?? error}\n`,
+			);
 		}
 	})();
 	let failure;
@@ -338,6 +549,10 @@ async function driveTurn(query, start, turn) {
 		for (;;) {
 			const next = await query.iterator.next();
 			if (next.done) {
+				if (allowReopen && !emittedAny && !turn.abortSignal.aborted) {
+					closeQuery(query);
+					return "reopen";
+				}
 				fail(
 					query.state.observedTerminalError ?? "Claude Code ended the session",
 				);
@@ -356,6 +571,19 @@ async function driveTurn(query, start, turn) {
 				continue;
 			}
 			if (turn.abortSignal.aborted) {
+				return;
+			}
+			if (msg.subtype === "error_max_turns") {
+				const detail =
+					(Array.isArray(msg.errors) ? msg.errors.join("\n") : msg.result) ||
+					"";
+				fail(
+					detail.includes("maximum number of turns")
+						? detail
+						: detail
+							? `Reached maximum number of turns: ${detail}`
+							: "Reached maximum number of turns",
+				);
 				return;
 			}
 			if (msg.subtype !== "success" || msg.is_error) {
@@ -413,19 +641,22 @@ async function driveTurn(query, start, turn) {
 		}
 		return;
 	} finally {
-		if (hardAbortTimer !== void 0) {
-			clearTimeout(hardAbortTimer);
-		}
 		turn.abortSignal.removeEventListener("abort", onHostAbort);
-		if (query.turn === turn) {
+		if (query.turnId === turnId) {
 			query.turn = null;
 		}
 	}
-	emit({
+	if (turn.abortSignal.aborted) {
+		return;
+	}
+	const context = await readContext(query);
+	turn.emit({
 		finishReason: { raw: "stop", unified: "stop" },
 		totalUsage: turnUsage ?? query.state.stepUsage ?? defaultUsage(),
 		type: "finish",
-		...(totalCostUsd !== void 0 || lastClaudeSessionId !== void 0
+		...(totalCostUsd !== void 0 ||
+		lastClaudeSessionId !== void 0 ||
+		context !== void 0
 			? {
 					harnessMetadata: {
 						"claude-code": {
@@ -433,9 +664,61 @@ async function driveTurn(query, start, turn) {
 							...(lastClaudeSessionId !== void 0
 								? { sessionId: lastClaudeSessionId }
 								: {}),
+							...(context !== void 0 ? { context } : {}),
 						},
 					},
 				}
 			: {}),
 	});
+}
+
+/**
+ * Claude Code's own count of the conversation and its compaction point,
+ * `{ tokens, compactAtTokens }`. The host turns it into the chat's
+ * context notice. Summary mode answers from memory and sends no model call.
+ * Undefined when the CLI fails or does not answer in time.
+ */
+async function readContext(query) {
+	if (query.closed || typeof query.q?.getContextUsage !== "function") {
+		return void 0;
+	}
+	let timer;
+	let timedOut = false;
+	try {
+		const usagePromise = Promise.resolve()
+			.then(() => query.q.getContextUsage({ detail: "summary" }))
+			.catch((error) => {
+				// The notice is a hint; a rejection after timeout must never crash the bridge.
+				process.stderr.write(
+					`[harness:claude-code:warn] context usage read failed: ${error?.message ?? error}\n`,
+				);
+				return void 0;
+			});
+		const usage = await Promise.race([
+			usagePromise,
+			// 2 s: the CLI answers in milliseconds. A stuck CLI must not hold the turn end.
+			new Promise((resolve) => {
+				timer = setTimeout(() => {
+					timedOut = true;
+					resolve(void 0);
+				}, 2e3);
+				timer.unref?.();
+			}),
+		]);
+		if (usage === void 0) {
+			if (timedOut) {
+				process.stderr.write(
+					"[harness:claude-code:warn] context usage read timed out\n",
+				);
+			}
+			return void 0;
+		}
+		// The host parses both fields; an absent threshold means no notice.
+		return {
+			compactAtTokens: usage.autoCompactThreshold,
+			tokens: usage.totalTokens,
+		};
+	} finally {
+		clearTimeout(timer);
+	}
 }

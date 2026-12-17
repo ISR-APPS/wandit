@@ -1,14 +1,22 @@
+/**
+ * Grants, consumes, refunds, and revokes credits of one pool in the
+ * append-only `credit_ledger`, and tracks plan holds. Metering, billing, admin,
+ * the credits controller, and the MCP edit gate call it. It reads and writes through CreditsRepository.
+ * Pricing v8: no method writes an `expire` row or lowers a plan hold at a refill.
+ */
 import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import {
 	CREDIT_SPEND_ORDER,
 	type CreditActivityQuery,
 	type CreditBucket,
 	type CreditLedgerQuery,
+	type CreditPayer,
 	SIGNUP_GRANT_CREDITS,
 } from "@wandit/contracts";
 
 import {
 	type CreditOwner,
+	creditPayerOf,
 	ownerColumns,
 	userOwner,
 } from "../../domain/credit-owner";
@@ -53,8 +61,18 @@ type CreditWriteOptions = {
 	/** Metering-only escape hatch for post-provider settlement debt. */
 	allowOverdraft?: boolean;
 	/**
-	 * The acting member for ORG consumption rows (ledger provenance). Ignored
-	 * for personal owners — their rows already carry the user.
+	 * Only with admission "requirePositiveBalance": the raw balance must be above 0, not above the stacking floor.
+	 * Metering sets it for the operations in UNSTACKED_RESERVE_OPERATIONS. It is not in the fingerprint: a replay returns before the check.
+	 */
+	requireUnheldBalance?: boolean;
+	/**
+	 * Only with requireUnheldBalance: the open reserve of the parent hold, in cc. Metering reads it from the parent event.
+	 * The raw-balance check adds it back, so the child of a chat turn does not count its own parent as a parallel hold.
+	 */
+	parentHoldCredits?: number;
+	/**
+	 * The acting member for ORG consumption rows (ledger provenance) and for
+	 * the `payer` of a 402. Personal rows already carry the pool owner.
 	 */
 	actorUserId?: string;
 	idempotencyKey?: string;
@@ -75,20 +93,6 @@ type GrantCreditOptions = CreditWriteOptions & {
 export type GrantCreditResult = {
 	replayed: boolean;
 	row: CreditLedgerRow;
-};
-
-export type CappedRefillResult = {
-	carriedCredits: number;
-	expiredCredits: number;
-	grant: CreditLedgerRow;
-	preRefillPlanBalance: number;
-	replayed: boolean;
-};
-
-export type CappedRefillOptions = {
-	capMultiplier?: number;
-	idempotencyKey: string;
-	meta?: CreditMeta;
 };
 
 export type RefundConsumeAmountOptions = {
@@ -130,6 +134,28 @@ export class CreditsService {
 	}
 
 	/**
+	 * Net consumption of the pool of `owner` since `since`, in centi-credits. Personal or team pool.
+	 * The wallet view of BillingService calls it. A late refund can make it negative.
+	 */
+	netConsumedCentiCreditsSince(
+		owner: CreditOwner,
+		since: Date,
+	): Promise<number> {
+		return this.creditsRepository.netConsumedCentiCreditsSince(owner, since);
+	}
+
+	/**
+	 * Settled net consumption of personal pools, in centi-credits, keyed by user id.
+	 * A user with an in-flight hold, or with no consumption, is absent from the map.
+	 * The user referral sweep calls it for each page of friends that are not activated.
+	 */
+	settledNetConsumedCentiCreditsByUser(
+		userIds: string[],
+	): Promise<Map<string, number>> {
+		return this.creditsRepository.settledNetConsumedCentiCreditsByUser(userIds);
+	}
+
+	/**
 	 * Balance plus the reserved add-back, all integer centi-credits. While a
 	 * usage event stays reserved its ledger dip equals its reserved_credits, so
 	 * the sum restores exactly what settlement will return at worst.
@@ -138,6 +164,61 @@ export class CreditsService {
 		// One SQL statement = one snapshot under READ COMMITTED: the balance and
 		// the reserved add-back can never straddle a concurrent settle.
 		return this.creditsRepository.getSettledBalanceSnapshot(owner);
+	}
+
+	/**
+	 * Centi-credits the pool of `owner` can still spend: the ledger balance plus the unspent part of each running hold.
+	 * A build hold or a device-session hold counts as spent. MeteringService.reportLiveSpend reads it. It can be below 0.
+	 */
+	getSpendableBalance(
+		owner: CreditOwner,
+		transaction?: CreditsTransaction,
+	): Promise<number> {
+		return this.creditsRepository.getSpendableBalance(owner, transaction);
+	}
+
+	/**
+	 * Centi-credits a fixed-price build can use (founder rule G6). Only a builder turn or page build hold adds back its unspent part.
+	 * Those runs stop on the pool budget; any other hold can still spend its full reserve. The fixed-build reserve reads it.
+	 */
+	getBuildAdmissionBalance(
+		owner: CreditOwner,
+		transaction?: CreditsTransaction,
+	): Promise<number> {
+		return this.creditsRepository.getBuildAdmissionBalance(owner, transaction);
+	}
+
+	/**
+	 * The one payer gate for work that holds no credits: it throws `InsufficientCreditsError` (402) and writes nothing.
+	 * `McpChangesService.apply` and the publish gate call it. The Cloud restore and create gates must call it too, not a private copy.
+	 * @param requiredCentiCredits The amount that the 402 shows as required. The refusal rule does not read it.
+	 */
+	async assertPayerCanSpend(
+		payer: CreditOwner,
+		actorUserId: string,
+		requiredCentiCredits: number,
+	): Promise<void> {
+		const balance =
+			await this.creditsRepository.getSettledBalanceSnapshot(payer);
+		// Fraud gate: with the switch on, a pool that never paid cannot start new work.
+		if (balance.starterPassRequired) {
+			throw new InsufficientCreditsError(
+				requiredCentiCredits,
+				balance.balance,
+				balance.settledBalance,
+				creditPayerOf(payer, actorUserId),
+				"starter_pass_required",
+			);
+		}
+		// The settled view, as in the reserve admission: a running hold does not lock the payer out.
+		if (balance.settledBalance <= 0) {
+			throw new InsufficientCreditsError(
+				requiredCentiCredits,
+				balance.balance,
+				balance.settledBalance,
+				creditPayerOf(payer, actorUserId),
+			);
+		}
 	}
 
 	listLedger(owner: CreditOwner, query: CreditLedgerQuery) {
@@ -196,6 +277,18 @@ export class CreditsService {
 			);
 
 			if (options.admission === "requirePositiveBalance") {
+				// Fraud gate: with the switch on, a pool that never paid cannot start new work.
+				// It runs after the replay return, so a reserve that already committed stays admitted.
+				if (balance.starterPassRequired) {
+					throw new InsufficientCreditsError(
+						amount,
+						balance.balance,
+						balance.settledBalance,
+						this.refusedPayer(owner, options.actorUserId),
+						"starter_pass_required",
+					);
+				}
+
 				// Ruling 5 admission on the SETTLED view: a positive settled balance
 				// admits the spend even while reserve holds dip the raw ledger
 				// negative — a running build must never lock its owner out of chat,
@@ -203,21 +296,30 @@ export class CreditsService {
 				// shows. The raw balance still bounds how deep concurrent holds may
 				// stack, so a near-zero wallet cannot fan out unbounded parallel
 				// reserves.
-				if (
-					balance.settledBalance <= 0 ||
-					balance.balance <= RESERVE_STACKING_FLOOR_CENTI_CREDITS
-				) {
+				// Product rule: a second parallel page build or marketing asset does not start
+				// when running holds use the whole balance. The parent hold of the child is not a parallel hold.
+				const isRawBalanceUsedUp =
+					options.requireUnheldBalance === true
+						? balance.balance + (options.parentHoldCredits ?? 0) <= 0
+						: balance.balance <= RESERVE_STACKING_FLOOR_CENTI_CREDITS;
+				if (balance.settledBalance <= 0 || isRawBalanceUsedUp) {
 					throw new InsufficientCreditsError(
 						amount,
 						balance.balance,
 						balance.settledBalance,
+						this.refusedPayer(owner, options.actorUserId),
 					);
 				}
 			} else if (!options.allowOverdraft && balance.balance < amount) {
 				// Strict-cover refusal on the raw balance: report the raw number
 				// too, or the error could claim more available than required while
 				// refusing (settled adds running holds back).
-				throw new InsufficientCreditsError(amount, balance.balance);
+				throw new InsufficientCreditsError(
+					amount,
+					balance.balance,
+					balance.balance,
+					this.refusedPayer(owner, options.actorUserId),
+				);
 			}
 
 			const bucketSplit = this.buildConsumeBucketSplit(
@@ -738,248 +840,6 @@ export class CreditsService {
 		);
 	}
 
-	/**
-	 * Apply one rollover-capped plan refill under the owner's advisory lock.
-	 *
-	 * The pre-refill snapshot, excess expiration, and grant share one database
-	 * transaction. The grant key is the durable completion marker: a replay
-	 * never takes a new balance snapshot after the refill has already landed.
-	 */
-	async applyCappedRefill(
-		owner: CreditOwner,
-		allotment: number,
-		options: CappedRefillOptions,
-		transaction?: CreditsTransaction,
-	): Promise<CappedRefillResult> {
-		this.assertPositiveCreditAmount(allotment);
-
-		const capMultiplier = options.capMultiplier ?? 1;
-
-		if (!Number.isFinite(capMultiplier) || capMultiplier < 0) {
-			throw new BadRequestException(
-				"Credit refill cap multiplier must be a non-negative number",
-			);
-		}
-
-		return this.creditsRepository.withOwnerLock(
-			owner,
-			async (tx) => {
-				const existingGrant = await this.creditsRepository.findByIdempotencyKey(
-					options.idempotencyKey,
-					tx,
-				);
-
-				if (existingGrant) {
-					this.assertGrantReplayMatches(
-						existingGrant,
-						owner,
-						allotment,
-						"plan",
-					);
-					this.assertCappedRefillReplayMatches(
-						existingGrant,
-						allotment,
-						capMultiplier,
-					);
-
-					return this.cappedRefillReplay(existingGrant);
-				}
-
-				const expireKey = `${options.idempotencyKey}:expire`;
-				const existingExpiration =
-					await this.creditsRepository.findByIdempotencyKey(expireKey, tx);
-
-				if (
-					existingExpiration &&
-					(!this.rowOwnerMatches(existingExpiration, owner) ||
-						existingExpiration.bucket !== "plan" ||
-						existingExpiration.kind !== "expire" ||
-						existingExpiration.delta >= 0)
-				) {
-					throw new Error(
-						`Credit refill expiration idempotency replay conflict for key ${expireKey}`,
-					);
-				}
-
-				const balance = await this.creditsRepository.getBalance(owner, tx);
-				const previouslyExpired = existingExpiration
-					? Math.abs(existingExpiration.delta)
-					: 0;
-				const planHolds = await this.creditsRepository.listRefundablePlanHolds(
-					owner,
-					tx,
-				);
-				const oldPoolIds = [
-					...new Set(
-						planHolds.flatMap((hold) => (hold.poolId ? [hold.poolId] : [])),
-					),
-				];
-				const holdPools = await this.creditsRepository.findPlanHoldPools(
-					oldPoolIds,
-					tx,
-				);
-				const poolById = new Map(holdPools.map((pool) => [pool.id, pool]));
-				const pooledActiveCredits = new Map<string, number>();
-				let unpooledActiveCredits = 0;
-
-				for (const hold of planHolds) {
-					if (!hold.active) {
-						continue;
-					}
-
-					if (!hold.poolId) {
-						unpooledActiveCredits += hold.refundableCredits;
-						continue;
-					}
-
-					pooledActiveCredits.set(
-						hold.poolId,
-						(pooledActiveCredits.get(hold.poolId) ?? 0) +
-							hold.refundableCredits,
-					);
-				}
-
-				let activeHeldPlanCredits = unpooledActiveCredits;
-
-				for (const [poolId, memberCredits] of pooledActiveCredits) {
-					const pool = poolById.get(poolId);
-
-					if (
-						!pool ||
-						!this.poolOwnerMatches(pool, owner) ||
-						pool.closedAt !== null
-					) {
-						throw new Error(
-							`Credit plan hold pool ${poolId} is invalid at refill`,
-						);
-					}
-
-					activeHeldPlanCredits += Math.min(
-						memberCredits,
-						pool.remainingCredits,
-					);
-				}
-
-				const ledgerPlanBalance = Math.max(balance.plan + previouslyExpired, 0);
-				const preRefillPlanBalance = ledgerPlanBalance + activeHeldPlanCredits;
-				const cap = Math.floor(allotment * capMultiplier);
-				const carriedCredits = Math.min(preRefillPlanBalance, cap);
-				const carriedLedgerCredits = Math.min(ledgerPlanBalance, cap);
-				const carriedHeldCredits = carriedCredits - carriedLedgerCredits;
-				const expiredLedgerCredits = Math.max(
-					0,
-					ledgerPlanBalance - carriedLedgerCredits,
-				);
-				const expiredHeldCredits = Math.max(
-					0,
-					activeHeldPlanCredits - carriedHeldCredits,
-				);
-				const expiredCredits = expiredLedgerCredits + expiredHeldCredits;
-
-				if (existingExpiration && previouslyExpired !== expiredLedgerCredits) {
-					throw new Error(
-						`Credit refill expiration replay conflict for key ${expireKey}`,
-					);
-				}
-
-				if (expiredLedgerCredits > 0 && !existingExpiration) {
-					await this.creditsRepository.insertLedgerEntry(
-						{
-							bucket: "plan",
-							delta: -expiredLedgerCredits,
-							idempotencyKey: expireKey,
-							kind: "expire",
-							meta: this.withReason(
-								{
-									...(options.meta ?? {}),
-									refillIdempotencyKey: options.idempotencyKey,
-								},
-								"subscription_refill_rollover_expiration",
-							),
-							...ownerColumns(owner),
-						},
-						tx,
-					);
-				}
-
-				let newPoolId: string | null = null;
-
-				if (carriedHeldCredits > 0) {
-					const pool = await this.creditsRepository.insertPlanHoldPool(
-						{
-							boundaryIdempotencyKey: options.idempotencyKey,
-							owner,
-							remainingCredits: carriedHeldCredits,
-						},
-						tx,
-					);
-
-					if (
-						!this.poolOwnerMatches(pool, owner) ||
-						pool.remainingCredits !== carriedHeldCredits ||
-						pool.closedAt !== null
-					) {
-						throw new Error(
-							`Credit plan hold pool replay conflict for key ${options.idempotencyKey}`,
-						);
-					}
-
-					newPoolId = pool.id;
-				}
-
-				await this.creditsRepository.applyPlanHoldBoundary(
-					owner,
-					newPoolId,
-					tx,
-				);
-				await this.creditsRepository.closePlanHoldPools(
-					owner,
-					oldPoolIds.filter((poolId) => poolId !== newPoolId),
-					tx,
-				);
-
-				const grant = await this.creditsRepository.insertLedgerEntry(
-					{
-						bucket: "plan",
-						delta: allotment,
-						idempotencyKey: options.idempotencyKey,
-						kind: "grant",
-						meta: this.withGrantFingerprint(
-							{
-								...(options.meta ?? {}),
-								refill: {
-									allotment,
-									capMultiplier,
-									carriedCredits,
-									carriedHeldCredits,
-									carriedLedgerCredits,
-									expiredCredits,
-									expiredHeldCredits,
-									expiredLedgerCredits,
-									preRefillPlanBalance,
-								},
-							},
-							owner,
-							allotment,
-						),
-						...ownerColumns(owner),
-					},
-					tx,
-				);
-				this.assertGrantReplayMatches(grant, owner, allotment, "plan");
-
-				return {
-					carriedCredits,
-					expiredCredits,
-					grant,
-					preRefillPlanBalance,
-					replayed: false,
-				};
-			},
-			transaction,
-		);
-	}
-
 	/** amount is centi-credits: billing converts pack credits x100 before calling. */
 	async topup(
 		owner: CreditOwner,
@@ -1012,100 +872,6 @@ export class CreditsService {
 				}
 
 				return row;
-			},
-			transaction,
-		);
-	}
-
-	async expirePlanRemainder(
-		owner: CreditOwner,
-		options: CreditWriteOptions = {},
-		transaction?: CreditsTransaction,
-	): Promise<number> {
-		return this.creditsRepository.withOwnerLock(
-			owner,
-			async (tx) => {
-				// A terminal subscription boundary invalidates both unresolved holds
-				// and same-cycle reconciliation rights before any delayed refund can
-				// reintroduce subscription-funded credits.
-				await this.creditsRepository.forfeitAllPlanHolds(owner, tx);
-
-				const existingAmount = await this.findExistingNegativeAmount(
-					owner,
-					options.idempotencyKey,
-					tx,
-				);
-
-				if (existingAmount !== null) {
-					return existingAmount;
-				}
-
-				const balance = await this.creditsRepository.getBalance(owner, tx);
-				const amountToExpire = Math.max(balance.plan, 0);
-
-				if (amountToExpire === 0) {
-					return 0;
-				}
-
-				await this.creditsRepository.insertLedgerEntry(
-					{
-						bucket: "plan",
-						delta: -amountToExpire,
-						idempotencyKey: options.idempotencyKey,
-						kind: "expire",
-						meta: this.withReason(options.meta, "plan_expiration"),
-						...ownerColumns(owner),
-					},
-					tx,
-				);
-
-				return amountToExpire;
-			},
-			transaction,
-		);
-	}
-
-	async expireAmount(
-		owner: CreditOwner,
-		amount: number,
-		options: CreditWriteOptions = {},
-		transaction?: CreditsTransaction,
-	): Promise<number> {
-		this.assertPositiveCreditAmount(amount);
-
-		return this.creditsRepository.withOwnerLock(
-			owner,
-			async (tx) => {
-				const existingAmount = await this.findExistingNegativeAmount(
-					owner,
-					options.idempotencyKey,
-					tx,
-				);
-
-				if (existingAmount !== null) {
-					return existingAmount;
-				}
-
-				const balance = await this.creditsRepository.getBalance(owner, tx);
-				const amountToExpire = Math.min(amount, Math.max(balance.plan, 0));
-
-				if (amountToExpire === 0) {
-					return 0;
-				}
-
-				await this.creditsRepository.insertLedgerEntry(
-					{
-						bucket: "plan",
-						delta: -amountToExpire,
-						idempotencyKey: options.idempotencyKey,
-						kind: "expire",
-						meta: this.withReason(options.meta, "plan_expiration"),
-						...ownerColumns(owner),
-					},
-					tx,
-				);
-
-				return amountToExpire;
 			},
 			transaction,
 		);
@@ -1192,28 +958,6 @@ export class CreditsService {
 		return rows.filter((row): row is CreditLedgerRow => row !== null);
 	}
 
-	private async findExistingNegativeAmount(
-		owner: CreditOwner,
-		idempotencyKey: string | undefined,
-		tx: CreditsTransaction,
-	) {
-		if (!idempotencyKey) {
-			return null;
-		}
-
-		const existing = await this.creditsRepository.findByIdempotencyKeys(
-			owner,
-			[idempotencyKey],
-			tx,
-		);
-
-		if (!existing[0]) {
-			return null;
-		}
-
-		return Math.abs(existing[0].delta);
-	}
-
 	private consumeIdempotencyKey(idempotencyKey: string, bucket: CreditBucket) {
 		return `${idempotencyKey}:${bucket}`;
 	}
@@ -1243,6 +987,16 @@ export class CreditsService {
 					? meta.reason
 					: defaultReason,
 		};
+	}
+
+	/** The 402 `payer` of `owner`. Without an actor the 402 keeps its old shape. */
+	private refusedPayer(
+		owner: CreditOwner,
+		actorUserId: string | undefined,
+	): CreditPayer | undefined {
+		return actorUserId === undefined
+			? undefined
+			: creditPayerOf(owner, actorUserId);
 	}
 
 	/**
@@ -1408,28 +1162,6 @@ export class CreditsService {
 				`Credit revoke idempotency replay conflict for key ${row.idempotencyKey ?? "<missing>"}`,
 			);
 		}
-	}
-
-	private cappedRefillReplay(grant: CreditLedgerRow): CappedRefillResult {
-		const meta = this.isRecord(grant.meta) ? grant.meta : null;
-		const refill = this.isRecord(meta?.refill) ? meta.refill : null;
-		const carriedCredits = this.integer(refill?.carriedCredits) ?? 0;
-		const expiredCredits = this.nonNegativeInteger(refill?.expiredCredits) ?? 0;
-		const preRefillPlanBalance =
-			this.integer(refill?.preRefillPlanBalance) ??
-			carriedCredits + expiredCredits;
-
-		return {
-			carriedCredits,
-			expiredCredits,
-			grant,
-			preRefillPlanBalance,
-			replayed: true,
-		};
-	}
-
-	private nonNegativeInteger(value: unknown): number | null {
-		return Number.isInteger(value) && Number(value) >= 0 ? Number(value) : null;
 	}
 
 	private integer(value: unknown): number | null {
@@ -1911,37 +1643,6 @@ export class CreditsService {
 		) {
 			throw new Error(
 				`Credit grant idempotency replay conflict for key ${row.idempotencyKey ?? "<missing>"}`,
-			);
-		}
-	}
-
-	private assertCappedRefillReplayMatches(
-		row: CreditLedgerRow,
-		allotment: number,
-		capMultiplier: number,
-	): void {
-		const meta = this.isRecord(row.meta) ? row.meta : null;
-		const refill = this.isRecord(meta?.refill) ? meta.refill : null;
-		const preRefillPlanBalance = this.integer(refill?.preRefillPlanBalance);
-		const carriedCredits = this.integer(refill?.carriedCredits);
-		const expiredCredits = this.nonNegativeInteger(refill?.expiredCredits);
-		const expectedCap = Math.floor(allotment * capMultiplier);
-		const expectedCarry =
-			preRefillPlanBalance === null
-				? null
-				: Math.min(preRefillPlanBalance, expectedCap);
-
-		if (
-			refill?.allotment !== allotment ||
-			refill?.capMultiplier !== capMultiplier ||
-			preRefillPlanBalance === null ||
-			carriedCredits === null ||
-			expiredCredits === null ||
-			carriedCredits !== expectedCarry ||
-			expiredCredits !== Math.max(0, preRefillPlanBalance - carriedCredits)
-		) {
-			throw new Error(
-				`Credit capped-refill replay conflict for key ${row.idempotencyKey ?? "<missing>"}`,
 			);
 		}
 	}

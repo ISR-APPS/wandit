@@ -3,7 +3,7 @@
  * useCreateProjectWithPrompt creates a V1 project, or stashes the prompt of a
  * signed-out visitor. useAutostartStashedPrompt restores that stash on the
  * dashboard and can create at once. Calls the create mutation, the prompt
- * stash, the credit balance query, and the router.
+ * stash, the credit balance query, the trophies query key, and the router.
  */
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -23,6 +23,7 @@ import {
 	useSession,
 } from "@/features/auth";
 import { creditsKeys, useCreditBalanceQuery } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { useTranslation } from "@/lib/i18n";
 import { useCreateProject } from "../api/projects.mutations";
@@ -73,7 +74,8 @@ export function useCreateProjectWithPrompt(): UseCreateProjectWithPromptResult {
 			// Convenience precheck only (see create-precheck.ts): any positive
 			// balance may start a run; the server performs the atomic reservation
 			// and remains authoritative if this cached balance is stale.
-			const precheck = precheckCreateBalance(balanceQuery.data?.settledBalance);
+			// "insufficient" opens the dialog. It shows the Starter pass copy when the pool needs the pass.
+			const precheck = precheckCreateBalance(balanceQuery.data);
 			if (precheck === "balance-unavailable") {
 				toast.error(
 					balanceQuery.error
@@ -125,6 +127,8 @@ export function useCreateProjectWithPrompt(): UseCreateProjectWithPromptResult {
 			void queryClient.invalidateQueries({
 				queryKey: creditsKeys.scope(),
 			});
+			// The action can unlock a trophy. The read stores it, and the toaster shows it.
+			void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 			toast.success(t("projects.createSuccess", { name }));
 			// The prompt is already persisted as the chat's first message
 			// server-side; this one-shot flag tells the workspace to start
@@ -145,7 +149,7 @@ export function useCreateProjectWithPrompt(): UseCreateProjectWithPromptResult {
 			return true;
 		},
 		[
-			balanceQuery.data?.settledBalance,
+			balanceQuery.data,
 			balanceQuery.error,
 			createProject,
 			navigate,

@@ -9,9 +9,12 @@ const PROVIDER_FALLBACK = "The AI provider";
 const PROVIDER_DEMAND_MESSAGE =
 	"Our AI provider is experiencing high demand. Please try again in a few minutes.";
 
-/** Keeps persisted server copy consistent with the localized chat copy. */
+/** Keeps persisted server copy consistent with the localized chat copy without exposing AI vendors. */
 export function renderAiErrorSentence(normalized: NormalizedAiError): string {
-	const provider = normalized.providerLabel ?? PROVIDER_FALLBACK;
+	// Security: only external user-connected tools keep their connector name; AI model vendors stay hidden.
+	const connector = normalized.providerLabel ?? PROVIDER_FALLBACK;
+	const provider =
+		normalized.source === "higgsfield" ? connector : PROVIDER_FALLBACK;
 
 	switch (normalized.kind) {
 		case "internal":
@@ -36,7 +39,7 @@ export function renderAiErrorSentence(normalized: NormalizedAiError): string {
 				return "This took longer than we allow, so we stopped it. Please try again.";
 			}
 			if (normalized.userMessage.key === "errors.ai.timeout_connector") {
-				return `${provider} accepted the job but did not report a result in time. Check ${provider} before you try again.`;
+				return `${connector} accepted the job but did not report a result in time. Check ${connector} before you try again.`;
 			}
 			// Product rule: ordinary provider timeouts use the same demand copy as other transient failures.
 			return PROVIDER_DEMAND_MESSAGE;
@@ -49,15 +52,15 @@ export function renderAiErrorSentence(normalized: NormalizedAiError): string {
 				? "You have reached your monthly credit limit in this workspace. Ask a workspace owner to raise it."
 				: "Not enough credits for this action.";
 		case "connector_unreachable":
-			return `${provider} is not reachable. Check the connection in Settings and try again.`;
+			return `${connector} is not reachable. Check the connection in Settings and try again.`;
 		case "connector_account":
 			return normalized.providerMessage
-				? `${normalized.providerMessage} Update your ${provider} account, then try again.`
-				: `Update your ${provider} account, then try again.`;
+				? `${normalized.providerMessage} Update your ${connector} account, then try again.`
+				: `Update your ${connector} account, then try again.`;
 		case "connector_rejected":
 			return normalized.providerMessage
-				? `${provider} returned: ${normalized.providerMessage}`
-				: `${provider} failed without giving a reason.`;
+				? `${connector} returned: ${normalized.providerMessage}`
+				: `${connector} failed without giving a reason.`;
 		case "unknown":
 			return "Something went wrong. Please try again.";
 	}

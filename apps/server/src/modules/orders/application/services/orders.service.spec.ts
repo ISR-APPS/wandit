@@ -7,12 +7,12 @@ import type { BillingCustomerService } from "../../../billing/application/servic
 import type { PaymentProvider } from "../../../billing/domain/ports/payment-provider.port";
 import type { BillingCustomersRepository } from "../../../billing/infrastructure/persistence/billing-customers.repository";
 import type { DomainsService } from "../../../domains/application/services/domains.service";
-import {
-	DomainAlreadyExistsError,
-	PremiumDomainBlockedError,
-} from "../../../domains/domain/errors/domain.errors";
+import { DomainAlreadyExistsError } from "../../../domains/domain/errors/domain.errors";
 import type { DomainsRepository } from "../../../domains/infrastructure/persistence/domains.repository";
-import type { ProjectScope } from "../../../projects/domain/project-scope";
+import {
+	type ProjectScope,
+	projectScopeFrom,
+} from "../../../projects/domain/project-scope";
 import {
 	OrderInvariantViolationError,
 	OrderNotFoundError,
@@ -34,14 +34,15 @@ const paymentIntentId = "pi_test_domain";
 const customerId = "cus_test_domain";
 const now = new Date("2026-07-24T12:00:00.000Z");
 const quotedWholesaleUsd = 11.06;
-const domainOrderAmountCents = 1_306;
+// 11.06 USD quote plus 20 percent: ceil(1106 x 12 / 10) = 1328 cents.
+const domainOrderAmountCents = 1_328;
 
 const user = {
 	email: "buyer@example.com",
 	id: userId,
 } as AuthUser;
 
-const scope: ProjectScope = { kind: "personal", userId };
+const scope: ProjectScope = projectScopeFrom(undefined, userId);
 
 const registrant = {
 	firstName: "Zack",
@@ -705,34 +706,6 @@ describe("OrdersService", () => {
 		expect(orders.rows.get(orderId)?.metadata).toMatchObject({
 			whoisPrivacy: false,
 		});
-	});
-
-	it("keeps the money-losing guard as a sanity invariant", async () => {
-		const { domainsService, orders, payments, service } = setup();
-		domainsService.preparePurchase.mockResolvedValueOnce({
-			name: "example.com",
-			// Pathological input: at this magnitude, floating-point precision can no
-			// longer preserve the two-dollar margin. DomainsService rejects it first
-			// in production, while this keeps the OrdersService invariant covered.
-			quotedWholesaleUsd: 1e17,
-			tld: "com" as const,
-			wholesaleCeilingUsd: DOMAIN_TLD_CATALOG.com.wholesaleCeilingUsd,
-		});
-
-		await expect(
-			service.createDomainOrder(
-				user,
-				{
-					domain: "example.com",
-					projectId,
-					registrant,
-				},
-				scope,
-			),
-		).rejects.toBeInstanceOf(PremiumDomainBlockedError);
-
-		expect(payments.createOrderCheckout).not.toHaveBeenCalled();
-		expect(orders.rows.size).toBe(0);
 	});
 
 	it.each([

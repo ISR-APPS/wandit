@@ -8,12 +8,13 @@ import {
 	render,
 	screen,
 } from "@testing-library/react";
+import { DAILY_CAP_TURN_ERROR_CODE } from "@wandit/contracts";
 import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
 import { type ComponentProps, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BuilderMessage } from "../../api/dto";
+import type { BuilderMessage, BuilderMessagePart } from "../../api/dto";
 import { ChatPane, type ChatPaneProps } from "./chat-pane";
 
 const MESSAGES: BuilderMessage[] = [
@@ -150,10 +151,14 @@ function renderPane(props: Partial<ChatPaneProps> = {}) {
 					null,
 					createElement(ChatPane, {
 						messages: MESSAGES,
-						turnEstimateCredits: 6,
 						targets: [],
+						isReadOnly: false,
+						payerOutOfCredits: false,
+						payerStarterPassRequired: false,
+						isPayerActiveWorkspace: true,
 						onRemoveTarget: vi.fn(),
 						isSending: false,
+						isStarterTemplateApplying: false,
 						phase: null,
 						isFirstTurn: false,
 						liveMessageId: null,
@@ -161,15 +166,31 @@ function renderPane(props: Partial<ChatPaneProps> = {}) {
 						onChangeDeveloperView: null,
 						onOpenActivity,
 						isReady: true,
+						chats: [],
+						openChatId: "chat-open",
+						busyChatId: null,
+						onOpenChat: () => {},
 						onSend,
 						onDecideApproval,
 						onAnswerQuestions,
 						isPlanMode: false,
 						onPlanModeChange: () => {},
+						// No tier list: the menu hides, as while the list loads.
+						modelPick: {
+							tiers: undefined,
+							modelId: undefined,
+							setModelId: vi.fn(),
+							thinking: "balanced",
+							setThinking: vi.fn(),
+						},
+						modelLock: null,
+						canCloneSite: false,
+						contextUsage: null,
 						onCancel: () => {},
 						errorText: null,
 						onReconnect: null,
 						onCollapse: () => {},
+						onOpenSecurityReport: () => {},
 						hasOlderMessages: false,
 						isLoadingOlderMessages: false,
 						onLoadOlderMessages: () => {},
@@ -243,10 +264,159 @@ describe("ChatPane", () => {
 		expect(busy.onDecideApproval).not.toHaveBeenCalled();
 	});
 
+	// A daily cap resend fails until 00:00 UTC. A no-credits stop can go
+	// again after a top-up; this pane has no session, so no balance lock.
+	it.each([
+		{ code: "SANDBOX_LOST", retry: "shows" },
+		{ code: DAILY_CAP_TURN_ERROR_CODE, retry: "hides" },
+		{ code: "stopped_no_credits", retry: "shows" },
+	])("$retry Retry on a failed reply with code $code", ({ code, retry }) => {
+		renderPane({
+			messages: [
+				{ id: "u1", role: "user", parts: [{ type: "text", text: "Build it" }] },
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{
+							type: "data-error",
+							id: "e1",
+							data: { code, message: "Turn stopped", retryable: false },
+						},
+					],
+				},
+			],
+		});
+		expect(screen.getByRole("alert")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(
+			retry === "shows",
+		);
+	});
+
+	// Without the mode, the toggle makes the retry a build turn with write tools.
+	it("sends Retry of a failed security scan as a scan again", () => {
+		const { onSend } = renderPane({
+			messages: [
+				{ id: "u1", role: "user", parts: [{ type: "text", text: "Scan it" }] },
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{
+							type: "data-error",
+							id: "e1",
+							data: {
+								code: "SANDBOX_LOST",
+								message: "Turn failed",
+								retryable: true,
+								mode: "security_scan",
+							},
+						},
+					],
+				},
+			],
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(onSend).toHaveBeenCalledWith({
+			text: "Scan it",
+			files: [],
+			mode: "security_scan",
+		});
+	});
+
+	it("shows Continue and resumes saved work instead of replaying the original prompt", () => {
+		const { onSend } = renderPane({
+			messages: [
+				{
+					id: "u1",
+					role: "user",
+					parts: [{ type: "text", text: "Build a full CRM" }],
+				},
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{
+							type: "data-error",
+							id: "e1",
+							data: {
+								canContinue: true,
+								code: "turn_limit",
+								message: "Step limit",
+								mode: "build",
+								retryable: true,
+							},
+						},
+					],
+				},
+			],
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onSend).toHaveBeenCalledWith({
+			text: "Continue from where you stopped.",
+			files: [],
+			mode: "build",
+		});
+	});
+
 	it("locks the composer while the chat id is unknown", () => {
 		renderPane({ isReady: false });
 		const textarea = screen.getByRole("textbox");
 		expect(textarea.hasAttribute("disabled")).toBe(true);
+		expect(
+			screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
+		).toBe(true);
+	});
+
+	// The payer of the turn estimate replaces the active workspace pool, which has
+	// credits here (no session). A viewer gets a note instead of the composer.
+	it.each<{
+		name: string;
+		props: Partial<ChatPaneProps>;
+		composer: "locked" | "hidden";
+	}>([
+		{
+			name: "the project payer has no credits",
+			props: { payerOutOfCredits: true, isPayerActiveWorkspace: false },
+			composer: "locked",
+		},
+		// Product rule: one conversation at a time uses the project.
+		{
+			name: "another conversation holds the project",
+			props: { busyChatId: "chat-other" },
+			composer: "locked",
+		},
+		{
+			name: "the caller is a viewer",
+			props: { isReadOnly: true },
+			composer: "hidden",
+		},
+	])("shows the composer $composer when $name", ({ props, composer }) => {
+		renderPane(props);
+		const textarea = screen.queryByRole("textbox");
+		if (composer === "hidden") {
+			expect(textarea).toBeNull();
+		} else {
+			expect(textarea?.hasAttribute("disabled")).toBe(true);
+		}
+	});
+
+	// A cancel needs the editor role and a running turn in this conversation.
+	it("shows Stop in the composer for a running turn, and hides it for viewers or another busy chat", () => {
+		const onCancel = vi.fn();
+		const { rerenderWith } = renderPane({ isSending: true, onCancel });
+		expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+		expect(onCancel).toHaveBeenCalledOnce();
+		rerenderWith({ isSending: true, isReadOnly: true, onCancel });
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+		rerenderWith({
+			isSending: false,
+			isReadOnly: false,
+			busyChatId: "chat-other",
+			onCancel,
+		});
+		expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 		expect(
 			screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
 		).toBe(true);
@@ -343,6 +513,196 @@ describe("ChatPane", () => {
 			],
 			files: [],
 		});
+	});
+
+	// Product rule: the ideas show only under the last reply, once it ended and
+	// waits for nothing, while the user can send. Else a click skips an open card.
+	it.each<{
+		name: string;
+		extraPart: BuilderMessagePart | null;
+		props: Partial<ChatPaneProps>;
+		isLast: boolean;
+		list: "shows" | "hides";
+	}>([
+		{
+			name: "a settled last reply",
+			extraPart: null,
+			props: {},
+			isLast: true,
+			list: "shows",
+		},
+		{
+			name: "an error",
+			extraPart: {
+				type: "data-error",
+				id: "e1",
+				data: { code: "SANDBOX_LOST", message: "Turn failed", retryable: true },
+			},
+			props: {},
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "a stop",
+			extraPart: {
+				type: "data-stopped",
+				id: "s1",
+				data: { status: "canceled" },
+			},
+			props: {},
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "an open question",
+			extraPart: QUESTION_MESSAGE.parts[0] ?? null,
+			props: {},
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "an open approval",
+			extraPart: {
+				type: "data-approval",
+				id: "ap-1",
+				data: {
+					approvalId: "ap-1",
+					toolName: "run_sql_write",
+					input: '{"query":"delete from notes"}',
+					decision: null,
+					isOpen: true,
+				},
+			},
+			props: {},
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "an open plan",
+			extraPart: {
+				type: "data-plan",
+				id: "plan-call-9",
+				data: {
+					toolCallId: "call-9",
+					title: "Tracker",
+					summary: "A tracker.",
+					sections: [],
+					assumptions: [],
+					isOpen: true,
+				},
+			},
+			props: {},
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "a viewer",
+			extraPart: null,
+			props: { isReadOnly: true },
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "a running turn",
+			extraPart: null,
+			props: { isSending: true },
+			isLast: true,
+			list: "hides",
+		},
+		{
+			name: "an older reply",
+			extraPart: null,
+			props: {},
+			isLast: false,
+			list: "hides",
+		},
+	])("$list the follow-ups for $name", ({ extraPart, props, isLast, list }) => {
+		const reply: BuilderMessage = {
+			id: "a1",
+			role: "assistant",
+			parts: [
+				{ type: "text", text: "Done." },
+				{
+					type: "data-follow-ups",
+					id: "a1-follow-ups",
+					data: { followUps: ["Add a dark mode", "Add a login page"] },
+				},
+				...(extraPart === null ? [] : [extraPart]),
+			],
+		};
+		const later: BuilderMessage[] = isLast
+			? []
+			: [{ id: "u2", role: "user", parts: [{ type: "text", text: "Next" }] }];
+		renderPane({ messages: [reply, ...later], ...props });
+		expect(
+			screen.queryByRole("button", { name: "Add a dark mode" }) !== null,
+		).toBe(list === "shows");
+	});
+
+	// Like the composer: no mode, so the Plan toggle decides the turn.
+	it("sends a clicked follow-up idea as the next message", () => {
+		const { onSend } = renderPane({
+			messages: [
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{ type: "text", text: "Done." },
+						{
+							type: "data-follow-ups",
+							id: "a1-follow-ups",
+							data: { followUps: ["Add a dark mode", "Add a login page"] },
+						},
+					],
+				},
+			],
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add a dark mode" }));
+		expect(onSend).toHaveBeenCalledWith({ text: "Add a dark mode", files: [] });
+	});
+
+	// Security: a searched page can make the agent write a phishing link.
+	it("opens a link of a reply with sources only after the confirm", () => {
+		const open = vi.fn<typeof window.open>(() => null);
+		vi.stubGlobal("open", open);
+		renderPane({
+			messages: [
+				{
+					id: "a1",
+					role: "assistant",
+					parts: [
+						{
+							type: "text",
+							text: "See [the guide](https://evil.example/login).",
+						},
+						{
+							type: "data-sources",
+							id: "a1-sources",
+							data: {
+								sources: [
+									{
+										url: "https://react.dev/blog",
+										href: "https://react.dev/blog",
+										title: "React blog",
+										hostname: "react.dev",
+										favicon: null,
+									},
+								],
+							},
+						},
+					],
+				},
+			],
+		});
+		fireEvent.click(screen.getByRole("button", { name: "the guide" }));
+		expect(open).not.toHaveBeenCalled();
+		expect(screen.getByText("https://evil.example/login")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Open link" }));
+		expect(open).toHaveBeenCalledWith(
+			"https://evil.example/login",
+			"_blank",
+			"noopener,noreferrer",
+		);
 	});
 
 	it("follows new content at the end, stops after a scroll up, and jumps back on a send", () => {

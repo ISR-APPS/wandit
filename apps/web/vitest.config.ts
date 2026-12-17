@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-	// Specs run the V2 code, like a local build. vite.config.ts sets the build value.
-	define: { __V2_BUILDER_IN_BUILD__: "true" },
+	// Specs run the staging UI branches, like a local build. vite.config.ts sets the build value.
+	define: {
+		__IS_PRODUCTION_BUILD__: "false",
+	},
 	resolve: {
 		// Match Vite: workspace packages declare React as a peer, so their bare
 		// imports must resolve to the web app's single React installation.

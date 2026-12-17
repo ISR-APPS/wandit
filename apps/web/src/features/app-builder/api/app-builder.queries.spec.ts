@@ -11,6 +11,7 @@ import {
 	appBuilderKeys,
 	codeSnapshotPollMs,
 	codeSnapshotQuery,
+	isStarterTemplateApplying,
 } from "./app-builder.queries";
 
 const PROJECT_ID = crypto.randomUUID();
@@ -36,14 +37,28 @@ function getAnswers(body: CodeSnapshotResponse): typeof apiClient.get {
 
 describe("codeSnapshotPollMs", () => {
 	it("polls every 3 s while a turn runs and no sandbox answered", () => {
-		expect(codeSnapshotPollMs(null, true)).toBe(3_000);
+		expect(codeSnapshotPollMs(null, true, true)).toBe(3_000);
 	});
 
-	it("does not poll with files, with no running turn, or before the first answer", () => {
+	it("does not poll with files, with no running turn, before the first answer, or while hidden", () => {
 		const snapshot = { branch: "main", defaultFilePath: null, tree: [] };
-		expect(codeSnapshotPollMs(snapshot, true)).toBe(false);
-		expect(codeSnapshotPollMs(null, false)).toBe(false);
-		expect(codeSnapshotPollMs(undefined, true)).toBe(false);
+		expect(codeSnapshotPollMs(snapshot, true, true)).toBe(false);
+		expect(codeSnapshotPollMs(null, false, true)).toBe(false);
+		expect(codeSnapshotPollMs(undefined, true, true)).toBe(false);
+		expect(codeSnapshotPollMs(null, true, false)).toBe(false);
+	});
+});
+
+describe("isStarterTemplateApplying", () => {
+	it.each([
+		["a starter template and no version yet", "clinic", false, true],
+		["a starter template after its first version", "clinic", true, false],
+		["a failed apply step, which clears the id", null, false, false],
+		["a project from a prompt with a version", null, true, false],
+	])("%s", (_name, starterTemplateId, hasCodeChanges, expected) => {
+		expect(
+			isStarterTemplateApplying({ starterTemplateId, hasCodeChanges }),
+		).toBe(expected);
 	});
 });
 

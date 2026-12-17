@@ -1,17 +1,21 @@
 /**
- * Web preview of a web project. pages/app-builder-page.tsx renders it and passes the live URL of the publish status.
- * A stage bar holds the address capsule (viewport toggle, page picker, live app link, reload, new tab) and the Select toggle.
- * The "Try to fix" error banner (PreviewErrorBanner) sits under the bar. Below it, the app shows at full width or in a phone of iPhone shape.
- * usePreviewToken mints the preview URL. PreviewPanel shows the iframe and passes the bridge messages. RoutePicker lists the pages.
+ * AppBuilderPage uses this toolbar and PreviewPanel for web and desktop apps.
+ * RoutePicker changes the page. The live link points only to the published app.
+ * ThemeSheet sends a draft theme through PreviewPanel. A project viewer cannot edit it.
+ * DesktopWindowStage shows a desktop app in a fixed window.
  */
 
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
-import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
+import { CursorClickIcon } from "@phosphor-icons/react/CursorClick";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { GlobeSimpleIcon } from "@phosphor-icons/react/GlobeSimple";
+import { GlobeSimpleXIcon } from "@phosphor-icons/react/GlobeSimpleX";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
+import { PaletteIcon } from "@phosphor-icons/react/Palette";
+import { useQuery } from "@tanstack/react-query";
 import type { PreviewBridgeMessage, PreviewTarget } from "@wandit/contracts";
+import type { AppThemeFile } from "@wandit/contracts/v2/app-theme";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Tooltip,
@@ -19,9 +23,10 @@ import {
 	TooltipTrigger,
 } from "@wandit/ui/components/tooltip";
 import { cn } from "@wandit/ui/lib/utils";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
+import { appThemeQuery } from "../../api/app-builder.queries";
 import type { AppProject } from "../../api/dto";
 import type { BootContext } from "../../lib/boot-state";
 import {
@@ -29,19 +34,29 @@ import {
 	MOBILE_VIEWPORT_WIDTH_PX,
 	type WebViewport,
 } from "../../lib/constants";
-import { previewSrcFor } from "../../lib/helpers";
+import {
+	isThemeDraftStale,
+	previewSrcFor,
+	type ThemeDraft,
+} from "../../lib/helpers";
 import { usePreviewRuntimeErrors } from "../../lib/use-preview-runtime-errors";
 import {
 	type PreviewTokenDeps,
 	usePreviewToken,
 } from "../../lib/use-preview-token";
+import { SegmentedControl } from "../shell/segmented-control";
 import { IconAction, TOOLBAR_ICON_BUTTON_CLASS } from "../shell/top-bar";
+import { DesktopWindowStage } from "./desktop-window";
 import { PreviewErrorBanner } from "./preview-error-banner";
 import { PreviewPanel } from "./preview-panel";
 import { RoutePicker } from "./route-picker";
 
-// The capsule buttons are one step smaller than the bar buttons, so they fit the 36 px capsule.
-const CAPSULE_BUTTON_CLASS = cn(TOOLBAR_ICON_BUTTON_CLASS, "size-7");
+// The sheet holds the contracts look catalog, so the builder chunk loads it only on the first open.
+const ThemeSheet = lazy(() => import("./theme-sheet"));
+
+// Narrow preview panes keep the full button target and move the label to the accessible name.
+const STAGE_BUTTON_CLASS =
+	"size-8 text-[13px] text-foreground hover:bg-muted aria-pressed:bg-ember/10 aria-pressed:text-ember-text disabled:opacity-40 has-[>svg]:px-0 @min-[620px]:w-auto @min-[620px]:has-[>svg]:px-2.5";
 
 // The stage padding, the dots, and the frame move together on a toggle. So the frame stays centered.
 // The ease is the quick start and long settle of an iOS sheet.
@@ -58,10 +73,10 @@ export type WebPreviewProps = {
 	project: AppProject;
 	/**
 	 * `https://{slug}.{SITES_DOMAIN}` of the live app, from the publish status. Null before the
-	 * first publish. Undefined while the status loads or after it failed: the capsule then shows no host.
+	 * first publish. Undefined while the status loads or after it failed: the address field then shows no host.
 	 */
 	liveUrl: string | null | undefined;
-	/** `desktop` or `mobile`, from `?viewport=`. `mobile` shrinks the iframe. */
+	/** `desktop` or `mobile`, from `?viewport=`. `mobile` shrinks the iframe. A desktop project ignores it. */
 	viewport: WebViewport;
 	/** Stores the new viewport in the URL. The viewport button of the bar calls it. */
 	onChangeViewport: (viewport: WebViewport) => void;
@@ -71,8 +86,10 @@ export type WebPreviewProps = {
 	onReload: () => void;
 	/** The running turn and the backend state, from the page. The panel shows the start-up steps from them. */
 	bootContext: BootContext;
-	/** False while a turn runs or the chat loads. Then Select and "Try to fix" are disabled. */
+	/** False while a turn runs or the chat loads, and for a project viewer. Then Select and "Try to fix" are disabled. */
 	canStartTurn: boolean;
+	/** False for a project viewer, from `project.access.role` in the page. The Thème button is then off. */
+	canEditTheme: boolean;
 	/** True while the select mode is on. The page owns it, because the composer shows the picks. */
 	isSelecting: boolean;
 	/** Turns the select mode on or off: the toggle, and Escape in the app. */
@@ -81,6 +98,8 @@ export type WebPreviewProps = {
 	onPickTarget: (target: PreviewTarget) => void;
 	/** Sends the "Try to fix" text as one chat message. */
 	onTryToFix: (message: string) => void;
+	/** False while the More view shows. The page keeps this preview mounted, but hidden. */
+	isActive: boolean;
 	/** Spec seam: a fake getPreviewToken for usePreviewToken. Production callers leave it out. */
 	deps?: PreviewTokenDeps;
 };
@@ -88,7 +107,7 @@ export type WebPreviewProps = {
 /**
  * The mobile viewport shrinks the same document; it does not change the
  * app. A pick in the route picker loads that page. A page change inside the
- * app only updates the capsule.
+ * app only updates the address field.
  */
 export function WebPreview({
 	project,
@@ -99,10 +118,12 @@ export function WebPreview({
 	onReload,
 	bootContext,
 	canStartTurn,
+	canEditTheme,
 	isSelecting,
 	onSelectingChange,
 	onPickTarget,
 	onTryToFix,
+	isActive,
 	deps,
 }: WebPreviewProps) {
 	const { t } = useTranslation();
@@ -117,8 +138,8 @@ export function WebPreview({
 
 	// The page the iframe loads. It changes only on a pick or a new preview URL.
 	const [framePath, setFramePath] = useState("/");
-	// The page the capsule shows. The app reports each page change through the bridge.
-	// LIMIT: projects made before the route bridge post no route, so the capsule shows the last picked path. Upgrade: inject the bridge script from the preview proxy.
+	// The page the address field shows. The app reports each page change through the bridge.
+	// LIMIT: projects made before the route bridge post no route, so the address field shows the last picked path. Upgrade: inject the bridge script from the preview proxy.
 	const [currentPath, setCurrentPath] = useState("/");
 	// A new preview URL (reload, token renewal, restore) loads the page the app shows now, not the first page.
 	// The reload button only mints a token. A path change before the new URL arrives loads the page two times.
@@ -128,11 +149,9 @@ export function WebPreview({
 		setFramePath(currentPath);
 	}
 
-	const isMobileViewport = viewport === "mobile";
-	// The button shows the icon of the next view, not of the current view.
-	// Users read a phone icon on the desktop view as "now on mobile".
-	const nextViewport: WebViewport = isMobileViewport ? "desktop" : "mobile";
-	const ViewportIcon = isMobileViewport ? MonitorIcon : DeviceMobileIcon;
+	// A desktop app runs in a fixed window, so the phone viewport does not apply to it.
+	const isDesktopApp = project.kind === "desktop";
+	const isMobileViewport = !isDesktopApp && viewport === "mobile";
 
 	// A click in select mode does not move the focus into the frame, so
 	// Escape mostly reaches this page and not the bridge in the app.
@@ -147,6 +166,54 @@ export function WebPreview({
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [isSelecting, onSelectingChange]);
+
+	// The saved theme.json, its world card, and its head. A turn end and a restore refetch it.
+	const themeQuery = useQuery(appThemeQuery(project.id));
+	const [isThemeOpen, setIsThemeOpen] = useState(false);
+	// The sheet stays mounted after the first open, so its close animation plays.
+	const [hasOpenedTheme, setHasOpenedTheme] = useState(false);
+	const [themeDraft, setThemeDraft] = useState<ThemeDraft | null>(null);
+	// A turn rewrites the theme, and a new saved file replaces the base of the draft. The app then shows the new file.
+	if (
+		themeDraft !== null &&
+		isThemeDraftStale({
+			draft: themeDraft,
+			savedTheme: themeQuery.data?.theme,
+			isTurnRunning: bootContext.isTurnRunning,
+		})
+	) {
+		setThemeDraft(null);
+	}
+	// The sheet is a portal, so it stays over the More view. It closes, and no draft goes to a hidden app.
+	if (!isActive && (isThemeOpen || themeDraft !== null)) {
+		setIsThemeOpen(false);
+		setThemeDraft(null);
+	}
+	// Product rule: a theme edit needs the editor role (workspaces-sharing.md 2.2).
+	const isThemeDisabled = !canEditTheme || themeQuery.data?.editable !== true;
+	// An app from an older template has no theme.json, and the GET fails before the first version.
+	// A failed background refetch keeps the old data, and the button stays usable then.
+	const themeTooltip = !canEditTheme
+		? t("sharing.readOnly.editorsOnly")
+		: themeQuery.data === undefined && themeQuery.isError
+			? t("appBuilder.theme.unavailable")
+			: themeQuery.data?.editable === false
+				? t("appBuilder.theme.oldTemplate")
+				: t("appBuilder.theme.openHint");
+
+	function toggleTheme() {
+		setHasOpenedTheme(true);
+		setIsThemeOpen(!isThemeOpen);
+		// A close without Save shows the saved theme again.
+		if (isThemeOpen) setThemeDraft(null);
+	}
+
+	function changeThemeDraft(theme: AppThemeFile | null) {
+		const saved = themeQuery.data?.theme;
+		setThemeDraft(
+			theme === null || saved === undefined ? null : { theme, basedOn: saved },
+		);
+	}
 
 	function navigateTo(path: string) {
 		setCurrentPath(path);
@@ -189,46 +256,67 @@ export function WebPreview({
 				onSelectingChange(false);
 				return;
 			case "wandit:route":
-				// Only the capsule follows the app. A new src would reload the page the app shows already.
+				// Only the address field follows the app. A new src would reload the page the app shows already.
 				setCurrentPath(message.path);
 				return;
 		}
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
-			{/* No Back or Forward: the page cannot read the history of the cross-origin preview frame. */}
-			<div className="flex h-12 shrink-0 items-center justify-center gap-2 border-night/[0.07] border-b px-3 dark:border-white/[0.07]">
-				<div className="flex h-9 min-w-0 max-w-[680px] flex-1 items-center gap-0.5 rounded-full bg-night/[0.045] px-1 dark:bg-white/[0.06]">
-					<IconAction
-						label={t(
-							nextViewport === "mobile"
-								? "appBuilder.viewport.switchToMobile"
-								: "appBuilder.viewport.switchToDesktop",
-						)}
-					>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className={CAPSULE_BUTTON_CLASS}
-							onClick={() => onChangeViewport(nextViewport)}
-						>
-							<ViewportIcon aria-hidden weight="bold" className="size-4" />
-						</Button>
-					</IconAction>
-					<span
-						aria-hidden
-						className="mx-0.5 h-4 w-px shrink-0 bg-night/[0.1] dark:bg-white/[0.1]"
+		<div className="@container flex min-h-0 flex-1 flex-col">
+			{/* The split sets the toolbar width. A wide browser can still have a narrow preview. */}
+			<div className="flex h-12 shrink-0 items-center @min-[400px]:gap-1 gap-0.5 border-border border-b bg-card @min-[400px]:px-2.5 px-1.5">
+				{isDesktopApp ? null : (
+					<SegmentedControl
+						ariaLabel={t("appBuilder.device.ariaLabel")}
+						value={viewport}
+						onChange={onChangeViewport}
+						className="@min-[400px]:me-1"
+						options={[
+							{
+								value: "desktop",
+								label: t("appBuilder.viewport.switchToDesktop"),
+								icon: MonitorIcon,
+								iconOnly: true,
+							},
+							{
+								value: "mobile",
+								label: t("appBuilder.viewport.switchToMobile"),
+								icon: DeviceMobileIcon,
+								iconOnly: true,
+							},
+						]}
 					/>
+				)}
+				<IconAction label={t("appBuilder.topBar.reload")}>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className={TOOLBAR_ICON_BUTTON_CLASS}
+						onClick={onReload}
+					>
+						<ArrowClockwiseIcon aria-hidden />
+					</Button>
+				</IconAction>
+				<div className="@min-[400px]:mx-1 flex h-8 min-w-0 flex-1 items-center rounded-[14px] bg-muted p-0.5 ring-1 ring-foreground/5 ring-inset">
 					<RoutePicker
 						projectId={project.id}
 						currentPath={currentPath}
 						onNavigate={navigateTo}
 					/>
-					{/* The public host of the app links to the live app. The real sandbox host stays inside the iframe. */}
+					{/* The sandbox URL contains a secret. Only the public host can appear in the address bar. */}
 					{liveUrl === undefined ? null : liveUrl === null ? (
-						<span className="min-w-0 max-w-[40%] truncate px-2 text-[12.5px] text-night/50 dark:text-foreground/50">
-							{t("appBuilder.publish.notLive")}
+						<span
+							className="flex max-w-1/2 items-center px-2 text-muted-foreground text-xs"
+							title={t("appBuilder.publish.notLive")}
+						>
+							<GlobeSimpleXIcon
+								aria-hidden
+								className="@min-[460px]:hidden size-4 shrink-0"
+							/>
+							<span className="@max-[460px]:sr-only truncate">
+								{t("appBuilder.publish.notLive")}
+							</span>
 						</span>
 					) : (
 						<Tooltip>
@@ -237,15 +325,11 @@ export function WebPreview({
 									href={liveUrl}
 									target="_blank"
 									rel="noopener noreferrer"
-									className="flex min-w-0 max-w-[40%] items-center gap-1.5 rounded-full px-2 text-[12.5px] text-night/50 outline-none transition-colors hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 dark:text-foreground/50 dark:hover:text-foreground"
+									className="flex h-7 max-w-1/2 items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 								>
-									<GlobeSimpleIcon
-										aria-hidden
-										weight="bold"
-										className="size-3.5 shrink-0"
-									/>
+									<GlobeSimpleIcon aria-hidden className="size-4 shrink-0" />
 									{/* A host reads left to right in every locale. */}
-									<span dir="ltr" className="truncate">
+									<span dir="ltr" className="@max-[460px]:sr-only truncate">
 										{new URL(liveUrl).host}
 									</span>
 								</a>
@@ -255,36 +339,25 @@ export function WebPreview({
 							</TooltipContent>
 						</Tooltip>
 					)}
-					<IconAction label={t("appBuilder.topBar.reload")}>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className={CAPSULE_BUTTON_CLASS}
-							onClick={onReload}
-						>
-							<ArrowClockwiseIcon
-								aria-hidden
-								weight="bold"
-								className="size-4"
-							/>
-						</Button>
-					</IconAction>
-					<IconAction label={t("appBuilder.topBar.openExternal")}>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							className={CAPSULE_BUTTON_CLASS}
-							disabled={preview.tabUrl === null}
-							onClick={openInNewTab}
-						>
-							<ArrowSquareOutIcon
-								aria-hidden
-								weight="bold"
-								className="size-4 rtl:-scale-x-100"
-							/>
-						</Button>
-					</IconAction>
 				</div>
+				<IconAction label={t("appBuilder.topBar.openExternal")}>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						className={TOOLBAR_ICON_BUTTON_CLASS}
+						disabled={preview.tabUrl === null}
+						onClick={openInNewTab}
+					>
+						<ArrowSquareOutIcon
+							aria-hidden
+							className="size-4.5 rtl:-scale-x-100"
+						/>
+					</Button>
+				</IconAction>
+				<span
+					aria-hidden
+					className="mx-1 @min-[400px]:block hidden h-4 w-px bg-border"
+				/>
 				<Tooltip>
 					<TooltipTrigger asChild>
 						<Button
@@ -293,20 +366,44 @@ export function WebPreview({
 							aria-pressed={isSelecting}
 							disabled={!canStartTurn || !hasBridge}
 							onClick={() => onSelectingChange(!isSelecting)}
-							// The spark tint of a picked kit row marks the active mode.
-							className={cn(
-								"h-9 shrink-0 gap-1.5 rounded-full px-3 font-grotesk font-medium text-[13px] text-night/70 hover:bg-night/[0.06] hover:text-night disabled:opacity-40 dark:text-foreground/70 dark:hover:bg-white/[0.08] dark:hover:text-foreground",
-								isSelecting &&
-									"bg-spark/[0.14] text-night hover:bg-spark/20 dark:text-foreground dark:hover:bg-spark/20",
-							)}
+							className={STAGE_BUTTON_CLASS}
 						>
-							<CrosshairIcon aria-hidden weight="bold" className="size-4" />
-							{t("appBuilder.preview.select")}
+							<CursorClickIcon
+								aria-hidden
+								className="size-4.5 rtl:-scale-x-100"
+							/>
+							<span className="@max-[620px]:sr-only">
+								{t("appBuilder.preview.select")}
+							</span>
 						</Button>
 					</TooltipTrigger>
 					<TooltipContent side="bottom">
 						{t("appBuilder.preview.selectHint")}
 					</TooltipContent>
+				</Tooltip>
+				<Tooltip>
+					{/* A disabled button gets no pointer or focus events. The span shows the reason in the tooltip. */}
+					<TooltipTrigger asChild>
+						<span
+							tabIndex={isThemeDisabled ? 0 : undefined}
+							className="inline-flex shrink-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+						>
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-pressed={isThemeOpen}
+								disabled={isThemeDisabled}
+								onClick={toggleTheme}
+								className={STAGE_BUTTON_CLASS}
+							>
+								<PaletteIcon aria-hidden className="size-4.5" />
+								<span className="@max-[620px]:sr-only">
+									{t("appBuilder.theme.open")}
+								</span>
+							</Button>
+						</span>
+					</TooltipTrigger>
+					<TooltipContent side="bottom">{themeTooltip}</TooltipContent>
 				</Tooltip>
 			</div>
 			{runtimeErrors.isBannerShown ? (
@@ -317,53 +414,87 @@ export function WebPreview({
 					onTryToFix={onTryToFix}
 				/>
 			) : null}
-			<div
-				className={cn(
-					// A size container: the phone width reads the stage height in `cqh`.
-					"relative flex min-h-0 flex-1 items-center justify-center overflow-hidden transition-[padding] [container-type:size]",
-					VIEWPORT_MOTION_CLASS,
-					// The padding leaves room for the 11 px bezel and the drop shadow of the phone.
-					isMobileViewport && "px-4 py-8",
-				)}
-			>
-				{/* The dots get their own layer. The mask of `bg-dots` fades the element and all its children. */}
+			{isDesktopApp ? (
+				<DesktopWindowStage title={project.name}>
+					<PreviewPanel
+						projectId={project.id}
+						preview={preview}
+						path={framePath}
+						title={t("appBuilder.preview.frameTitle", { name: project.name })}
+						className="size-full bg-night"
+						bootContext={bootContext}
+						isSelecting={isSelecting}
+						liveTheme={themeDraft?.theme ?? null}
+						onBridgeMessage={onBridgeMessage}
+						onFrameLoad={runtimeErrors.onFrameLoad}
+					/>
+				</DesktopWindowStage>
+			) : (
 				<div
-					aria-hidden
 					className={cn(
-						"pointer-events-none absolute inset-0 bg-dots transition-opacity",
+						// A size container: the phone width reads the stage height in `cqh`.
+						"relative flex min-h-0 flex-1 items-center justify-center overflow-hidden transition-[padding] [container-type:size]",
 						VIEWPORT_MOTION_CLASS,
-						isMobileViewport ? "opacity-100" : "opacity-0",
+						// The padding leaves room for the 11 px bezel and the drop shadow of the phone.
+						isMobileViewport && "px-4 py-8",
 					)}
-				/>
-				<PreviewPanel
-					projectId={project.id}
-					preview={preview}
-					path={framePath}
-					title={t("appBuilder.preview.frameTitle", { name: project.name })}
-					className={cn(
-						"bg-night transition-[width,height,border-radius,box-shadow]",
-						VIEWPORT_MOTION_CLASS,
-						// The mobile view is a phone on the dotted stage: a black bezel, a thin rim, and a soft drop.
-						// Shadows draw the body, so the panel needs no wrapper and the iframe never reloads on a switch.
-						// The desktop view fills the stage, and the card clips the corners.
-						isMobileViewport
-							? "rounded-[48px] shadow-[0_0_0_10px_#000,0_0_0_11px_rgb(11_16_51/0.3),0_16px_32px_-20px_rgb(11_16_51/0.5)] dark:shadow-[0_0_0_10px_#000,0_0_0_11px_rgb(255_255_255/0.14)]"
-							: "rounded-none",
-					)}
-					// CSS animates a size from 100 % to px and back, so the app reflows during the move.
-					// The max values keep the phone inside a small card: it gets narrower or shorter, never cut.
-					style={{
-						width: isMobileViewport ? MOBILE_FRAME_WIDTH : "100%",
-						height: isMobileViewport ? MOBILE_VIEWPORT_HEIGHT_PX : "100%",
-						maxWidth: "100%",
-						maxHeight: "100%",
-					}}
-					bootContext={bootContext}
-					isSelecting={isSelecting}
-					onBridgeMessage={onBridgeMessage}
-					onFrameLoad={runtimeErrors.onFrameLoad}
-				/>
-			</div>
+				>
+					{/* The dots get their own layer. The mask of `bg-dots` fades the element and all its children. */}
+					<div
+						aria-hidden
+						className={cn(
+							"pointer-events-none absolute inset-0 bg-dots transition-opacity",
+							VIEWPORT_MOTION_CLASS,
+							isMobileViewport ? "opacity-100" : "opacity-0",
+						)}
+					/>
+					<PreviewPanel
+						projectId={project.id}
+						preview={preview}
+						path={framePath}
+						title={t("appBuilder.preview.frameTitle", { name: project.name })}
+						className={cn(
+							"bg-night transition-[width,height,border-radius,box-shadow]",
+							VIEWPORT_MOTION_CLASS,
+							// The mobile view is a phone on the dotted stage: a black bezel, a thin rim, and a soft drop.
+							// Shadows draw the body, so the panel needs no wrapper and the iframe never reloads on a switch.
+							// The desktop view fills the stage, and the card clips the corners.
+							isMobileViewport
+								? "rounded-[48px] shadow-[0_0_0_10px_#000,0_0_0_11px_rgb(11_16_51/0.3),0_16px_32px_-20px_rgb(11_16_51/0.5)] dark:shadow-[0_0_0_10px_#000,0_0_0_11px_rgb(255_255_255/0.14)]"
+								: "rounded-none",
+						)}
+						// CSS animates a size from 100 % to px and back, so the app reflows during the move.
+						// The max values keep the phone inside a small card: it gets narrower or shorter, never cut.
+						style={{
+							width: isMobileViewport ? MOBILE_FRAME_WIDTH : "100%",
+							height: isMobileViewport ? MOBILE_VIEWPORT_HEIGHT_PX : "100%",
+							maxWidth: "100%",
+							maxHeight: "100%",
+						}}
+						bootContext={bootContext}
+						isSelecting={isSelecting}
+						liveTheme={themeDraft?.theme ?? null}
+						onBridgeMessage={onBridgeMessage}
+						onFrameLoad={runtimeErrors.onFrameLoad}
+					/>
+				</div>
+			)}
+			{hasOpenedTheme && themeQuery.data !== undefined ? (
+				<Suspense fallback={null}>
+					<ThemeSheet
+						projectId={project.id}
+						open={isThemeOpen}
+						onClose={() => {
+							setIsThemeOpen(false);
+							setThemeDraft(null);
+						}}
+						saved={themeQuery.data}
+						draft={themeDraft?.theme ?? null}
+						onDraftChange={changeThemeDraft}
+						isReadOnly={bootContext.isTurnRunning}
+					/>
+				</Suspense>
+			) : null}
 		</div>
 	);
 }

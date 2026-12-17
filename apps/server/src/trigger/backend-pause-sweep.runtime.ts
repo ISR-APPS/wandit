@@ -1,13 +1,17 @@
 /**
- * Backend pause sweep runtime (WANDIT-184, D3): pauses idle Supabase
- * projects, ends stale and stuck restores and stuck creates, stops the
- * running project of a failed (`error`) backend, and deletes the projects
- * of deleted apps after the grace window. `backend-pause-sweep.task.ts` calls it through
- * `createBackendPauseSweepRuntime`; the spec calls `runBackendPauseSweep`
- * on fakes. It calls the `app_backends` and `project_secrets` repositories,
- * `SupabaseManagementClient`, and `AuditEventsRepository`.
+ * Backend pause sweep runtime (WANDIT-184, D3): ends stale and stuck restores
+ * and creates, stops the project of a failed (`error`) or deleted backend,
+ * bills the hosting, pauses idle backends and the backends of a payer with no
+ * credits, and deletes the projects of deleted apps after the grace window.
+ * `backend-pause-sweep.task.ts` calls `createBackendPauseSweepRuntime`; the spec calls
+ * `runBackendPauseSweep` on fakes. It calls the `app_backends` and `project_secrets`
+ * repositories, `SupabaseManagementClient`, `AuditEventsRepository`, `CreditsService`, the hosting meter,
+ * and `instanceSizeFromEnv`.
  */
-import type { SupabaseProjectStatus } from "@wandit/contracts";
+import type {
+	SupabaseInstanceSize,
+	SupabaseProjectStatus,
+} from "@wandit/contracts";
 import type { createDb } from "@wandit/db";
 import { env } from "@wandit/env/server";
 import { getErrorMessage } from "@wandit/observability/error";
@@ -27,6 +31,7 @@ import type { SandboxLogger } from "../modules/app-builder/domain/ports/sandbox-
 import {
 	AppBackendsRepository,
 	type BackendLifecycleRow,
+	type BackendPauseReason,
 } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
 import { AuditEventsRepository } from "../modules/app-builder/infrastructure/persistence/audit-events.repository";
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
@@ -35,15 +40,21 @@ import {
 	type SupabaseManagementClient,
 	supabaseWorkerClientFromEnv,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
+import { CreditsService } from "../modules/credits/application/services/credits.service";
+import {
+	creditOwnerKey,
+	subjectPayer,
+} from "../modules/credits/domain/credit-owner";
+import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import type { MeteringService } from "../modules/metering/application/services/metering.service";
+import { runBackendHostingMeter } from "./backend-hosting-meter";
+import { createTriggerMetering } from "./metering.runtime";
+import { instanceSizeFromEnv } from "./provision-backend.runtime";
 
 type TriggerDatabase = ReturnType<typeof createDb>;
 
-// One day in milliseconds; the idle cutoff of the list query counts days.
-const DAY_MS = 86_400_000;
-
-// Only these Trigger environments own their database. A dev worker can read
-// a database that holds refs of another environment, and a delete cannot
-// be undone.
+// Only these Trigger environments own their database and run every step.
+// DEVELOPMENT runs a part of the steps (see `runBackendPauseSweep`); PREVIEW runs none.
 const SWEEP_ENVIRONMENTS = new Set(["PRODUCTION", "STAGING"]);
 
 /** The slice of the sweep the spec fakes. */
@@ -51,11 +62,13 @@ export type BackendPauseSweepDeps = {
 	/** Reads the candidates and writes every state change of the row. */
 	backends: Pick<
 		AppBackendsRepository,
+		| "advanceHostingCursor"
 		| "findByProjectId"
 		| "listLifecycleCandidates"
 		| "markCreatingTimedOut"
 		| "markDeleted"
 		| "markDeleting"
+		| "markDeletingProjectStopped"
 		| "markErrorProjectStopped"
 		| "markPaused"
 		| "markRestoreFailed"
@@ -65,8 +78,25 @@ export type BackendPauseSweepDeps = {
 	/** The worker Management API client; null when a Supabase platform env value is unset. */
 	client: Pick<
 		SupabaseManagementClient,
-		"deleteProject" | "getProject" | "pauseProject" | "restoreProject"
+		| "deleteProject"
+		| "getProject"
+		| "listFunctions"
+		| "pauseProject"
+		| "queryLogs"
+		| "restoreProject"
+		| "runQuery"
 	> | null;
+	/** Writes the `backend_hosting` usage event and the debit of each billed window. */
+	metering: Pick<MeteringService, "recordPostpaidUsage">;
+	/** Settled balance of a payer, in centi-credits: in-flight holds are added back. */
+	credits: Pick<CreditsService, "getSettledBalance">;
+	/**
+	 * True when `GENERATION_BILLING_MODE` is "off". Then the hosting meter, the
+	 * no-credits pause, and the hosting close at a pause do not run.
+	 */
+	billingDisabled: boolean;
+	/** From `instanceSizeFromEnv`: null for Nano, unset, or invalid. The meter bills every size at the Nano rate. */
+	instanceSize: SupabaseInstanceSize | null;
 	/** Deletes the secret values of a deleted project before its Supabase delete. */
 	projectSecrets: Pick<ProjectSecretsRepository, "deleteAllForProject">;
 	/** Writes the `backend.paused` and `backend.deleted` audit rows. */
@@ -84,8 +114,8 @@ export type BackendPauseSweepDeps = {
 /** Outcome of one sweep run; flat counters for the completion log line. */
 export type BackendPauseSweepResult = {
 	/**
-	 * Why the run did nothing: "environment" outside PRODUCTION and STAGING,
-	 * "unconfigured" without the Supabase platform env values. Null when it ran.
+	 * Why the run did nothing: "environment" outside PRODUCTION, STAGING, and
+	 * DEVELOPMENT, "unconfigured" without the Supabase platform env values. Null when it ran.
 	 */
 	skipped: "environment" | "unconfigured" | null;
 	/** Rows the candidate query answered. */
@@ -110,12 +140,30 @@ export type BackendPauseSweepResult = {
 	errorMarked: number;
 	/** `error` and `creating` rows whose read or write threw; the next run tries again. */
 	errorCheckFailed: number;
+	/** Hosting usage events the meter wrote with a debit. */
+	hostingBilled: number;
+	/** Rows whose hosting closed after a pause or a delete: the cursor moved to null. */
+	hostingClosed: number;
+	/** Rows whose hosting debit or cursor write threw; the next run bills the same windows. */
+	hostingFailed: number;
+	/** Rows the meter did not reach in its time budget; the next run bills them. */
+	hostingLeft: number;
+	/** Active rows whose payer has a settled balance of 0 or less. */
+	outOfCredits: number;
+	/** Payers whose balance read threw; their rows stay active until the next run. */
+	balanceCheckFailed: number;
 	/** Active rows past their idle window. */
 	idle: number;
-	/** Idle rows that Supabase paused and the row moved to `paused`. */
+	/** Idle and out-of-credits rows that Supabase paused and the row moved to `paused`. */
 	paused: number;
-	/** Idle rows whose pause or row write threw; the next run tries again. */
+	/** Idle and out-of-credits rows whose pause or row write threw; the next run tries again. */
 	pauseFailed: number;
+	/** `deleting` rows inside the grace window whose running project this run paused. */
+	deletingPaused: number;
+	/** `deleting` rows whose project was already stopped or gone; the row got the mark. */
+	deletingMarked: number;
+	/** `deleting` rows whose status read, pause, or mark threw; the next run tries again. */
+	deletingCheckFailed: number;
 	/** `deleting` rows past the grace window. */
 	expired: number;
 	/** Expired rows whose Supabase delete answered; the ref is cleared unless the row moved. */
@@ -125,26 +173,37 @@ export type BackendPauseSweepResult = {
 };
 
 /**
- * One sweep: reads the candidates once, then runs six steps, each capped
- * at `BACKEND_DEFAULTS.sweepBatchCap` rows: orphaned backends, stale
- * restores, stuck creates, the projects of `error` rows, idle pauses, grace
- * deletes. A failed list read rejects the run; a failed row logs and the
- * loop continues.
+ * One sweep: reads the candidates once, then runs eight steps: orphaned
+ * backends, stale restores, stuck creates, the projects of `error` rows, the
+ * hosting meter, the pauses (no credits, then idle), the running projects of
+ * `deleting` rows, and the grace deletes. Billing off skips the meter and
+ * the no-credits pause. Each step except the meter is capped at
+ * `BACKEND_DEFAULTS.sweepBatchCap` rows; the meter has a time budget. A
+ * failed list read rejects the run; a failed row logs and the loop continues.
  */
 export async function runBackendPauseSweep(
 	deps: BackendPauseSweepDeps,
 ): Promise<BackendPauseSweepResult> {
 	const result: BackendPauseSweepResult = {
+		balanceCheckFailed: 0,
 		deleteFailed: 0,
 		deleted: 0,
+		deletingCheckFailed: 0,
+		deletingMarked: 0,
+		deletingPaused: 0,
 		creatingTimedOut: 0,
 		errorCheckFailed: 0,
 		errorMarked: 0,
 		errorPaused: 0,
 		expired: 0,
+		hostingBilled: 0,
+		hostingClosed: 0,
+		hostingFailed: 0,
+		hostingLeft: 0,
 		idle: 0,
 		orphanFailed: 0,
 		orphaned: 0,
+		outOfCredits: 0,
 		pauseFailed: 0,
 		paused: 0,
 		restoreCheckFailed: 0,
@@ -154,7 +213,14 @@ export async function runBackendPauseSweep(
 		scanned: 0,
 		skipped: null,
 	};
-	if (!SWEEP_ENVIRONMENTS.has(deps.environmentType)) {
+	// A dev worker can read a database that holds refs of another environment.
+	// It runs only steps that a restore can undo, and it never stops a published app.
+	// LIMIT: DEVELOPMENT never deletes a Supabase project. An operator deletes old dev projects in the Supabase dashboard. Upgrade: a dev-only Supabase org.
+	const isDevelopment = deps.environmentType === "DEVELOPMENT";
+	// Every step that stops a project (orphan, error, idle, deleting) reads this filter.
+	const canStopProject = (row: BackendLifecycleRow) =>
+		!isDevelopment || !row.published;
+	if (!isDevelopment && !SWEEP_ENVIRONMENTS.has(deps.environmentType)) {
 		deps.logger.info("backend.pause-sweep.environment-skipped", {
 			environmentType: deps.environmentType,
 		});
@@ -167,22 +233,14 @@ export async function runBackendPauseSweep(
 	const client = deps.client;
 
 	const now = deps.now();
-	// The query uses the shorter window; `selectBackendsToPause` applies the
-	// window of each row.
-	const shortestIdleDays = Math.min(
-		deps.windows.idleDays,
-		deps.windows.publishedIdleDays,
-	);
-	const rows = await deps.backends.listLifecycleCandidates(
-		new Date(now.getTime() - shortestIdleDays * DAY_MS),
-	);
+	const rows = await deps.backends.listLifecycleCandidates();
 	result.scanned = rows.length;
 
 	// A deleted project whose delete step failed, or ran before WANDIT-184,
 	// still holds its backend. It moves to `deleting` now, like the delete
 	// step does, so the grace delete (and its secrets delete) runs later.
 	for (const row of capped(
-		selectOrphanedBackends(rows, now),
+		selectOrphanedBackends(rows, now).filter(canStopProject),
 		"orphan",
 		deps.logger,
 	)) {
@@ -287,7 +345,10 @@ export async function runBackendPauseSweep(
 	// money while nothing serves it. The mark keeps a stopped project out of
 	// the next runs, so the cap slots go to rows that still need a check.
 	const failed = rows.filter(
-		(row) => row.status === "error" && row.projectDeletedAt === null,
+		(row) =>
+			row.status === "error" &&
+			row.projectDeletedAt === null &&
+			canStopProject(row),
 	);
 	for (const row of capped(failed, "error", deps.logger)) {
 		const fields = { projectId: row.projectId, ref: row.ref };
@@ -339,43 +400,68 @@ export async function runBackendPauseSweep(
 			});
 			continue;
 		}
-		await audit(deps, row, "backend.paused");
+		await audit(deps, row, "backend.paused", null);
 	}
 
-	const idle = selectBackendsToPause(rows, now, deps.windows);
+	// DEVELOPMENT never debits: its database can hold the rows of another environment.
+	const isBilling = !deps.billingDisabled && !isDevelopment;
+	// The cursor of each row after the meter; the pause step closes the hosting from it.
+	let meterCursors = new Map<string, Date | null>();
+	// The meter runs before the pauses: the balance read then holds the debit
+	// of the last day, and a pause closes the hosting from the new cursor.
+	if (isBilling) {
+		// This check reads only the env size of new projects. It does not see the size of a project made before go-live.
+		if (deps.instanceSize !== null) {
+			deps.logger.error("backend.hosting.instance-size-not-nano", {
+				instanceSize: deps.instanceSize,
+			});
+		}
+		const hosting = await runBackendHostingMeter(
+			{
+				backends: deps.backends,
+				client,
+				logger: deps.logger,
+				metering: deps.metering,
+				now: deps.now,
+			},
+			rows,
+		);
+		result.hostingBilled = hosting.billed;
+		result.hostingClosed = hosting.closed;
+		result.hostingFailed = hosting.failed;
+		result.hostingLeft = hosting.left;
+		meterCursors = hosting.cursors;
+	}
+
+	// Product rule: a payer with no credits keeps no running backend. The debit of the last day stays as a negative balance.
+	// The `zero-credit-pause` task pauses these rows at the debit. This daily step covers a lost or failed run of it.
+	const outOfCredits = isBilling
+		? await selectOutOfCredits(deps, rows, result)
+		: [];
+	result.outOfCredits = outOfCredits.length;
+	const outOfCreditIds = new Set(outOfCredits.map((row) => row.projectId));
+	const idle = selectBackendsToPause(rows, now, deps.windows).filter(
+		canStopProject,
+	);
 	result.idle = idle.length;
-	// LIMIT: a turn that runs across 03:00 UTC after the idle window can lose
-	// its database mid-turn: `markPaused` checks only the status. Upgrade:
-	// skip a project that holds the turn lock.
-	for (const row of capped(idle, "pause", deps.logger)) {
+	// The out-of-credits rows go first: the cap leaves idle rows behind before the rows of a payer with no credits.
+	const toPause = [
+		...outOfCredits,
+		...idle.filter((row) => !outOfCreditIds.has(row.projectId)),
+	];
+	// LIMIT: a turn that runs across 03:00 UTC after the idle window, or while
+	// its payer has no credits, can lose its database mid-turn: `markPaused`
+	// checks only the status. Upgrade: skip a project that holds the turn lock.
+	for (const row of capped(toPause, "pause", deps.logger)) {
 		const fields = { projectId: row.projectId, ref: row.ref };
+		const reason: BackendPauseReason = outOfCreditIds.has(row.projectId)
+			? "no_credits"
+			: "idle";
 		try {
-			try {
-				await client.pauseProject(fields);
-			} catch (error) {
-				// Supabase can apply a pause and still fail the answer, and a row
-				// write that failed last run leaves an `active` row on a paused
-				// project. The status read keeps the row in step.
-				let status: SupabaseProjectStatus | null = null;
-				try {
-					status = (await client.getProject(fields)).status;
-				} catch (readError) {
-					deps.logger.warn("backend.pause-sweep.pause-check-failed", {
-						...fields,
-						error: getErrorMessage(readError),
-					});
-				}
-				if (status !== "INACTIVE" && status !== "PAUSING") {
-					throw error;
-				}
-			}
-			if (!(await deps.backends.markPaused(row.projectId))) {
-				// The row left `active` during the call, for example to `deleting`.
-				deps.logger.warn("backend.pause-sweep.row-moved", fields);
+			if (!(await pauseActiveBackend(deps, client, row, reason))) {
 				continue;
 			}
 			result.paused += 1;
-			deps.logger.info("backend.pause-sweep.paused", fields);
 		} catch (error) {
 			result.pauseFailed += 1;
 			deps.logger.warn("backend.pause-sweep.pause-failed", {
@@ -384,11 +470,67 @@ export async function runBackendPauseSweep(
 			});
 			continue;
 		}
-		await audit(deps, row, "backend.paused");
+		if (isBilling) {
+			await closeHostingAtPause(deps, client, row, meterCursors, result);
+		}
 	}
 
-	const expired = selectBackendsToDelete(rows, now, deps.windows);
+	// DEVELOPMENT deletes nothing, so there an expired row gets the pause step below.
+	const expired = isDevelopment
+		? []
+		: selectBackendsToDelete(rows, now, deps.windows);
 	result.expired = expired.length;
+	const expiredIds = new Set(expired.map((row) => row.projectId));
+	// A deleted project can still run: a delete during creating, restoring, or
+	// error, or a failed pause at delete time. No writer moves a deleting row
+	// to another status, so the pause needs no row re-read.
+	const deleting = rows.filter(
+		(row) =>
+			row.status === "deleting" &&
+			row.pausedAt === null &&
+			!expiredIds.has(row.projectId) &&
+			canStopProject(row),
+	);
+	for (const row of capped(deleting, "deleting", deps.logger)) {
+		const fields = { projectId: row.projectId, ref: row.ref };
+		let action: "pause" | "mark";
+		try {
+			// A project that Supabase deleted answers 404: the same as `REMOVED`.
+			const status = await projectStatusOrRemoved(client, fields);
+			const next = errorBackendAction(status);
+			if (next === "wait") {
+				deps.logger.info("backend.pause-sweep.deleting-waiting", {
+					...fields,
+					status,
+				});
+				continue;
+			}
+			action = next;
+			if (action === "pause") {
+				await client.pauseProject(fields);
+			}
+			if (!(await deps.backends.markDeletingProjectStopped(row.projectId))) {
+				deps.logger.warn("backend.pause-sweep.row-moved", fields);
+				continue;
+			}
+		} catch (error) {
+			result.deletingCheckFailed += 1;
+			deps.logger.warn("backend.pause-sweep.deleting-check-failed", {
+				...fields,
+				error: getErrorMessage(error),
+			});
+			continue;
+		}
+		if (action === "mark") {
+			result.deletingMarked += 1;
+			deps.logger.info("backend.pause-sweep.deleting-marked", fields);
+			continue;
+		}
+		result.deletingPaused += 1;
+		deps.logger.info("backend.pause-sweep.deleting-paused", fields);
+		await audit(deps, row, "backend.paused", "deleted");
+	}
+
 	for (const row of capped(expired, "delete", deps.logger)) {
 		const fields = { projectId: row.projectId, ref: row.ref };
 		try {
@@ -410,18 +552,156 @@ export async function runBackendPauseSweep(
 			});
 			continue;
 		}
-		await audit(deps, row, "backend.deleted");
+		await audit(deps, row, "backend.deleted", null);
 	}
 	return result;
 }
 
-// At most `sweepBatchCap` rows per step and run: the next day continues.
-// The warn names the rows left behind.
+/**
+ * Pauses the Supabase project of one `active` row, moves the row to `paused`, and writes the audit row.
+ * This sweep and `zero-credit-pause.runtime.ts` call it. False when the row left `active` first.
+ * Rejects when Supabase refuses the pause or the row write fails; a second call is safe.
+ */
+export async function pauseActiveBackend(
+	deps: Pick<BackendPauseSweepDeps, "auditEvents" | "logger"> & {
+		/** Moves the row from `active` to `paused` with a compare-and-set. */
+		backends: Pick<AppBackendsRepository, "markPaused">;
+	},
+	client: Pick<SupabaseManagementClient, "getProject" | "pauseProject">,
+	row: BackendLifecycleRow,
+	/** Why the pause stops the project. The row and the audit row store it. */
+	reason: BackendPauseReason,
+): Promise<boolean> {
+	const fields = { projectId: row.projectId, ref: row.ref };
+	try {
+		await client.pauseProject(fields);
+	} catch (error) {
+		// Supabase can apply a pause and still fail the answer, and a row
+		// write that failed last run leaves an `active` row on a paused
+		// project. The status read keeps the row in step.
+		let status: SupabaseProjectStatus | null = null;
+		try {
+			status = (await client.getProject(fields)).status;
+		} catch (readError) {
+			deps.logger.warn("backend.pause-sweep.pause-check-failed", {
+				...fields,
+				error: getErrorMessage(readError),
+			});
+		}
+		if (status !== "INACTIVE" && status !== "PAUSING") {
+			throw error;
+		}
+	}
+	if (!(await deps.backends.markPaused(row.projectId, reason))) {
+		// The row left `active` during the call, for example to `deleting`.
+		deps.logger.warn("backend.pause-sweep.row-moved", fields);
+		return false;
+	}
+	deps.logger.info("backend.pause-sweep.paused", { ...fields, reason });
+	await audit(deps, row, "backend.paused", reason);
+	return true;
+}
+
+// The active rows of live projects whose payer has a settled balance of 0 or
+// less. One balance read per payer: a team can own many backends. A failed
+// read logs and keeps the rows of that payer running until the next run.
+async function selectOutOfCredits(
+	deps: Pick<BackendPauseSweepDeps, "credits" | "logger">,
+	rows: readonly BackendLifecycleRow[],
+	result: BackendPauseSweepResult,
+): Promise<BackendLifecycleRow[]> {
+	// Settled balance by payer key; null when the read threw.
+	const balances = new Map<string, number | null>();
+	const selected: BackendLifecycleRow[] = [];
+	for (const row of rows) {
+		if (row.status !== "active" || row.projectDeletedAt !== null) {
+			continue;
+		}
+		// The same payer as the hosting debit of the meter.
+		const payer = subjectPayer({
+			actorUserId: row.userId,
+			organizationId: row.organizationId,
+		});
+		const payerKey = creditOwnerKey(payer);
+		let settledBalance = balances.get(payerKey);
+		if (settledBalance === undefined) {
+			try {
+				settledBalance = (await deps.credits.getSettledBalance(payer))
+					.settledBalance;
+			} catch (error) {
+				settledBalance = null;
+				result.balanceCheckFailed += 1;
+				deps.logger.warn("backend.pause-sweep.balance-check-failed", {
+					error: getErrorMessage(error),
+					projectId: row.projectId,
+					ref: row.ref,
+				});
+			}
+			balances.set(payerKey, settledBalance);
+		}
+		if (settledBalance !== null && settledBalance <= 0) {
+			selected.push(row);
+		}
+	}
+	return selected;
+}
+
+// Bills the hosting of a row that this run paused, up to the pause, so the
+// payer gets the last debit now. A failure logs in the meter; the next run
+// closes the row from its `pausedAt`.
+// LIMIT: when the close fails and the user restores before the next run, the minutes between the cursor and the pause are not billed (at most one day of one backend). Upgrade: store the pause time in its own column.
+async function closeHostingAtPause(
+	deps: BackendPauseSweepDeps,
+	client: NonNullable<BackendPauseSweepDeps["client"]>,
+	row: BackendLifecycleRow,
+	/** The cursors after the meter step, by `projectId`; a row the meter did not finish is absent. */
+	meterCursors: Map<string, Date | null>,
+	result: BackendPauseSweepResult,
+): Promise<void> {
+	const meterCursor = meterCursors.get(row.projectId);
+	const cursor =
+		meterCursor === undefined ? row.computeBilledThrough : meterCursor;
+	if (cursor === null) {
+		return;
+	}
+	// The row as `markPaused` left it: the meter then closes the window at the pause.
+	const closed = await runBackendHostingMeter(
+		{
+			backends: deps.backends,
+			client,
+			logger: deps.logger,
+			metering: deps.metering,
+			now: deps.now,
+		},
+		[
+			{
+				...row,
+				computeBilledThrough: cursor,
+				pausedAt: deps.now(),
+				status: "paused",
+			},
+		],
+	);
+	result.hostingBilled += closed.billed;
+	result.hostingClosed += closed.closed;
+	result.hostingFailed += closed.failed;
+}
+
+// At most `sweepBatchCap` rows per step and run, so the capped steps end
+// inside the `maxDuration` of the task: the next day continues. The warn
+// names the rows left behind.
 // LIMIT: the query has no order, so rows that fail every run can keep the
 // cap slots of a step. Upgrade: order each step by its last attempt.
 function capped(
 	rows: BackendLifecycleRow[],
-	action: "orphan" | "restore" | "creating" | "error" | "pause" | "delete",
+	action:
+		| "orphan"
+		| "restore"
+		| "creating"
+		| "error"
+		| "pause"
+		| "deleting"
+		| "delete",
 	logger: SandboxLogger,
 ): BackendLifecycleRow[] {
 	const cap = BACKEND_DEFAULTS.sweepBatchCap;
@@ -440,12 +720,14 @@ async function audit(
 	deps: Pick<BackendPauseSweepDeps, "auditEvents" | "logger">,
 	row: BackendLifecycleRow,
 	action: "backend.paused" | "backend.deleted",
+	/** Why the sweep paused the project; null for an `error` row and for a delete. */
+	reason: BackendPauseReason | "deleted" | null,
 ): Promise<void> {
 	try {
 		await deps.auditEvents.insert({
 			action,
 			actorUserId: null,
-			metadata: { ref: row.ref },
+			metadata: { reason, ref: row.ref },
 			organizationId: row.organizationId,
 			projectId: row.projectId,
 			targetId: row.id,
@@ -481,9 +763,16 @@ export function createBackendPauseSweepRuntime(
 			runBackendPauseSweep({
 				auditEvents: new AuditEventsRepository(db),
 				backends,
+				billingDisabled: env.GENERATION_BILLING_MODE === "off",
 				client,
+				credits: new CreditsService(new CreditsRepository(db)),
 				environmentType,
+				instanceSize: instanceSizeFromEnv(
+					env.SUPABASE_PLATFORM_INSTANCE_SIZE,
+					Sentry.logger,
+				),
 				logger: Sentry.logger,
+				metering: createTriggerMetering(db),
 				now: () => new Date(),
 				projectSecrets: new ProjectSecretsRepository(db),
 				windows: {

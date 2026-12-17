@@ -825,6 +825,7 @@ describe("admin analytics revenue extensions", () => {
 			revenueSnapshot({
 				marginAfterAi: [
 					{ plan: "free", revenueCents: 0, aiCostCents: 4_200 },
+					{ plan: "topup", revenueCents: 1_000, aiCostCents: 350 },
 					{ plan: "business", revenueCents: 30_000, aiCostCents: 9_000 },
 					{ plan: "pro", revenueCents: 10_000, aiCostCents: 3_333 },
 					{ plan: "starter", revenueCents: 800, aiCostCents: 200 },
@@ -859,45 +860,17 @@ describe("admin analytics revenue extensions", () => {
 				marginPct: 70,
 			},
 			{
+				plan: "topup",
+				revenueCents: 1_000,
+				aiCostCents: 350,
+				marginCents: 650,
+				marginPct: 65,
+			},
+			{
 				plan: "free",
 				revenueCents: 0,
 				aiCostCents: 4_200,
 				marginCents: -4_200,
-				marginPct: null,
-			},
-		]);
-	});
-
-	it("keeps four zero margin rows when the range measured no cash and no AI cost", () => {
-		const response = assembleRevenueResponse(revenueSnapshot(), NOW);
-
-		expect(response.marginAfterAi).toEqual([
-			{
-				plan: "starter",
-				revenueCents: 0,
-				aiCostCents: 0,
-				marginCents: 0,
-				marginPct: null,
-			},
-			{
-				plan: "pro",
-				revenueCents: 0,
-				aiCostCents: 0,
-				marginCents: 0,
-				marginPct: null,
-			},
-			{
-				plan: "business",
-				revenueCents: 0,
-				aiCostCents: 0,
-				marginCents: 0,
-				marginPct: null,
-			},
-			{
-				plan: "free",
-				revenueCents: 0,
-				aiCostCents: 0,
-				marginCents: 0,
 				marginPct: null,
 			},
 		]);
@@ -931,6 +904,13 @@ describe("admin analytics revenue extensions", () => {
 			},
 			{
 				plan: "business",
+				revenueCents: 0,
+				aiCostCents: 0,
+				marginCents: 0,
+				marginPct: null,
+			},
+			{
+				plan: "topup",
 				revenueCents: 0,
 				aiCostCents: 0,
 				marginCents: 0,

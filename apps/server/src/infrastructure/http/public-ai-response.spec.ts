@@ -201,4 +201,63 @@ describe("public AI response", () => {
 			).output,
 		).toEqual(generated);
 	});
+
+	it("strips harness metadata, receipt modelId, and providerLabel, and handles malformed legacy parts safely", () => {
+		Object.assign(env, { NODE_ENV: "production" });
+		expect(
+			publicAiMetadata({
+				harness: "claude_code",
+				model: "private/model",
+				outputCommitSha: "sha-1",
+			}),
+		).toEqual({ outputCommitSha: "sha-1" });
+
+		expect(
+			publicAiPart({
+				type: "text",
+				text: "Ready.",
+				harnessMetadata: { harness: "claude_code" },
+				providerMetadata: { anthropic: { model: "private/model" } },
+			}),
+		).toEqual({ type: "text", text: "Ready." });
+
+		expect(
+			publicAiPart({
+				type: "data-turn-done",
+				data: {
+					status: "succeeded",
+					receipt: { credits: 42, modelId: "private/model" },
+				},
+			}),
+		).toEqual({
+			type: "data-turn-done",
+			data: { status: "succeeded", receipt: { credits: 42 } },
+		});
+
+		expect(
+			publicAiPart({
+				type: "data-turn-error",
+				data: {
+					code: "provider_error",
+					message: "Anthropic overloaded",
+					providerLabel: "Anthropic",
+					retryable: true,
+				},
+			}),
+		).toEqual({
+			type: "data-turn-error",
+			data: {
+				code: "provider_error",
+				message: "The builder request failed. Please try again.",
+				retryable: true,
+			},
+		});
+
+		expect(
+			publicAiPart({
+				type: "data-turn-done",
+				data: { badShape: true, receipt: { modelId: "private/model" } },
+			}),
+		).toEqual({ type: "data-turn-done", data: { status: "succeeded" } });
+	});
 });

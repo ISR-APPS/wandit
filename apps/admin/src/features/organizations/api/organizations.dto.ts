@@ -10,9 +10,13 @@ import type {
 	AdminOrganizationSubscription,
 	AdminOrganizationSummary,
 	AdminSetMemberRoleInput,
+	AdminStarterPass,
+	AdminStarterPassBody,
 	AdminWorkspaceRole,
 	adminListOrganizationsSorts,
+	WorkspaceKind,
 } from "@wandit/contracts";
+import type { StarterPassAction } from "@/features/users";
 
 export type {
 	AdminGrantCreditsInput,
@@ -23,7 +27,9 @@ export type {
 	AdminOrganizationSubscription,
 	AdminOrganizationSummary,
 	AdminSetMemberRoleInput,
+	AdminStarterPass,
 	AdminWorkspaceRole,
+	WorkspaceKind,
 };
 
 export type AdminListOrganizationsSort =
@@ -39,6 +45,8 @@ export type ListOrganizationsParams = {
 	pageSize: number;
 	q?: string;
 	sort: AdminListOrganizationsSort;
+	/** `team` by default. `personal` lists the one personal workspace that each user has. */
+	kind: WorkspaceKind;
 };
 
 export type GrantOrganizationCreditsInput = AdminGrantCreditsInput & {
@@ -48,4 +56,10 @@ export type GrantOrganizationCreditsInput = AdminGrantCreditsInput & {
 export type SetOrganizationMemberRoleInput = AdminSetMemberRoleInput & {
 	organizationId: string;
 	userId: string;
+};
+
+/** Staff change of the Starter pass of the team pool. Grant gives a pass, revoke ends the live pass. */
+export type ChangeOrganizationStarterPassInput = AdminStarterPassBody & {
+	organizationId: string;
+	action: StarterPassAction;
 };

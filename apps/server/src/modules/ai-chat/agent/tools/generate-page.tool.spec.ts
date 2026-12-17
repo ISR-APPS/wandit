@@ -85,6 +85,7 @@ function setup(
 		parentEventId?: string;
 		conversationAssets?: ConversationGeneratedAsset[];
 		conversationUserLinks?: string[];
+		isStandardModelsOnly?: boolean;
 	} = {},
 ) {
 	const pagesRepository = {
@@ -105,6 +106,7 @@ function setup(
 		...(options.conversationUserLinks
 			? { conversationUserLinks: options.conversationUserLinks }
 			: {}),
+		isStandardModelsOnly: options.isStandardModelsOnly ?? false,
 		pagesRepository: pagesRepository as unknown as PagesRepository,
 		...(options.parentEventId ? { parentEventId: options.parentEventId } : {}),
 		projectId: "project_1",
@@ -315,11 +317,11 @@ describe("generate_page tool", () => {
 		});
 		expect(output).toMatchObject({
 			attemptId: "attempt_1",
-			builderModel: "test-provider/test-builder-model",
 			realtime: { publicAccessToken: "tok_read", runId: "run_123" },
 			status: "queued",
 			versionNumber: 1,
 		});
+		expect(output).not.toHaveProperty("builderModel");
 	});
 
 	it("snapshots the image models into the spec at queue time", async () => {
@@ -338,6 +340,20 @@ describe("generate_page tool", () => {
 					imageEditModel: "google/gemini-3-pro-image",
 					imageModel: "meta/muse-image-1.0",
 				}),
+			}),
+		);
+	});
+
+	it("snapshots standardModelsOnly for a payer that is not a paid owner", async () => {
+		const { execute, pagesRepository } = setup({ isStandardModelsOnly: true });
+		prepareSuccessfulQueue(pagesRepository);
+
+		await execute(INPUT);
+
+		// The Trigger task reads this flag and runs no premium fallback chain.
+		expect(pagesRepository.insertAttempt).toHaveBeenCalledWith(
+			expect.objectContaining({
+				spec: expect.objectContaining({ standardModelsOnly: true }),
 			}),
 		);
 	});

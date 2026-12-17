@@ -13,7 +13,7 @@
 //   • components/chat/generation-card.tsx reads `activeVersion` /
 //     `selectVersion` so clicking a finished generation card focuses that
 //     page version in the Page tab.
-//   • The actual chat messages + SSE streaming live in use-project-chat.tsx;
+//   • The actual chat messages + streaming live in use-ai-chat.ts;
 //     this file deliberately knows nothing about them.
 // NOTE: despite the "store.tsx" filename this is NOT a Zustand/Redux store —
 // it is a plain React Context provider (house rule: no state library).
@@ -140,12 +140,16 @@ function readChatOpen(): boolean {
 	}
 }
 
+/** The project page passes the same layout choice to tab navigation and to the pane layout. */
 export function WorkspaceProvider({
 	projectId,
+	isMobile,
 	tab,
 	children,
 }: {
 	projectId: string;
+	/** The phone layout puts chat over the selected tab. */
+	isMobile: boolean;
 	tab: WorkspaceTab;
 	children: React.ReactNode;
 }) {
@@ -176,17 +180,6 @@ export function WorkspaceProvider({
 	// once published, so this only matters while the project is a draft.
 	const [draftSlug, setDraftSlug] = useState<string | null>(null);
 
-	const setTab = useCallback(
-		(next: WorkspaceTab) => {
-			void navigate({
-				to: "/p/$projectId",
-				params: { projectId },
-				search: next === "page" ? {} : { tab: next },
-			});
-		},
-		[navigate, projectId],
-	);
-
 	const persistChatOpen = useCallback((open: boolean) => {
 		try {
 			window.localStorage.setItem(
@@ -204,6 +197,19 @@ export function WorkspaceProvider({
 			setChatOpen(open);
 		},
 		[persistChatOpen],
+	);
+
+	const setTab = useCallback(
+		(next: WorkspaceTab) => {
+			// Chat actions can target the active tab. A phone must uncover it even when the URL stays the same.
+			if (isMobile && chatOpen) setChatOpenState(false);
+			void navigate({
+				to: "/p/$projectId",
+				params: { projectId },
+				search: next === "page" ? {} : { tab: next },
+			});
+		},
+		[isMobile, chatOpen, setChatOpenState, navigate, projectId],
 	);
 
 	const toggleChat = useCallback(() => {

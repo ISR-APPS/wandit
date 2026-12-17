@@ -3,8 +3,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionContext } from "@nestjs/common";
 import { HttpException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import * as Sentry from "@sentry/nestjs";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { describe, expect, it, vi } from "vitest";
+
+// Third-party SDK mock to count Sentry warnings without touching repo modules.
+vi.mock("@sentry/nestjs", () => ({
+	captureMessage: vi.fn(() => "event-id"),
+}));
 
 import type { MaybeAuthenticatedRequest } from "../../../../auth";
 import {
@@ -12,6 +18,7 @@ import {
 	type RateLimitStore,
 	RedisRateLimitGuard,
 	RedisRateLimitStore,
+	reserveRateBudget,
 } from "./redis-rate-limit.guard";
 
 // The real-Redis case runs only with V2_REDIS_INTEGRATION_TEST=true and a
@@ -73,6 +80,7 @@ function setup(count: number, ttlMs = 100_000, userId = "user-1") {
 	const store: RateLimitStore = {
 		hit: vi.fn(async () => ({ count, ttlMs })),
 		release: vi.fn(async () => undefined),
+		reserve: async () => true,
 	};
 	const response = {
 		header: vi.fn(),
@@ -157,6 +165,37 @@ describe("RedisRateLimitGuard", () => {
 		).resolves.toBe(true);
 	});
 
+	it("throttles Sentry warnings to at most once per 60 seconds on repeated Redis failures", async () => {
+		vi.useFakeTimers();
+		// Advance past any earlier test's throttle window.
+		vi.advanceTimersByTime(60_001);
+		const captureMessage = vi.mocked(Sentry.captureMessage);
+		captureMessage.mockClear();
+		try {
+			const { guard, request, response, store } = setup(1);
+			vi.mocked(store.hit).mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+			for (let i = 0; i < 5; i += 1) {
+				await expect(
+					guard.canActivate(
+						contextFor(FakeController.prototype.create, request, response),
+					),
+				).resolves.toBe(true);
+			}
+			expect(captureMessage).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(60_001);
+			await expect(
+				guard.canActivate(
+					contextFor(FakeController.prototype.create, request, response),
+				),
+			).resolves.toBe(true);
+			expect(captureMessage).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	// Row 1 fails when a denied user still counts on the shared IP key.
 	// Row 2 fails when the 429 sends the wait of the user key.
 	it.each([
@@ -208,6 +247,26 @@ describe("RedisRateLimitGuard", () => {
 	});
 });
 
+describe("reserveRateBudget", () => {
+	// Fails when a Redis outage refuses every upload and every MCP change.
+	it("allows the amount when the store throws", async () => {
+		const store = {
+			reserve: async (): Promise<boolean> => {
+				throw new Error("connect ECONNREFUSED");
+			},
+		};
+
+		await expect(
+			reserveRateBudget(
+				store,
+				{ cap: 100, key: "upload-bytes", windowMs: 60_000 },
+				"user-1",
+				60,
+			),
+		).resolves.toBe(true);
+	});
+});
+
 describe.skipIf(!RUN_REDIS)("RedisRateLimitGuard on a real Redis", () => {
 	// Fails when an open hit resets the slot TTL. Then a slot that a killed
 	// relay did not release blocks every reopen while the user retries.
@@ -229,6 +288,33 @@ describe.skipIf(!RUN_REDIS)("RedisRateLimitGuard on a real Redis", () => {
 			await delay(600);
 			// 1.2 s after the first open, the 1 s window ended with the leak.
 			await expect(open()).resolves.toBe(true);
+		} finally {
+			await store.onModuleDestroy();
+		}
+	});
+
+	// Fails when the Lua counts past the cap, or counts an amount that it refuses.
+	it("counts a budget up to its cap and never counts a refused amount", async () => {
+		const store = new RedisRateLimitStore();
+		// New keys per run, so an earlier run cannot fill the budget.
+		const fullKey = `builder:rate:budget-it:${randomUUID()}`;
+		const refusedKey = `builder:rate:budget-it:${randomUUID()}`;
+		try {
+			await expect(store.reserve(fullKey, 60, 100, 60_000)).resolves.toBe(true);
+			// The sum equals the cap, so it still fits.
+			await expect(store.reserve(fullKey, 40, 100, 60_000)).resolves.toBe(true);
+			await expect(store.reserve(fullKey, 1, 100, 60_000)).resolves.toBe(false);
+
+			await expect(store.reserve(refusedKey, 60, 100, 60_000)).resolves.toBe(
+				true,
+			);
+			await expect(store.reserve(refusedKey, 50, 100, 60_000)).resolves.toBe(
+				false,
+			);
+			// 40 fits only when the refused 50 was not counted.
+			await expect(store.reserve(refusedKey, 40, 100, 60_000)).resolves.toBe(
+				true,
+			);
 		} finally {
 			await store.onModuleDestroy();
 		}

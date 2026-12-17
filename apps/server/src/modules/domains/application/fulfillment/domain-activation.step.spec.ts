@@ -503,9 +503,12 @@ describe("DomainActivationStep", () => {
 		["no project", null, undefined],
 		// The customer paid, so the domain still activates, but with no live host.
 		["a soft-deleted project", projectId, null],
-	])("activates and fulfills a paid purchase of %s without writing KV", async (_label, rowProjectId, serving) => {
+	])("activates and fulfills a paid purchase of %s without writing KV and deletes its hostnames", async (_label, rowProjectId, serving) => {
 		const fixture = setup(
-			domain("configuring", { projectId: rowProjectId }),
+			domain("configuring", {
+				dns: { apexCustomHostnameId: "cf_apex" },
+				projectId: rowProjectId,
+			}),
 			undefined,
 			serving,
 		);
@@ -516,7 +519,12 @@ describe("DomainActivationStep", () => {
 		});
 
 		expect(fixture.dependencies.putDomainPointer).not.toHaveBeenCalled();
-		expect(fixture.dependencies.deleteCustomHostname).not.toHaveBeenCalled();
+		expect(fixture.events).toEqual([
+			"cas:configuring:active",
+			"mark-order-fulfilled",
+			"delete-hostname:cf_domain_1",
+			"delete-hostname:cf_apex",
+		]);
 		expect(fixture.domain.status).toBe("active");
 		expect(fixture.order.status).toBe("fulfilled");
 	});

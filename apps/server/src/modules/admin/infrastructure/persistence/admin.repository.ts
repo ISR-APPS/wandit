@@ -20,6 +20,7 @@ import {
 	ENTITLED_SUBSCRIPTION_STATUSES,
 	type PaginatedResult,
 	preferredCountryIsoByDial,
+	type StarterPassSource,
 	type SuspendedReasonCode,
 } from "@wandit/contracts";
 import {
@@ -41,6 +42,11 @@ import { subscriptions } from "@wandit/db/schema/billing";
 import { aiUsageEvents, creditLedger } from "@wandit/db/schema/credits";
 import { deployments } from "@wandit/db/schema/deployments";
 import { domains } from "@wandit/db/schema/domains";
+import {
+	oauthAccessToken,
+	oauthConsent,
+	oauthRefreshToken,
+} from "@wandit/db/schema/oauth-provider";
 import { pageGenerationAttempts } from "@wandit/db/schema/page-attempts";
 import { projects } from "@wandit/db/schema/projects";
 
@@ -48,11 +54,29 @@ import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
+import { PAID_OWNER_MIN_TOPUP_CENTI_CREDITS } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import {
+	type CreditOwner,
+	creditOwnerLockValue,
+} from "../../../credits/domain/credit-owner";
 import {
 	AI_SPEND_STATUSES,
 	aiUsageEventCostProvenance,
 	aiUsageEventCostUsdMicros,
+	usageEventScopeFilter,
 } from "./ai-usage-cost.sql";
+
+/**
+ * The fields of a live `starter_passes` row that the admin API shows.
+ * `createdAt` is a string when it comes from `json_build_object` in `summaryColumns`.
+ */
+export type AdminStarterPassRow = {
+	source: StarterPassSource;
+	createdAt: Date | string;
+	/** The staff account of an admin grant. Null for a paid or grandfathered pass. */
+	grantedByUserId: string | null;
+	note: string | null;
+};
 
 export type AdminUserSummaryRow = {
 	id: string;
@@ -67,6 +91,10 @@ export type AdminUserSummaryRow = {
 	createdAt: Date;
 	lastSeenAt: Date | null;
 	plan: string | null;
+	/** Personal pool had a subscription, or keeps a top-up of 10 USD or more after refunds. See `personalPaidOwnerFilter`. */
+	isPaidOwner: boolean;
+	/** Live Starter pass of the personal pool. Null when it has none. */
+	starterPass: AdminStarterPassRow | null;
 	// UNIT: integer centi-credits (ledger sums); mappers divide by 100.
 	creditsBalance: number;
 	creditsConsumed: number;
@@ -265,6 +293,23 @@ export class AdminRepository {
 	): Promise<T> {
 		return this.db.transaction(async (tx) => {
 			await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
+
+			return fn(tx);
+		});
+	}
+
+	/**
+	 * Runs `fn` in a transaction that holds the balance lock of the pool.
+	 * The lock value is the one CreditsService takes for a credit grant, so pass and ledger writes serialize.
+	 */
+	withCreditOwnerLock<T>(
+		owner: CreditOwner,
+		fn: (tx: AdminTransaction) => Promise<T>,
+	): Promise<T> {
+		return this.db.transaction(async (tx) => {
+			await tx.execute(
+				sql`select pg_advisory_xact_lock(hashtext(${creditOwnerLockValue(owner)}))`,
+			);
 
 			return fn(tx);
 		});
@@ -598,6 +643,38 @@ export class AdminRepository {
 		return rows.length > 0;
 	}
 
+	/**
+	 * Compare-and-set form of `setProjectSuspension` for the `app-hosting` meter.
+	 * It writes only while the current reason is `expectedReasonCode` (null: not suspended).
+	 * False when the row did not match: gone, soft-deleted, or another reason.
+	 */
+	async setProjectSuspensionIf(
+		projectId: string,
+		suspension: AdminProjectSuspension | null,
+		expectedReasonCode: SuspendedReasonCode | null,
+	): Promise<boolean> {
+		const rows = await this.db
+			.update(projects)
+			.set({
+				suspendedAt: suspension?.suspendedAt ?? null,
+				suspendedReasonCode: suspension?.reasonCode ?? null,
+				suspendedNote: suspension?.note ?? null,
+			})
+			.where(
+				and(
+					eq(projects.id, projectId),
+					isNull(projects.deletedAt),
+					// Security: an automatic billing write never replaces or lifts a staff reason.
+					expectedReasonCode === null
+						? isNull(projects.suspendedReasonCode)
+						: eq(projects.suspendedReasonCode, expectedReasonCode),
+				),
+			)
+			.returning({ id: projects.id });
+
+		return rows.length > 0;
+	}
+
 	async findUserDetail(
 		userId: string,
 		client: AdminDbClient = this.db,
@@ -747,13 +824,13 @@ export class AdminRepository {
 		return row ?? null;
 	}
 
-	listRecentCreditLedger(
+	/** One page of the personal pool ledger of the user, newest first. The admin Credit ledger tab reads it. */
+	listCreditLedger(
 		userId: string,
-		limit: number,
-		client: AdminDbClient = this.db,
+		page: { limit: number; offset: number },
 	): Promise<AdminCreditLedgerRow[]> {
 		return (
-			client
+			this.db
 				.select({
 					id: creditLedger.id,
 					delta: creditLedger.delta,
@@ -792,13 +869,31 @@ export class AdminRepository {
 					),
 				)
 				.orderBy(desc(creditLedger.createdAt), desc(creditLedger.id))
-				.limit(limit)
+				.limit(page.limit)
+				// LIMIT: offset paging scans every skipped row of the (user_id, created_at) index. Upgrade: keyset paging on (created_at, id).
+				.offset(page.offset)
 		);
 	}
 
-	// Actual AI-provider spend for the PERSONAL pool (org-workspace events are
-	// the org page's money view). Completed operations only; ops without any
-	// recorded provider cost count 0. Bigint: lifetime micros can pass 2^31.
+	/** Number of rows in the personal pool ledger of the user. Same filter as listCreditLedger. */
+	async countCreditLedger(userId: string): Promise<number> {
+		const [row] = await this.db
+			.select({ total: sql<number>`count(*)::int` })
+			.from(creditLedger)
+			.where(
+				and(
+					eq(creditLedger.userId, userId),
+					isNull(creditLedger.organizationId),
+				),
+			);
+
+		return row?.total ?? 0;
+	}
+
+	// Provider cost of the PERSONAL pool of the user: the events that this pool pays,
+	// also the work of a member in a shared personal workspace. Team events are the
+	// team page's money view. Completed operations only; an event with no known cost
+	// counts 0. Bigint: lifetime micros can pass 2^31.
 	async sumAiSpendForUser(
 		userId: string,
 		client: AdminDbClient = this.db,
@@ -814,8 +909,7 @@ export class AdminRepository {
 			.from(aiUsageEvents)
 			.where(
 				and(
-					eq(aiUsageEvents.userId, userId),
-					isNull(aiUsageEvents.organizationId),
+					usageEventScopeFilter({ kind: "user", userId }),
 					inArray(aiUsageEvents.status, [...AI_SPEND_STATUSES]),
 				),
 			);
@@ -847,6 +941,23 @@ export class AdminRepository {
 
 	async deleteUserSessions(userId: string): Promise<void> {
 		await this.db.delete(session).where(eq(session.userId, userId));
+	}
+
+	/**
+	 * Ends every coding-agent grant of a user: OAuth access tokens, refresh tokens, and consents.
+	 * A ban calls it. Without it, an unban gives an old agent its refresh token back.
+	 */
+	async deleteUserOAuthGrants(userId: string): Promise<void> {
+		// One transaction, so a failed delete never leaves a consent with a live refresh token.
+		await this.db.transaction(async (tx) => {
+			await tx
+				.delete(oauthAccessToken)
+				.where(eq(oauthAccessToken.userId, userId));
+			await tx
+				.delete(oauthRefreshToken)
+				.where(eq(oauthRefreshToken.userId, userId));
+			await tx.delete(oauthConsent).where(eq(oauthConsent.userId, userId));
+		});
 	}
 
 	/** Zero-filled per-UTC-day signup counts for the last `days` days. */
@@ -922,6 +1033,22 @@ export class AdminRepository {
 				order by "subscriptions"."created_at" desc
 				limit 1
 			)`,
+			isPaidOwner: sql<boolean>`${personalPaidOwnerFilter(userId)}`,
+			// A team pass has `user_id` NULL, so `organization_id is null` keeps only the personal pool.
+			// The partial unique index on live personal passes serves this lookup.
+			starterPass: sql<AdminStarterPassRow | null>`(
+				select json_build_object(
+					'source', "starter_passes"."source",
+					'createdAt', "starter_passes"."created_at",
+					'grantedByUserId', "starter_passes"."granted_by_user_id",
+					'note', "starter_passes"."note"
+				)
+				from "starter_passes"
+				where "starter_passes"."user_id" = ${userId}
+					and "starter_passes"."organization_id" is null
+					and "starter_passes"."revoked_at" is null
+				limit 1
+			)`,
 			creditsBalance: userCreditsBalance(userId),
 			creditsConsumed: userCreditsConsumed(userId),
 			projectsCount: userProjectsCount(userId),
@@ -980,9 +1107,11 @@ export class AdminRepository {
 					: sql`${creditsBalance} > 0`,
 			);
 
+			// "Free credits" means a user who never paid. A top-up alone makes a
+			// user paid, so the subscription-only plan filter is not enough here.
 			filters.push(
 				and(
-					freePlanUserFilter(userId),
+					sql`not ${personalPaidOwnerFilter(userId)}`,
 					signupFreeCreditsGrantExists(userId),
 					or(...balanceFilters),
 				),
@@ -1285,6 +1414,35 @@ function personalEntitledSubscriptionExists(
 				plans.map((plan) => sql`${plan}`),
 				sql`, `,
 			)}))`;
+}
+
+// Copy of `paidOwnerCondition` (billing paid-owner.repository.ts) for the
+// personal pool, correlated with the outer "user" row. That function takes a
+// fixed owner id, so a list query cannot use it. Keep the two rules equal.
+// `organization_id is null`: a team subscription row holds the buyer in user_id.
+// The net sum: a refunded, disputed, or reversed top-up removes the paid state.
+function personalPaidOwnerFilter(userId: SQL) {
+	return sql`(exists (select 1
+			from "subscriptions"
+			where "subscriptions"."user_id" = ${userId}
+				and "subscriptions"."organization_id" is null
+				and "subscriptions"."status" not in ('incomplete', 'incomplete_expired'))
+		or (exists (select 1
+				from "credit_ledger"
+				where "credit_ledger"."user_id" = ${userId}
+					and "credit_ledger"."organization_id" is null
+					and "credit_ledger"."bucket" = 'topup'
+					and "credit_ledger"."kind" = 'topup'
+					and "credit_ledger"."delta" >= ${PAID_OWNER_MIN_TOPUP_CENTI_CREDITS})
+			and (select coalesce(sum("credit_ledger"."delta"), 0)
+				from "credit_ledger"
+				where "credit_ledger"."user_id" = ${userId}
+					and "credit_ledger"."organization_id" is null
+					and "credit_ledger"."bucket" = 'topup'
+					and ("credit_ledger"."kind" in ('topup', 'revoke')
+						or ("credit_ledger"."kind" = 'grant'
+							and "credit_ledger"."meta"->>'billingAdjustment' = 'clawback_restore'))
+				) >= ${PAID_OWNER_MIN_TOPUP_CENTI_CREDITS}))`;
 }
 
 function freePlanUserFilter(userId: SQL) {

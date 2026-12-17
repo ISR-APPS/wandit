@@ -2,10 +2,12 @@
  * Port: the host-side tool set the agent may call during a turn.
  * `builder-turn.runtime.ts` calls `build` once per turn after the sandbox
  * exists. `BuilderHostToolRegistry` implements it with `generate_image`,
- * `request_network_host`, and the backend tools of WANDIT-186, or with the
- * Plan Mode tools. AI SDK `ToolSet` only: vendor packages stay out.
+ * `web_search`, and `set_theme`, plus `request_network_host` and the backend tools of WANDIT-186
+ * (web and mobile) or `add_local_migration` (desktop), or with the Plan Mode
+ * tools. AI SDK `ToolSet` only: vendor packages stay out.
  */
 import type { BuilderTurnMode } from "@wandit/contracts";
+import type { AppThemeFile } from "@wandit/contracts/v2/app-theme";
 import type { ToolApprovalStatus as AiToolApprovalStatus, ToolSet } from "ai";
 
 import type { MeteringSubject } from "../../../credits/domain/credit-owner";
@@ -37,9 +39,31 @@ export type HostToolContext = {
 	holdEventId: string | null;
 	/** Who acted and which pool pays; a paid host tool passes it to `reserve`. */
 	subject: MeteringSubject;
+	/** True when the payer holds a subscription or $10+ net top-up; false omits Exa/Firecrawl web tools. */
+	isPaidOwner?: boolean;
 	sandbox: SandboxHandle;
-	/** `spec.mode` of the turn. `plan` gets only the tools that ask the user. */
+	/**
+	 * `spec.mode` of the turn. `plan` gets only the tools that ask the user;
+	 * `security_scan` gets only the backend reads.
+	 */
 	mode: BuilderTurnMode;
+	/**
+	 * `projects.framework`, for example "web-app" or "desktop-app". A desktop
+	 * app gets `add_local_migration` and no backend tool.
+	 */
+	framework: string;
+	/** `projects.templateVersion`, for example "web-app@1.1.0". `set_theme` exists from web-app@1.1.0 and desktop-app@1.0.0. */
+	templateVersion: string;
+	/**
+	 * Called after a host tool wrote src/styles/theme.json. The turn-end guard
+	 * of the runtime then keeps this file and undoes later writes of the agent.
+	 */
+	onThemeFileWritten: (file: AppThemeFile) => void;
+	/**
+	 * The theme.json that the runtime trusts now: the turn-start file or the last host write.
+	 * Null when the pre-turn fallback failed. `set_theme` patches it, not the disk file.
+	 */
+	knownThemeFile: () => AppThemeFile | null;
 };
 
 /**

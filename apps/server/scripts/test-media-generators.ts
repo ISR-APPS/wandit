@@ -50,6 +50,7 @@ async function testMarketing(): Promise<boolean> {
 			assetType: "ad-copy",
 			brief: MARKETING_BRIEF,
 			dateLabel: "25 juillet 2026",
+			isPaidOwner: true,
 			name: "Ads Meta — Lancement PulseBuds Pro",
 		},
 		{ operation: "marketing", userId: "media-generator-harness" },

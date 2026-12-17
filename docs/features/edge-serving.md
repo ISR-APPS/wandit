@@ -10,7 +10,7 @@ the **manual Cloudflare dashboard steps** that code cannot apply.
 ```
 visitor → Cloudflare edge (wandit.app zone, route */*) → wandit-edge Worker
    host = Host header
-   ptr  = KV get "domain:{host}"                (60 s edge cache)
+   ptr  = KV get "domain:{host}"                (60 s KV edge cache + 10 s isolate cache)
    obj  = R2 get "published/{ptr.projectId}/current.html"
    → stream obj (ETag, Cache-Control: public, max-age=60)
 ```
@@ -83,7 +83,8 @@ Nothing in code applies these; they must be clicked once per environment.
 
 `.github/workflows/edge-deploy.yml` calls the reusable
 `.github/workflows/worker-deploy.yml`. A push to `staging` deploys
-`wandit-edge-staging` on `workers.dev`; a push to `main` deploys
+`wandit-edge-staging` with the route `*-stg.wandit.app/*` (staging slugs end
+with `-stg`, from `SITES_SLUG_SUFFIX`); a push to `main` deploys
 `wandit-edge` with the `*/*` route; a pull request runs a deploy dry run.
 The one GitHub secret is `CLOUDFLARE_V2_DEPLOY_TOKEN`; `SENTRY_DSN` stays a
 Worker secret set by hand per environment. The dashboard steps above

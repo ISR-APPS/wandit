@@ -30,6 +30,7 @@ export function publicAiMetadata(
 	// Model diagnostics belong only to local development, including historical responses.
 	if (env.NODE_ENV === "development") return parsed;
 	const {
+		harness,
 		model,
 		provider,
 		gatewayGenerationId,
@@ -66,6 +67,7 @@ export function publicAiPart(
 	// Models and provider diagnostics must not reach production or staging clients.
 	if (env.NODE_ENV === "development") return parsed;
 	const {
+		harnessMetadata,
 		providerMetadata,
 		callProviderMetadata,
 		resultProviderMetadata,
@@ -76,38 +78,68 @@ export function publicAiPart(
 			publicAiMetadata(publicPart.messageMetadata) ?? undefined;
 	}
 	if (publicPart.type === "data-turn-done") {
-		const done = turnDoneDataSchema.parse(publicPart.data);
-		publicPart.data = {
-			...done,
-			...(done.receipt
-				? { receipt: { ...done.receipt, modelId: "wandit" } }
-				: {}),
-		};
+		const done = turnDoneDataSchema.safeParse(publicPart.data);
+		if (done.success && done.data.receipt) {
+			// Security: strip internal model ids from turn receipts completely.
+			const { modelId: _modelId, ...publicReceipt } = done.data.receipt;
+			publicPart.data = { ...done.data, receipt: publicReceipt };
+		} else if (!done.success) {
+			// Malformed legacy done payloads must not expose raw receipts or break history reads.
+			publicPart.data = { status: "succeeded" };
+		}
 	}
 	if (publicPart.type === "data-ai-error") {
-		const error = aiErrorDataSchema.parse(publicPart.data);
-		// Connector account errors name the user's external integration, not our internal AI route.
-		publicPart.data =
-			error.kind.startsWith("connector_") || error.source === "higgsfield"
-				? error
-				: {
-						...error,
-						source: error.source === "ours" ? "ours" : "unknown",
-						providerLabel: null,
-						providerMessage: null,
-						requestId: null,
-					};
+		const parsedError = aiErrorDataSchema.safeParse(publicPart.data);
+		if (parsedError.success) {
+			const error = parsedError.data;
+			// Connector account errors name the user's external integration, not our internal AI route.
+			publicPart.data =
+				error.kind.startsWith("connector_") || error.source === "higgsfield"
+					? error
+					: {
+							...error,
+							source: error.source === "ours" ? "ours" : "unknown",
+							providerLabel: null,
+							providerMessage: null,
+							requestId: null,
+						};
+		} else {
+			publicPart.data = {
+				kind: "unknown",
+				moderationStage: null,
+				providerLabel: null,
+				providerMessage: null,
+				refunded: false,
+				requestId: null,
+				retryable: true,
+				source: "unknown",
+				terminal: true,
+			};
+		}
 	}
 	// Stored and live errors use stable public text, even when the stored message names a provider.
 	if (publicPart.type === "data-turn-error") {
-		const error = turnErrorDataSchema.parse(publicPart.data);
-		let message = "The builder request failed. Please try again.";
-		if (error.code === DAILY_CAP_TURN_ERROR_CODE) {
-			message = "The daily usage limit was reached. Try again after 00:00 UTC.";
-		} else if (error.code === "TURN_NOT_FOUND") {
-			message = "The turn no longer exists";
+		const parsedError = turnErrorDataSchema.safeParse(publicPart.data);
+		if (parsedError.success) {
+			const { providerLabel: _providerLabel, ...error } = parsedError.data;
+			let message = "The builder request failed. Please try again.";
+			if (error.code === DAILY_CAP_TURN_ERROR_CODE) {
+				message =
+					"The daily usage limit was reached. Try again after 00:00 UTC.";
+			} else if (error.code === "TURN_NOT_FOUND") {
+				message = "The turn no longer exists";
+			} else if (error.kind === "billing") {
+				// Billing copy comes from our static sentence renderer and contains no vendor names.
+				message = error.message;
+			}
+			publicPart.data = { ...error, message };
+		} else {
+			publicPart.data = {
+				code: "turn_error",
+				message: "The builder request failed. Please try again.",
+				retryable: true,
+			};
 		}
-		publicPart.data = { ...error, message };
 	}
 	// Error details can name upstream models; the typed error part keeps retry and billing status.
 	if (publicPart.errorText !== undefined)
@@ -116,10 +148,11 @@ export function publicAiPart(
 		publicPart.output !== undefined &&
 		(publicPart.type === "tool-generate_page" || toolName === "generate_page")
 	) {
-		const { builderModel, ...output } = generatePageOutputSchema.parse(
-			publicPart.output,
-		);
-		publicPart.output = output;
+		const parsedOutput = generatePageOutputSchema.safeParse(publicPart.output);
+		if (parsedOutput.success) {
+			const { builderModel, ...output } = parsedOutput.data;
+			publicPart.output = output;
+		}
 	}
 	// Failed image tools can carry raw provider text; successful image files remain unchanged.
 	if (

@@ -13,6 +13,7 @@ import { config } from "dotenv";
 import { z } from "zod";
 import { codeStoragePrivateKeySchema } from "./code-storage-key";
 import { corsExtraOriginsSchema, httpOriginSchema } from "./cors-origins";
+import { githubAppPrivateKeySchema } from "./github-app-key";
 import { parseLlmProviderOverrides } from "./llm-routing";
 import { v2HarnessSchema } from "./v2-harness";
 
@@ -39,11 +40,39 @@ for (const envFile of new Set(envFileCandidates)) {
 }
 
 /**
+ * Tells why a SlickPay config is not safe for production, or returns null when it is safe.
+ * The API env schema (refineServerEnv) and the Trigger.dev SlickPay sweep task call it.
+ * The sandbox host accepts test cards, so a paid test invoice grants real credits.
+ */
+export function slickpayProductionConfigIssue(values: {
+	SLICKPAY_PUBLIC_KEY?: string;
+	SLICKPAY_ENVIRONMENT?: string;
+}): string | null {
+	// Without the key, SlickPay is off, so no invoice can grant credits.
+	if (values.SLICKPAY_PUBLIC_KEY === undefined) {
+		return null;
+	}
+	if (values.SLICKPAY_ENVIRONMENT === "production") {
+		return null;
+	}
+	return "SlickPay on production needs SLICKPAY_ENVIRONMENT=production";
+}
+
+/**
  * Cross-field rules the per-variable schemas cannot express. Exported so the
  * rules are unit-testable without booting createEnv against process.env.
+ * With NODE_ENV=production, the API does not boot with billing off.
+ * On Railway production, it also does not boot with the SlickPay sandbox host.
  */
 export function refineServerEnv(
-	values: { GENERATION_BILLING_MODE?: string; NODE_ENV?: string },
+	values: {
+		GENERATION_BILLING_MODE?: string;
+		NODE_ENV?: string;
+		/** Set by Railway: "production" or "staging". Unset on a local API and on Trigger.dev. */
+		RAILWAY_ENVIRONMENT_NAME?: string;
+		SLICKPAY_PUBLIC_KEY?: string;
+		SLICKPAY_ENVIRONMENT?: string;
+	},
 	ctx: {
 		addIssue: (issue: {
 			code: "custom";
@@ -64,47 +93,38 @@ export function refineServerEnv(
 			path: ["GENERATION_BILLING_MODE"],
 		});
 	}
-}
-
-/**
- * Product rule: the V2 builder runs on staging and on a local API only.
- * On the Railway production environment, V2_BUILDER_ENABLED is always false, whatever Railway sets.
- * The API then never loads the app-builder module, so every /api/v2 route answers 404.
- * Before you remove this rule, restore the V2 production limits (docs/v2/runbook.md).
- */
-export function closeV2BuilderInProduction<
-	Values extends {
-		RAILWAY_ENVIRONMENT_NAME?: string;
-		V2_BUILDER_ENABLED: boolean;
-	},
->(values: Values): Values {
-	if (values.RAILWAY_ENVIRONMENT_NAME !== "production") {
-		return values;
+	// Security: staging also runs NODE_ENV=production with the sandbox key, so the Railway environment name selects production.
+	if (values.RAILWAY_ENVIRONMENT_NAME === "production") {
+		const issue = slickpayProductionConfigIssue(values);
+		if (issue !== null) {
+			ctx.addIssue({
+				code: "custom",
+				message: issue,
+				path: ["SLICKPAY_ENVIRONMENT"],
+			});
+		}
 	}
-	return { ...values, V2_BUILDER_ENABLED: false };
 }
 
 // Validated config object. Other code should import `env` instead of process.env.
 export const env = createEnv({
-	createFinalSchema: (shape) =>
-		z
-			.object(shape)
-			.superRefine(refineServerEnv)
-			.transform(closeV2BuilderInProduction),
+	createFinalSchema: (shape) => z.object(shape).superRefine(refineServerEnv),
 	server: {
 		// AI model settings.
 		AI_CHAT_MODEL: z.string().min(1).default("openai/gpt-4o-mini"),
 		AI_TITLE_MODEL: z.string().min(1).default("openai/gpt-5.6-luna"),
+		// The theme designer of the builder Thème sheet: one structured call per design.
+		AI_THEME_MODEL: z.string().min(1).default("anthropic/claude-sonnet-5"),
 		AI_GATEWAY_API_KEY: z.string().min(1).optional(),
 		// Default provider for LLM traffic (chat, page builds, titles, marketing,
-		// and prompt refinement). Image generation and transcription models always
+		// prompt refinement, and theme design). Image generation and transcription models always
 		// stay on the Vercel gateway. "openrouter" needs
 		// OPENROUTER_API_KEY; model ids keep the Vercel `creator/model` form and
 		// are translated at the provider boundary.
 		AI_PROVIDER: z.enum(["openrouter", "vercel"]).default("vercel"),
 		// Per-task exceptions to AI_PROVIDER, e.g.
 		// "page_build=openrouter,project_title=openrouter". Tasks: chat,
-		// marketing, page_build, project_title, prompt_refine. A task
+		// marketing, page_build, project_title, prompt_refine, theme_design. A task
 		// named here runs on the given provider; every other task follows AI_PROVIDER.
 		AI_PROVIDER_OVERRIDES: z
 			.string()
@@ -135,12 +155,6 @@ export const env = createEnv({
 			.string()
 			.min(1)
 			.default("openai/gpt-4o-mini-transcribe"),
-		// USD of provider cost per WHOLE credit. Settlement debits integer
-		// centi-credits (1 credit = 100 cc); the conversion function owns the
-		// x100, so this value stays per whole credit. $0.032/credit is the
-		// pricing v7 anchor: 1 credit = $0.032 of provider cost, so the
-		// 20-credit signup grant carries $0.64 of provider value.
-		AI_USD_PER_CREDIT: z.coerce.number().positive().default(0.032),
 		// Page generation foundation (Trigger.dev queue + Cloudflare R2 storage).
 		// All optional: the server must boot before these creds exist; the
 		// generate_page tool checks at call time and answers gracefully when
@@ -184,6 +198,12 @@ export const env = createEnv({
 			.int()
 			.nonnegative()
 			.default(1000),
+		// Exa (exa.ai) key of the `web_search` host tool of V2 builder turns. The
+		// Trigger worker reads it. Absent: the turns have no web search at all.
+		EXA_API_KEY: z.string().min(1).optional(),
+		// Firecrawl (firecrawl.dev) key of the `web_fetch`, `capture_site`, and `compare_clone` host tools of
+		// V2 builder turns. The Trigger worker reads it. Absent: the turns have none of the three tools.
+		FIRECRAWL_API_KEY: z.string().min(1).optional(),
 		R2_ACCOUNT_ID: z.string().min(1).optional(),
 		R2_ACCESS_KEY_ID: z.string().min(1).optional(),
 		R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
@@ -226,11 +246,6 @@ export const env = createEnv({
 		// Cloudflare Turnstile server secret. Unset = captcha plugin not
 		// registered (local dev); set in any env that exposes email auth.
 		TURNSTILE_SECRET_KEY: z.string().min(1).optional(),
-		// Chatwoot website-inbox HMAC secret (Inbox > Configuration > Identity
-		// Validation). Signs the user id the widget sends, so a visitor cannot
-		// impersonate another account. Unset = identity sent without a hash
-		// (local dev). Never ship this to the browser.
-		CHATWOOT_HMAC_TOKEN: z.string().min(1).optional(),
 		// Comma-separated CIDRs of the proxies in front of this API (the
 		// platform edge, Cloudflare, a load balancer). REQUIRED in any
 		// deployment that terminates behind a proxy: Better Auth refuses to
@@ -262,11 +277,12 @@ export const env = createEnv({
 		// SlickPay (Algerian CIB / Edahabia cards) is optional at boot. Without the
 		// key, the API hides SlickPay and the payment sweep does nothing.
 		SLICKPAY_PUBLIC_KEY: z.string().min(1).optional(),
-		// Sandbox is the safe default. sandbox calls devapi.slick-pay.com,
+		// Sandbox is the default. sandbox calls devapi.slick-pay.com,
 		// production calls prodapi.slick-pay.com with a production key.
+		// With a key, Railway production and the Trigger.dev PRODUCTION sweep refuse sandbox (slickpayProductionConfigIssue).
 		SLICKPAY_ENVIRONMENT: z.enum(["sandbox", "production"]).default("sandbox"),
 		// The type of the account that owns the key. It selects merchants/invoices or users/invoices.
-		// The Wandit production key is a merchant key. The shared sandbox test key is a user key.
+		// Production accepts either account type; the value must match the account that owns SLICKPAY_PUBLIC_KEY.
 		SLICKPAY_ACCOUNT_TYPE: z.enum(["merchant", "user"]).default("merchant"),
 		// Domain/Cloudflare settings are optional for chat-only flows.
 		// Sandbox is the safe default: switching to production requires one
@@ -301,6 +317,11 @@ export const env = createEnv({
 		DOMAINS_FALLBACK_ORIGIN: z.string().min(1).default("customers.wandit.app"),
 		// Zone serving published customer sites: {slug}.SITES_DOMAIN.
 		SITES_DOMAIN: z.string().min(1).default("wandit.app"),
+		// Staging only. Every new slug ends with "-stg", so the staging edge route
+		// "*-stg.wandit.app/*" serves it (apps/edge/wrangler.jsonc). Production leaves
+		// it unset and refuses a slug that ends with "-stg". Same value as
+		// STAGING_SLUG_SUFFIX in apps/server/src/modules/sites/domain/slugify.ts.
+		SITES_SLUG_SUFFIX: z.literal("-stg").optional(),
 		// Publish preflight over the final bytes: relative asset URLs and
 		// provably-gone media (404/410/403) block the publish. "false" is the
 		// emergency bypass when an asset host flaps and blocks every publish.
@@ -319,17 +340,18 @@ export const env = createEnv({
 		POSTHOG_KEY: z.string().startsWith("phc_").optional(),
 		// Defaults to the EU cloud in the package when unset.
 		POSTHOG_HOST: z.url().optional(),
+		// Langfuse tracing of the V2 LLM proxy. Unset = off: no network call, no log.
+		// Set both keys; one key alone keeps it off and logs one warn at boot.
+		LANGFUSE_PUBLIC_KEY: z.string().startsWith("pk-lf-").optional(),
+		// Secret. The API sends it only inside the Basic auth header to Langfuse.
+		LANGFUSE_SECRET_KEY: z.string().startsWith("sk-lf-").optional(),
+		// Langfuse host. Unset means https://cloud.langfuse.com, the EU region.
+		LANGFUSE_BASE_URL: z.url().optional(),
 		// Linear, for in-app user feedback. Unset = the feedback route answers
 		// 503 while the rest of the API boots normally.
 		LINEAR_API_KEY: z.string().min(1).optional(),
 		LINEAR_FEEDBACK_TEAM_ID: z.string().min(1).optional(),
 		// V2 app builder (docs/v2). All optional at boot; requireV2Env() checks at call time.
-		// The V2 app builder switch. The API loads the app-builder module only
-		// when true. closeV2BuilderInProduction forces it to false on production.
-		V2_BUILDER_ENABLED: z
-			.enum(["true", "false"])
-			.default("false")
-			.transform((value) => value === "true"),
 		// Railway sets it to the environment name: "production" or "staging".
 		// Unset on a local API and on Trigger.dev.
 		RAILWAY_ENVIRONMENT_NAME: z.string().min(1).optional(),
@@ -353,10 +375,13 @@ export const env = createEnv({
 		VERCEL_TEAM_ID: z.string().min(1).optional(),
 		VERCEL_PROJECT_ID: z.string().min(1).optional(),
 		VERCEL_SANDBOX_IMAGE: z.string().min(1).optional(),
-		// Folder with the `web-app-<version>.tar.gz` template archives. Unset
+		// Folder with the `<framework>-<version>.tar.gz` template archives. Unset
 		// in dev: the code finds the repo `templates/` folder from the cwd.
 		TEMPLATE_ARCHIVE_DIR: z.string().min(1).optional(),
 		ANTHROPIC_API_KEY: z.string().min(1).optional(),
+		// Paper Instruments key (`pi_live_...`). The LLM proxy sends each
+		// `paperinstruments/` model to api.paperinstruments.com with it.
+		PAPERINSTRUMENTS_API_KEY: z.string().min(1).optional(),
 		// Comma-separated list: the first key signs, any key verifies.
 		LLM_PROXY_SIGNING_KEY: z.string().min(1).optional(),
 		// Base URL of the harness host process, which keeps Claude Code
@@ -399,6 +424,9 @@ export const env = createEnv({
 		APP_SECRETS_ENCRYPTION_KEY: z.string().min(1).optional(),
 		PREVIEW_DOMAIN: z.string().min(1).optional(),
 		PREVIEW_TOKEN_SIGNING_KEY: z.string().min(1).optional(),
+		// Token with the scope "Account: Account Analytics: Read" only. The
+		// app-hosting task reads the Worker usage of each live app with it.
+		CLOUDFLARE_ANALYTICS_TOKEN: z.string().min(1).optional(),
 		// Token with the scope "Account: Workers Scripts: Edit" only, separate from CLOUDFLARE_API_TOKEN.
 		CLOUDFLARE_V2_DEPLOY_TOKEN: z.string().min(1).optional(),
 		// Dispatch namespace of the published V2 app Workers: "production" or "staging".
@@ -409,12 +437,65 @@ export const env = createEnv({
 		// Name of the wandit Expo organization that owns every EAS project of a
 		// user app (WANDIT-194), for example "wandit".
 		EXPO_ACCOUNT: z.string().min(1).optional(),
+		// Fine-grained GitHub token with "Actions: read and write" on the
+		// desktop builder repo only. Only the API and the `desktop-build` task
+		// read it; it never enters a sandbox or the CI run.
+		DESKTOP_BUILD_GITHUB_TOKEN: z.string().min(1).optional(),
+		// "<owner>/<repo>" of the private repo that runs the desktop build
+		// workflows (`build.yml`, `build-macos.yml`) of tooling/desktop-builder,
+		// for example "ISR-APPS/wandit-desktop-builder".
+		DESKTOP_BUILD_REPO: z
+			.string()
+			.regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
+			.optional(),
+		// https base URL that serves the `desktop/` keys of the R2 bucket, for
+		// example "https://updates.wandit.app". Every installer holds the
+		// updater URL built on it, so never change it after the first release.
+		// Unset means R2_PUBLIC_BASE_URL.
+		DESKTOP_UPDATES_BASE_URL: z.url({ protocol: /^https$/ }).optional(),
+		// "true" lets the API start macOS desktop builds (D36). Staging sets it;
+		// production keeps "false" until the macOS staging checks pass. It is also
+		// the kill switch for macOS: Windows builds do not read it.
+		DESKTOP_MACOS_BUILDS_ENABLED: z
+			.enum(["true", "false"])
+			.default("false")
+			.transform((value) => value === "true"),
 		APPETIZE_API_TOKEN: z.string().min(1).optional(),
 		// Appetize app ids of the store Expo Go builds (WANDIT-196). The upload
 		// script prints them; the device-session route answers them to the browser.
 		APPETIZE_IOS_PUBLIC_KEY: z.string().min(1).optional(),
 		APPETIZE_ANDROID_PUBLIC_KEY: z.string().min(1).optional(),
+		// Resend API key of the shared sender of generated apps. Provisioning
+		// writes it as the SMTP password into each app backend that sends the
+		// code email. Use a `sending_access` key that is restricted to the
+		// domain of APP_AUTH_EMAIL_FROM. The Trigger.dev environment needs it.
 		RESEND_PLATFORM_API_KEY: z.string().min(1).optional(),
+		// Sender address of the sign-up code email of generated apps, for
+		// example "no-reply@auth.wandit.app". A bare address: the sender name
+		// is the app name. With RESEND_PLATFORM_API_KEY it turns on email
+		// confirmation for each new app backend whose template has the code
+		// step. The Trigger.dev environment needs it.
+		APP_AUTH_EMAIL_FROM: z.email().optional(),
+		// The Wandit GitHub App of the GitHub sync. The API and the `github-sync`
+		// Trigger task read them; a missing value answers 503 V2_ENV_MISSING.
+		// Numeric App ID: the `iss` claim of the App JWT.
+		GITHUB_APP_ID: z
+			.string()
+			.regex(/^\d+$/, "GITHUB_APP_ID must be the numeric App ID")
+			.optional(),
+		// App slug of the install URL `https://github.com/apps/<slug>/installations/new`.
+		GITHUB_APP_SLUG: z
+			.string()
+			.regex(/^[a-z0-9][a-z0-9-]*$/, "GITHUB_APP_SLUG must be the App URL slug")
+			.optional(),
+		// OAuth client id and secret of the App: the user connect and the token refresh.
+		GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+		GITHUB_APP_CLIENT_SECRET: z.string().min(1).optional(),
+		// RSA PEM of the App; it signs the App JWT. `\n` escapes accepted, and a bad key stops the boot.
+		GITHUB_APP_PRIVATE_KEY: githubAppPrivateKeySchema.optional(),
+		// Webhook secret of the App. GitHub signs each delivery with it (`X-Hub-Signature-256`).
+		// Without it, the webhook route answers 503 and the status route reads GitHub once a minute.
+		GITHUB_APP_WEBHOOK_SECRET: z.string().min(1).optional(),
 	},
 	// Real data source for validation.
 	runtimeEnv: process.env,

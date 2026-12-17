@@ -11,7 +11,7 @@
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
 import type { PreviewBridgeMessage } from "@wandit/contracts";
 import { Button } from "@wandit/ui/components/button";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import type { AppProject } from "../../api/dto";
@@ -22,7 +22,9 @@ import {
 	PHONE_VIEWPORT_WIDTH_PX,
 	type PhoneDevice,
 } from "../../lib/constants";
+import { fitFrameScale } from "../../lib/helpers";
 import { useDeviceSession } from "../../lib/use-device-session";
+import { useElementSize } from "../../lib/use-element-size";
 import { usePreviewRuntimeErrors } from "../../lib/use-preview-runtime-errors";
 import {
 	type PreviewTokenDeps,
@@ -123,26 +125,7 @@ export function PhonePreview({
 
 	// The stage size picks the phone scale, the QR column, and the bar labels.
 	const stageRef = useRef<HTMLDivElement>(null);
-	const [stageSize, setStageSize] = useState<{
-		width: number;
-		height: number;
-	} | null>(null);
-	useLayoutEffect(() => {
-		const stage = stageRef.current;
-		if (!stage) return;
-		// Measure once before paint, so the first frame has the right layout.
-		setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
-		const observer = new ResizeObserver(([entry]) => {
-			if (entry) {
-				setStageSize({
-					width: entry.contentRect.width,
-					height: entry.contentRect.height,
-				});
-			}
-		});
-		observer.observe(stage);
-		return () => observer.disconnect();
-	}, []);
+	const stageSize = useElementSize(stageRef);
 	// A stage without a size (not laid out yet) keeps the design size.
 	const hasStageSize = stageSize !== null && stageSize.width > 0;
 	// The QR column mounts only when it shows: its mount mints a phone link.
@@ -153,17 +136,7 @@ export function PhonePreview({
 	const isCompactBar =
 		hasStageSize && stageSize.width < FULL_BAR_MIN_STAGE_WIDTH_PX;
 	const frameSize = PHONE_FRAME_SIZE_PX[device];
-	const scale = hasStageSize
-		? Math.max(
-				Math.min(
-					1,
-					(stageSize.height - 2 * STAGE_PADDING_PX) / frameSize.height,
-					(stageSize.width - 2 * STAGE_PADDING_PX) / frameSize.width,
-				),
-				// A collapsed stage must not flip the phone with a negative scale.
-				0.1,
-			)
-		: 1;
+	const scale = fitFrameScale(stageSize, frameSize, STAGE_PADDING_PX);
 	// The boot screen is dark, so the bands turn white only when the app can show.
 	// LIMIT: they turn white on a ready token, up to one frame load before the
 	// app shows. Upgrade: an onAppShownChange prop on PreviewPanel.
@@ -183,11 +156,12 @@ export function PhonePreview({
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="flex h-12 shrink-0 items-center gap-2 border-night/[0.07] border-b px-3 dark:border-white/[0.07]">
+		<div className="@container flex min-h-0 flex-1 flex-col">
+			<div className="flex h-12 shrink-0 items-center @min-[360px]:gap-2 gap-1 border-border border-b bg-card @min-[360px]:px-2.5 px-1">
 				{canRunOnDevice ? (
 					// The switch scrolls on a very narrow bar, so Stop and the countdown always stay in view.
-					<div className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+					// A scroll box also clips the vertical axis. The padding and its negative margin leave room for the shadow of the active segment.
+					<div className="-my-3 min-w-0 overflow-x-auto py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
 						<SegmentedControl
 							ariaLabel={t("appBuilder.device.ariaLabel")}
 							value={activeTarget}
@@ -202,8 +176,13 @@ export function PhonePreview({
 							}))}
 						/>
 					</div>
-				) : null}
-				<div className="ms-auto flex shrink-0 items-center gap-1">
+				) : (
+					<span className="flex items-center gap-2 ps-2 font-medium text-[13px] text-muted-foreground">
+						<MOBILE_TARGET_ICON.web aria-hidden className="size-4" />
+						{t("appBuilder.device.web")}
+					</span>
+				)}
+				<div className="ms-auto flex shrink-0 items-center @min-[360px]:gap-1">
 					{/* Every target keeps a way to the QR: the QR column on a wide stage, this popover on a narrow one. */}
 					{showsQrColumn ? null : (
 						<ExpoGoPopover
@@ -220,7 +199,7 @@ export function PhonePreview({
 								className={TOOLBAR_ICON_BUTTON_CLASS}
 								onClick={onReload}
 							>
-								<ArrowClockwiseIcon aria-hidden weight="bold" />
+								<ArrowClockwiseIcon aria-hidden />
 							</Button>
 						</IconAction>
 					) : (
@@ -243,7 +222,10 @@ export function PhonePreview({
 					onTryToFix={onTryToFix}
 				/>
 			) : null}
-			<div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
+			<div
+				ref={stageRef}
+				className="relative min-h-0 flex-1 overflow-hidden bg-background/70"
+			>
 				{/* The dots sit on their own layer: `bg-dots` carries a mask that would fade the phone too. */}
 				<div
 					aria-hidden
@@ -302,7 +284,7 @@ export function PhonePreview({
 						</div>
 					</div>
 					{showsQrColumn ? (
-						<aside className="scroll-warm max-h-full w-[264px] shrink-0 overflow-y-auto">
+						<aside className="scroll-warm max-h-full w-[264px] shrink-0 overflow-y-auto rounded-2xl border border-border bg-card p-4 shadow-raised">
 							<ExpoGoPanel
 								projectId={project.id}
 								previewStatus={preview.status}

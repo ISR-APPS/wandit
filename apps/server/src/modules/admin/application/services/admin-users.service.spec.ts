@@ -10,6 +10,7 @@ import {
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { describe, expect, it, vi } from "vitest";
+import type { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
 import type { CreditsService } from "../../../credits/application/services/credits.service";
 import { mapAdminUserDetail } from "../../infrastructure/mappers/admin-user.mapper";
 import type {
@@ -72,6 +73,9 @@ function setup(row: AdminUserPageRow) {
 		{} as AdminOrganizationsRepository,
 		{} as CreditsService,
 		{} as AdminViewGrantsRepository,
+		// SAFETY: these cases never read or write a Starter pass.
+		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return { adminRepository, service };
@@ -92,6 +96,9 @@ function setupProjects() {
 		{} as AdminOrganizationsRepository,
 		{} as CreditsService,
 		{} as AdminViewGrantsRepository,
+		// SAFETY: these cases never read or write a Starter pass.
+		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return { adminRepository, service };
@@ -246,7 +253,6 @@ describe("AdminUsersService.getUserDetail", () => {
 		const adminRepository = {
 			findLatestSubscription: vi.fn().mockResolvedValue(null),
 			findUserDetail: vi.fn().mockResolvedValue(detailRow),
-			listRecentCreditLedger: vi.fn().mockResolvedValue([]),
 			listRecentProjects: vi.fn().mockResolvedValue([]),
 			readTransaction: vi.fn(async (fn: (tx: typeof TX) => Promise<unknown>) =>
 				fn(TX),
@@ -266,6 +272,9 @@ describe("AdminUsersService.getUserDetail", () => {
 			adminOrganizationsRepository as unknown as AdminOrganizationsRepository,
 			{} as CreditsService,
 			adminViewGrantsRepository as unknown as AdminViewGrantsRepository,
+			// SAFETY: these cases never read or write a Starter pass.
+			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		return {
@@ -293,6 +302,8 @@ describe("AdminUsersService.getUserDetail", () => {
 			emailVerified: true,
 			id: USER_ID,
 			image: null,
+			isPaidOwner: false,
+			starterPass: null,
 			lastSeenAt: null,
 			name: "Zack",
 			phone: null,
@@ -312,11 +323,6 @@ describe("AdminUsersService.getUserDetail", () => {
 			TX,
 		);
 		expect(adminRepository.listRecentProjects).toHaveBeenCalledWith(
-			USER_ID,
-			expect.any(Number),
-			TX,
-		);
-		expect(adminRepository.listRecentCreditLedger).toHaveBeenCalledWith(
 			USER_ID,
 			expect.any(Number),
 			TX,
@@ -341,6 +347,8 @@ describe("AdminUsersService.getUserDetail", () => {
 				emailVerified: true,
 				id: USER_ID,
 				image: null,
+				isPaidOwner: false,
+				starterPass: null,
 				lastSeenAt: null,
 				name: "Support",
 				phone: null,
@@ -393,6 +401,9 @@ function setupRoleMutation(targetRole = "user") {
 		{} as AdminOrganizationsRepository,
 		{} as CreditsService,
 		adminViewGrantsRepository as unknown as AdminViewGrantsRepository,
+		// SAFETY: these cases never read or write a Starter pass.
+		{} as StarterPassesRepository,
+		{ dispatchIfFunded: async () => undefined },
 	);
 	vi.spyOn(service, "getUserDetail").mockResolvedValue({
 		id: "target-1",
@@ -556,6 +567,8 @@ describe("AdminUsersService.grantCredits", () => {
 			emailVerified: true,
 			id: TARGET_ID,
 			image: null,
+			isPaidOwner: false,
+			starterPass: null,
 			lastSeenAt: null,
 			name: "Target",
 			phone: null,
@@ -565,7 +578,6 @@ describe("AdminUsersService.grantCredits", () => {
 			updatedAt: PROJECT_UPDATED_AT,
 		},
 		null,
-		[],
 		[],
 		[],
 		{ meteredOperations: 0, totalCostUsdMicros: 0 },
@@ -588,8 +600,17 @@ describe("AdminUsersService.grantCredits", () => {
 			findUserAccess,
 		};
 		const creditsService: Pick<CreditsService, "grant"> = { grant };
+		const grantIfAbsent = vi.fn<StarterPassesRepository["grantIfAbsent"]>();
+		const starterPasses: Pick<
+			StarterPassesRepository,
+			"findLive" | "grantIfAbsent" | "revokeLive"
+		> = {
+			findLive: vi.fn<StarterPassesRepository["findLive"]>(),
+			grantIfAbsent,
+			revokeLive: vi.fn<StarterPassesRepository["revokeLive"]>(),
+		};
 		const service = new GrantOnlyAdminUsersService(
-			// SAFETY: grantCredits reads only findUserAccess on this repository.
+			// SAFETY: grantCredits and a rejected grantStarterPass read only findUserAccess here.
 			adminRepository as AdminRepository,
 			// SAFETY: grantCredits never reads organizations.
 			{} as AdminOrganizationsRepository,
@@ -597,9 +618,11 @@ describe("AdminUsersService.grantCredits", () => {
 			creditsService as CreditsService,
 			// SAFETY: grantCredits never reads view grants.
 			{} as AdminViewGrantsRepository,
+			starterPasses,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
-		return { grant, service };
+		return { grant, grantIfAbsent, service };
 	}
 
 	it.each([
@@ -615,6 +638,20 @@ describe("AdminUsersService.grantCredits", () => {
 			}),
 		).rejects.toBeInstanceOf(BadRequestException);
 		expect(grant).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"support",
+		"user,support",
+	])("rejects a Starter pass self-grant by a %s account before the pass write", async (role) => {
+		const { grantIfAbsent, service } = setupGrant(TARGET_ID);
+
+		await expect(
+			service.grantStarterPass({ id: TARGET_ID, role }, TARGET_ID, {
+				note: "My own pass",
+			}),
+		).rejects.toBeInstanceOf(BadRequestException);
+		expect(grantIfAbsent).not.toHaveBeenCalled();
 	});
 
 	it("lets support grant to another user and records the granter", async () => {
@@ -675,6 +712,9 @@ describe("AdminUsersService.setBanned", () => {
 			{} as AdminOrganizationsRepository,
 			{} as CreditsService,
 			{} as AdminViewGrantsRepository,
+			// SAFETY: these cases never read or write a Starter pass.
+			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
 		);
 
 		await expect(
@@ -682,5 +722,51 @@ describe("AdminUsersService.setBanned", () => {
 		).rejects.toThrow("Staff accounts cannot be banned");
 		expect(adminRepository.setUserBanned).not.toHaveBeenCalled();
 		expect(adminRepository.deleteUserSessions).not.toHaveBeenCalled();
+	});
+
+	// After a ban, an unban must not give an agent that a thief connected its access back.
+	it.each([
+		{ banned: true, expectedCalls: [["target-1"]] },
+		{ banned: false, expectedCalls: [] },
+	])("banned $banned deletes the OAuth grants $expectedCalls", async ({
+		banned,
+		expectedCalls,
+	}) => {
+		const deleteUserOAuthGrants =
+			vi.fn<AdminRepository["deleteUserOAuthGrants"]>();
+		const adminRepository: Pick<
+			AdminRepository,
+			| "deleteUserOAuthGrants"
+			| "deleteUserSessions"
+			| "findUserAccess"
+			| "readTransaction"
+			| "setUserBanned"
+		> = {
+			deleteUserOAuthGrants,
+			deleteUserSessions: vi.fn(),
+			findUserAccess: vi
+				.fn<AdminRepository["findUserAccess"]>()
+				.mockResolvedValue({ id: "target-1", role: "user" }),
+			// The detail read after the change has its own specs. This fake skips it.
+			readTransaction: vi.fn(),
+			setUserBanned: vi.fn(),
+		};
+		const service = new AdminUsersService(
+			// SAFETY: setBanned calls only these five methods. The fake readTransaction runs no detail read.
+			adminRepository as AdminRepository,
+			// SAFETY: setBanned never reads organizations.
+			{} as AdminOrganizationsRepository,
+			// SAFETY: setBanned never reads credits.
+			{} as CreditsService,
+			// SAFETY: only the skipped detail read uses view grants.
+			{} as AdminViewGrantsRepository,
+			// SAFETY: these cases never read or write a Starter pass.
+			{} as StarterPassesRepository,
+			{ dispatchIfFunded: async () => undefined },
+		);
+
+		await service.setBanned("admin-1", "target-1", { banned });
+
+		expect(deleteUserOAuthGrants.mock.calls).toEqual(expectedCalls);
 	});
 });

@@ -39,16 +39,23 @@ import {
 	type PresentPlanHostToolInput,
 	presentPlanHostToolInputSchema,
 	presentPlanHostToolOutputSchema,
+	type RequestSecretItem,
+	requestSecretHostToolOutputSchema,
 	resolveAskUserKind,
+	turnContextDataSchema,
+	userSecretNameSchema,
 } from "@wandit/contracts";
 import type {
 	LanguageModelUsage,
+	ProviderMetadata,
 	ToolApprovalResponse,
 	ToolResultPart,
 	UIMessageChunk,
 } from "ai";
+import { z } from "zod";
 
 import { HarnessResumeMismatchError } from "../../domain/errors/harness-resume-mismatch.error";
+import { isAnthropicModel } from "../../domain/llm-upstream";
 import type {
 	BuilderHarness,
 	HarnessQuestionResult,
@@ -66,6 +73,7 @@ import {
 } from "../../domain/ports/sandbox-provider";
 import type { QuestionInteraction } from "../../domain/question-answers";
 import { ASK_USER_TOOL_NAME } from "../host-tools/ask-user.host-tool";
+import { REQUEST_SECRET_TOOL_NAME } from "../host-tools/backend/request-secret.host-tool";
 import { PRESENT_PLAN_TOOL_NAME } from "../host-tools/present-plan.host-tool";
 import { readForkRunTurn, withForkedBridge } from "./claude-code-bridge-fork";
 
@@ -96,6 +104,40 @@ const PRESENT_PLAN_MAX_ITEMS = 12;
 const PRESENT_PLAN_MAX_ITEM_CHARS = 300;
 const PRESENT_PLAN_MAX_ASSUMPTIONS = 10;
 
+// The card limits of one `request_secret` call; `pendingOf` cuts values and
+// drops invalid or reserved names before emitting the inline tray.
+const REQUEST_SECRET_MAX_ITEMS = 4;
+const REQUEST_SECRET_MAX_TITLE_CHARS = 80;
+const REQUEST_SECRET_MAX_LABEL_CHARS = 80;
+const REQUEST_SECRET_MAX_HELPER_CHARS = 240;
+
+const rawRequestSecretInputSchema = z.object({
+	secrets: z
+		.array(
+			z.object({
+				helper: z.string().optional(),
+				label: z.string().optional(),
+				name: z.string(),
+			}),
+		)
+		.default([]),
+	title: z.string().optional(),
+});
+
+/**
+ * The built-in tools blocked in Build mode: subagents (`Agent`, `Workflow`)
+ * and laptop-only interactive tools that cannot run in a headless sandbox.
+ */
+const BUILD_MODE_BLOCKED_TOOLS = [
+	"Agent",
+	"Monitor",
+	"EnterPlanMode",
+	"ExitPlanMode",
+	"EnterWorktree",
+	"PowerShell",
+	"Workflow",
+] as const;
+
 /**
  * The built-in tools a Plan Mode session cannot use: each one writes a file,
  * runs a command, or starts another agent. This is a hard block, not only
@@ -109,14 +151,29 @@ const PLAN_MODE_BLOCKED_TOOLS = [
 	"edit",
 	"bash",
 	"NotebookEdit",
-	"Agent",
-	"Monitor",
-	"EnterPlanMode",
-	"ExitPlanMode",
-	"EnterWorktree",
-	"PowerShell",
-	"Workflow",
+	...BUILD_MODE_BLOCKED_TOOLS,
 ] as const;
+
+/**
+ * The built-in tools a `security_scan` session cannot use. It keeps `write`
+ * for the skill output folder in /tmp and `bash` for the skill validator.
+ * The prompt forbids a project file change, and the block list removes every
+ * other tool that edits or starts an agent.
+ */
+const SECURITY_SCAN_BLOCKED_TOOLS = PLAN_MODE_BLOCKED_TOOLS.filter(
+	(tool) => tool !== "write" && tool !== "bash",
+);
+
+/**
+ * Hard stop-loss on internal CLI tool-call turns per mode. Bounds runaway
+ * loops before the turn hits the wall-clock deadline or drains credits.
+ * Build mode also receives a soft wrap-up notice 35 steps before the cap in the bridge.
+ */
+const MAX_TURNS_BY_MODE: Readonly<Record<BuilderTurnMode, number>> = {
+	build: 160,
+	plan: 15,
+	security_scan: 30,
+};
 
 /**
  * 30 s for a bridge start or an attach, against the adapter default of 120 s.
@@ -128,13 +185,61 @@ const BRIDGE_STARTUP_TIMEOUT_MS = 30_000;
  * 30 min. The bridge fork keeps one Claude Code process while its start env
  * stays the same. The env names this epoch, so each epoch starts a new
  * process, and no kept-alive connection holds a proxy token (65 min) too long.
+ * A token that expires mid-turn still works: the proxy accepts it while the chat has a live binding.
  */
-// LIMIT: a turn longer than 35 min on a process from an earlier turn can
-// reach the token end. Upgrade: a proxy renewal for a bound chat.
 const TOKEN_EPOCH_MS = 30 * 60_000;
 
 /** 20 min, the window of the `sandbox-idle-sweep` task: a kept session goes after it. */
 const KEPT_SESSION_IDLE_MS = 20 * 60_000;
+
+/** 64 kept sessions. Caps memory and open bridge sockets on one harness host. */
+export const MAX_KEPT_SESSIONS = 64;
+
+/** 3 s. Caps how long one stuck bridge socket can hold `closeKeptSessions`. */
+const CLOSE_KEPT_TIMEOUT_MS = 3_000;
+
+/**
+ * The window Claude Code compacts in, as the `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+ * value. Claude Code 2.1.281 compacts 33,000 tokens below it (a 20,000 summary
+ * reserve plus a 13,000 buffer), so at 450,000 tokens (Zack, 2026-11-17).
+ * Claude Code uses the smaller of this value and the model window.
+ */
+const AUTO_COMPACT_WINDOW_TOKENS = "483000";
+
+/**
+ * Verified 1M-context builder models (Anthropic 1M models plus verified 1M
+ * gateway and Paper models). Claude Code 2.1.281 assumes 200K for gateway ids
+ * and compacts at 167,000 unless the `[1m]` suffix is present. Unknown or
+ * 200K models (such as `anthropic/claude-haiku-4-5`) stay out so we never
+ * blindly append `[1m]` to a smaller-window model.
+ */
+const ONE_MILLION_CONTEXT_MODELS: ReadonlySet<string> = new Set([
+	"anthropic/claude-sonnet-5",
+	"anthropic/claude-opus-5.5",
+	"anthropic/claude-opus-5",
+	"anthropic/claude-fable-5.1",
+	"anthropic/claude-haiku-5.5",
+	"paperinstruments/ultramarine-1-flash",
+	"deepseek/deepseek-v4.1-flash-1214",
+	"deepseek/deepseek-v4.1-flash-1017",
+	"zai/glm-5.3",
+	"zai/glm-5.3-flash",
+	"google/gemini-4-argon",
+	"google/gemini-4-hydrogen",
+	"google/gemini-4-neon",
+	"openai/gpt-6.1-terra",
+]);
+
+/**
+ * Returns the model id for Claude Code, adding `[1m]` only for verified
+ * 1M-context models that do not already carry the suffix.
+ */
+function claudeCodeModelId(model: string): string {
+	if (model.endsWith("[1m]")) {
+		return model;
+	}
+	return ONE_MILLION_CONTEXT_MODELS.has(model) ? `${model}[1m]` : model;
+}
 
 /**
  * The HTTP status in a Claude Code error text. Claude Code writes
@@ -157,6 +262,11 @@ export type ClaudeCodeStreamResult = {
 		onError?: (error: unknown) => string;
 	}): AsyncIterable<UIMessageChunk>;
 	totalUsage: PromiseLike<LanguageModelUsage>;
+	/**
+	 * The `harnessMetadata` of the bridge `finish` event. The bridge fork puts
+	 * the context count under `"claude-code".context`. Undefined on a paused turn.
+	 */
+	providerMetadata: PromiseLike<ProviderMetadata | undefined>;
 };
 
 /**
@@ -205,6 +315,16 @@ export type ClaudeCodeHarnessDeps = {
 	now?: () => number;
 };
 
+/**
+ * The one field of the stored adapter `data` that this file reads.
+ * It is the id of the Claude conversation of the chat.
+ * `@ai-sdk/harness-claude-code` writes it at each detach and suspend
+ * (1.0.137 resume schema). An old state has none.
+ */
+const storedConversationSchema = z.object({
+	data: z.object({ claudeSessionId: z.string() }),
+});
+
 /** The options of `resumeSession`, see `BuilderHarness`. */
 type ResumeOptions = { dropPausedTurn: boolean; bridgeDead: boolean };
 
@@ -229,6 +349,11 @@ type LiveSession = {
 	 * filtering when the session starts, so a kept session serves only it.
 	 */
 	mode: BuilderTurnMode;
+	/**
+	 * `input.model` at the session start. The adapter fixes the CLI env and
+	 * the built-in tools at the start, and they differ for a Paper model.
+	 */
+	model: string;
 	/**
 	 * `networkPolicyHash` of the sandbox handle the session started on. The
 	 * session added its run-token rule on top of that policy.
@@ -257,17 +382,39 @@ type KeptSession = {
 };
 
 /**
- * Kills a bridge process an earlier session left in the sandbox. A detached
- * session keeps its bridge alive for a resume; when the resume is not
- * possible, the old bridge still holds the bridge port and a new one cannot
- * listen. Only sh, tr, grep, and kill are used: the image has no pkill.
- * The pattern `[b]ridge` does not match the script's own shell, so the
- * script does not kill itself. The glob sorts pids as text ("1865" before
- * "733"), so a self-match can stop the script before it reaches the bridge.
- * Called by `createSession` and by `resumeStored` after a sandbox wake.
+ * Kills a stale bridge process and its orphan child processes in the sandbox.
+ * A detached session keeps its bridge alive for a resume; when the resume is
+ * not possible, the old bridge still holds the bridge port. Sends SIGTERM
+ * first, waits briefly, then escalates to SIGKILL for survivors. Only POSIX
+ * sh, tr, grep, basename, sleep, and kill are used: the image has no pkill.
+ * The pattern `[b]ridge` does not match the script's own shell, so it cannot
+ * kill itself. Called by `createSession` and by `resumeStored` on dead bridge.
  */
 const KILL_STALE_BRIDGE_SCRIPT =
-	"for p in /proc/[0-9]*; do if tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null | grep -q '[b]ridge\\.mjs --workdir'; then kill \"$(basename \"$p\")\" 2>/dev/null; fi; done; true";
+	'pids=""; ' +
+	"for p in /proc/[0-9]*; do " +
+	"if tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null | grep -q '[b]ridge\\.mjs --workdir'; then " +
+	'pids="$pids $(basename "$p")"; ' +
+	"fi; " +
+	"done; " +
+	'targets="$pids"; ' +
+	"for bp in $pids; do " +
+	"for c in /proc/[0-9]*; do " +
+	'if grep -q "^PPid:[[:space:]]*$bp$" "$c/status" 2>/dev/null; then ' +
+	'targets="$targets $(basename "$c")"; ' +
+	"fi; " +
+	"done; " +
+	"done; " +
+	'if [ -n "$targets" ]; then ' +
+	'for t in $targets; do kill -TERM "$t" 2>/dev/null; done; ' +
+	"alive=0; " +
+	'for t in $targets; do if kill -0 "$t" 2>/dev/null; then alive=1; break; fi; done; ' +
+	'if [ "$alive" -eq 1 ]; then ' +
+	"sleep 1; " +
+	'for t in $targets; do if kill -0 "$t" 2>/dev/null; then kill -KILL "$t" 2>/dev/null; fi; done; ' +
+	"fi; " +
+	"fi; " +
+	"true";
 
 export class ClaudeCodeHarness implements BuilderHarness {
 	readonly kind = "claude_code";
@@ -289,6 +436,8 @@ export class ClaudeCodeHarness implements BuilderHarness {
 	private readonly sessions = new Map<string, LiveSession>();
 	/** chatId → the session kept attached since the last turn (keep-alive). */
 	private readonly kept = new Map<string, KeptSession>();
+	/** True after `closeKeptSessions`: the host drains, so no new session is kept. */
+	private isClosing = false;
 
 	constructor(deps: ClaudeCodeHarnessDeps = {}) {
 		this.agentFactory =
@@ -411,6 +560,20 @@ export class ClaudeCodeHarness implements BuilderHarness {
 		}
 	}
 
+	/**
+	 * Closes all kept sessions in parallel with a bounded per-session timeout
+	 * and keeps no new one. The harness host calls it at the start of its drain.
+	 * A kept socket that reconnects sends "resume" and takes the bridge event
+	 * stream from the turn of the new instance.
+	 */
+	async closeKeptSessions(): Promise<void> {
+		this.isClosing = true;
+		const chatIds = [...this.kept.keys()];
+		await Promise.allSettled(
+			chatIds.map((chatId) => this.dropKeptWithTimeout(chatId)),
+		);
+	}
+
 	/** The stored-state resume of `resumeSession`: one attach or bridge start. */
 	private async resumeStored(
 		input: HarnessSessionInput,
@@ -422,12 +585,24 @@ export class ClaudeCodeHarness implements BuilderHarness {
 		const parsed = harnessResumeStateSchema.parse(
 			JSON.parse(resumeState.payload),
 		);
+		// A new bridge resumes the conversation by its id. Without the id, the
+		// adapter sends "continue", which opens the newest conversation of the
+		// work directory. With two chats, that can be the other chat.
+		if (
+			options.bridgeDead &&
+			!storedConversationSchema.safeParse(parsed).success
+		) {
+			throw new Error(
+				`The stored session of chat ${input.chatId} names no Claude conversation, so a new bridge cannot resume it`,
+			);
+		}
 
 		const epoch = this.tokenEpoch();
 		const agent = this.buildAgent(input, epoch);
 		const sandboxSession = await input.sandbox.harnessSession();
 		// A wake can reuse a live vendor sandbox after a failed stop, and its
-		// old bridge holds the port. After a real boot, the kill does nothing.
+		// old bridge holds the port. So does the bridge of another chat that
+		// ran the last turn. After a real boot, the kill does nothing.
 		if (options.bridgeDead) {
 			await input.sandbox.exec("sh", ["-c", KILL_STALE_BRIDGE_SCRIPT]);
 		}
@@ -504,11 +679,11 @@ export class ClaudeCodeHarness implements BuilderHarness {
 			);
 			this.sessions.delete(session.sessionId);
 			const { input: sessionInput, options, resumeState } = entry.fallback;
-			const resumed = await this.resumeStored(
-				sessionInput,
-				resumeState,
-				options,
-			);
+			// The kept bridge failed to start, so mark it dead to avoid retrying it.
+			const resumed = await this.resumeStored(sessionInput, resumeState, {
+				...options,
+				bridgeDead: true,
+			});
 			result = await this.startStream(
 				this.requireSession(resumed.sessionId),
 				input,
@@ -582,6 +757,22 @@ export class ClaudeCodeHarness implements BuilderHarness {
 				await this.dropKept(otherChatId);
 			}
 		}
+		// The check comes after the awaits above, so a drain that starts during
+		// them still stops this keep. The stored state serves the next turn.
+		if (this.isClosing) {
+			return;
+		}
+		// Evict the least-recently-used sessions so the host never leaks unbounded sockets.
+		while (this.kept.size >= MAX_KEPT_SESSIONS) {
+			const oldestChatId = this.kept.keys().next().value;
+			if (oldestChatId === undefined) {
+				break;
+			}
+			await this.dropKept(oldestChatId);
+		}
+		if (this.isClosing) {
+			return;
+		}
 		const live = entry.agent
 			.createSession({
 				resumeFrom: state,
@@ -613,6 +804,7 @@ export class ClaudeCodeHarness implements BuilderHarness {
 	 * - the same live sandbox,
 	 * - the same tool approval rules,
 	 * - the same turn mode,
+	 * - the same model (the adapter fixes the CLI env and the built-in tools at the start),
 	 * - the same token epoch,
 	 * - no raw policy push at this turn start,
 	 * - the same network policy hash as at the session start.
@@ -645,12 +837,36 @@ export class ClaudeCodeHarness implements BuilderHarness {
 			live.epoch === this.tokenEpoch() &&
 			live.toolApproval === JSON.stringify(input.hostTools.toolApproval) &&
 			live.mode === input.mode &&
+			live.model === input.model &&
 			!live.session.hasUnfinishedTurn();
 		if (!fits) {
 			await this.closeKept(input.chatId, live);
 			return null;
 		}
 		return live;
+	}
+
+	/** Drops one kept session with a timeout so a hung socket cannot stall drain. */
+	private async dropKeptWithTimeout(chatId: string): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([
+				this.dropKept(chatId),
+				new Promise<void>((resolve) => {
+					timer = setTimeout(() => {
+						this.logger.warn(
+							`builder-turn.kept-session-close-timeout chatId=${chatId}`,
+						);
+						resolve();
+					}, CLOSE_KEPT_TIMEOUT_MS);
+					timer.unref();
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) {
+				clearTimeout(timer);
+			}
+		}
 	}
 
 	/** Closes the kept session of the chat, if one exists. */
@@ -693,6 +909,7 @@ export class ClaudeCodeHarness implements BuilderHarness {
 			...started,
 			chatId: input.chatId,
 			mode: input.mode,
+			model: input.model,
 			policyHash: input.sandbox.networkPolicyHash,
 			sandboxId: input.sandbox.providerSandboxId,
 			toolApproval: JSON.stringify(input.hostTools.toolApproval),
@@ -706,8 +923,13 @@ export class ClaudeCodeHarness implements BuilderHarness {
 
 	async suspendTurn(session: HarnessSession): Promise<HarnessResumeState> {
 		const entry = this.requireSession(session.sessionId);
-		const state = await entry.session.suspendTurn();
-		this.sessions.delete(session.sessionId);
+		let state: HarnessAgentContinueTurnState;
+		try {
+			state = await entry.session.suspendTurn();
+		} finally {
+			// Always drop the live entry even if suspend throws, preventing session leaks.
+			this.sessions.delete(session.sessionId);
+		}
 		return {
 			harness: this.kind,
 			payload: JSON.stringify(state),
@@ -786,6 +1008,30 @@ export class ClaudeCodeHarness implements BuilderHarness {
 				});
 				continue;
 			}
+			if (result.toolName === REQUEST_SECRET_TOOL_NAME) {
+				const parsed = rawRequestSecretInputSchema.safeParse(
+					parseJsonText(result.input),
+				);
+				const secrets = parsed.success
+					? requestSecretItemsOf(parsed.data.secrets)
+					: [];
+				if (secrets.length === 0) {
+					this.logger.warn(
+						`builder-turn.pending-cards: a request_secret call has no valid secret name, toolCallId=${result.toolCallId}`,
+					);
+					continue;
+				}
+				const title = parsed.success
+					? cutText(parsed.data.title, REQUEST_SECRET_MAX_TITLE_CHARS)
+					: undefined;
+				pending.push({
+					kind: "secret_request",
+					secrets,
+					...(title === undefined ? {} : { title }),
+					toolCallId: result.toolCallId,
+				});
+				continue;
+			}
 			// Only the question and plan tools pause for a user answer; a
 			// client-side result of another tool is not a card the user sees.
 			if (result.toolName !== ASK_USER_QUESTIONS_TOOL_NAME) {
@@ -794,22 +1040,38 @@ export class ClaudeCodeHarness implements BuilderHarness {
 				);
 				continue;
 			}
-			// `input` is the JSON text of the tool call arguments; the parse
-			// keeps a malformed argument out of the question cards.
-			const toolInput = harnessV1QuestionsToolInputSchema.parse(
-				JSON.parse(result.input),
+			// `input` is the JSON text of the tool call arguments; safe parsing keeps
+			// malformed model output from crashing a suspended turn.
+			const parsed = harnessV1QuestionsToolInputSchema.safeParse(
+				parseJsonText(result.input),
 			);
+			if (!parsed.success) {
+				this.logger.warn(
+					`builder-turn.pending-cards: an askUserQuestions call has no valid question, toolCallId=${result.toolCallId}`,
+				);
+			}
 			pending.push({
 				kind: "question",
-				questions: toolInput.questions.map((question) => ({
-					id: question.id,
-					kind: question.allowMultiple ? "multi-select" : "single-choice",
-					options: (question.options ?? []).map((option) => ({
-						id: option.id,
-						label: option.label,
-					})),
-					question: question.question,
-				})),
+				// The paused call still needs a tool result, or the next turn drops
+				// the session. A fallback card lets the user type the answer.
+				questions: parsed.success
+					? parsed.data.questions.map((question) => ({
+							id: question.id,
+							kind: question.allowMultiple ? "multi-select" : "single-choice",
+							options: (question.options ?? []).map((option) => ({
+								id: option.id,
+								label: option.label,
+							})),
+							question: question.question,
+						}))
+					: [
+							{
+								id: "question-0",
+								kind: "free-text",
+								options: [],
+								question: "",
+							},
+						],
 				tool: "askUserQuestions",
 				toolCallId: result.toolCallId,
 			});
@@ -870,6 +1132,11 @@ export class ClaudeCodeHarness implements BuilderHarness {
 						};
 					});
 				const helper = cutText(question.helper, ASK_USER_MAX_NOTE_CHARS);
+				// The runtime deals the theme cards from the business of this marker.
+				const themeBusiness = cutText(
+					question.theme?.business,
+					ASK_USER_MAX_ID_CHARS,
+				);
 				const kind = resolveAskUserKind(question);
 				return [
 					{
@@ -883,6 +1150,10 @@ export class ClaudeCodeHarness implements BuilderHarness {
 						options,
 						question: text,
 						...(helper === undefined ? {} : { helper }),
+						// An empty business still marks a theme question: it deals for "other".
+						...(question.theme === undefined
+							? {}
+							: { theme: { business: themeBusiness ?? "" } }),
 						...(question.maxFiles === undefined
 							? {}
 							: {
@@ -927,9 +1198,20 @@ export class ClaudeCodeHarness implements BuilderHarness {
 			}
 		}
 		const usage = await result.totalUsage;
+		// The bridge fork writes this value inside the sandbox, so it is parsed
+		// here. A paused turn, or a CLI that did not answer, has no value.
+		const rawContext = (await result.providerMetadata)?.["claude-code"]
+			?.context;
+		const context = turnContextDataSchema.safeParse(rawContext);
+		if (!context.success && rawContext !== undefined) {
+			this.logger.warn(
+				`Claude Code context count has a bad shape: ${context.error.message}`,
+			);
+		}
 		yield {
 			cacheReadTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
 			cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
+			...(context.success ? { context: context.data } : {}),
 			inputTokens: usage.inputTokens ?? 0,
 			outputTokens: usage.outputTokens ?? 0,
 			type: "usage",
@@ -948,6 +1230,7 @@ export class ClaudeCodeHarness implements BuilderHarness {
 				"Harness env lacks ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN",
 			);
 		}
+		const isOtherProviderModel = !isAnthropicModel(input.model);
 		return this.agentFactory({
 			harness: this.claudeFactory({
 				// The explicit auth object stops the adapter from reading
@@ -966,11 +1249,22 @@ export class ClaudeCodeHarness implements BuilderHarness {
 					// Empty: no `X-Wandit-Run` header. One process serves many turns,
 					// so the proxy names the run of the turn the chat binds now.
 					ANTHROPIC_CUSTOM_HEADERS: "",
-					// 3.5 min, below TURN_STALL_MS (4 min) in builder-turn.runtime.ts.
-					// A running Bash call sends no part, so a longer call stalls the turn.
-					// LIMIT: one Bash call runs at most 3.5 min.
+					// 90 s, far below TURN_STALL_MS (4 min) in builder-turn.runtime.ts.
+					// A running Bash call sends no part, so a hung command must time out
+					// cleanly with headroom before the stall watchdog kills the turn.
+					// LIMIT: one Bash call runs at most 90 s.
 					// Upgrade: reset the stall timer on CLI tool_progress heartbeats, then raise this cap.
-					BASH_MAX_TIMEOUT_MS: "210000",
+					BASH_MAX_TIMEOUT_MS: "90000",
+					// Claude Code 2.1.281 retries a 429, 529, or 5xx in silence, 10 times
+					// by default. Its backoff is 0.5 s doubled up to 32 s, plus up to 25 %.
+					// 6 retries take about 32 to 40 s, far below TURN_STALL_MS (4 min), so the
+					// CLI writes its "API Error: <status>" result before the stall watchdog fires.
+					// LIMIT: a Retry-After above about 35 s on each attempt can still reach the stall.
+					// Upgrade: reset the stall timer on CLI api_retry messages.
+					CLAUDE_CODE_MAX_RETRIES: "6",
+					// A `[1m]` model without this window compacts only after the API
+					// refuses a too-long prompt, near 1M tokens (Claude Code 2.1.281).
+					CLAUDE_CODE_AUTO_COMPACT_WINDOW: AUTO_COMPACT_WINDOW_TOKENS,
 					// The bridge fork keeps one Claude Code process between turns.
 					// A background task or a cron prompt can end after the turn.
 					// Then it starts a turn that no host reads. The next turn ends
@@ -979,26 +1273,74 @@ export class ClaudeCodeHarness implements BuilderHarness {
 					CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
 					CLAUDE_CODE_DISABLE_CRON: "1",
 					CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+					// After a cut stream, Claude Code 2.1.281 sends the request again
+					// without streaming. That call sends no part until its end, is billed
+					// in full, and can outlast the stall watchdog. With the flag, the
+					// cut stream is an error, and the turn gets a classified failure fast.
+					CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+					// Deny-by-default egress: the agent-browser version check fetches
+					// a Google blog host and fails. The Bash calls of the agent inherit this env.
+					AGENT_BROWSER_NO_VERSION_CHECK: "1",
 					// Claude Code 2.1.281 adds a `<total_tokens>` system message after
 					// each user prompt. Through the LLM proxy and the gateway, each new
 					// one changed the prompt prefix ahead of the chat history, so every
 					// warm turn wrote the whole history to the cache again (Phase 1, item 4).
 					CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
+					// Claude Code 2.1.281 cuts each MCP tool description at 2,048
+					// characters; 4,096 keeps host tool descriptions intact.
+					CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "4096",
 					WANDIT_TOKEN_EPOCH: String(epoch),
+					// A model of another provider only (Paper, or a gateway model such
+					// as DeepSeek or GLM). A Claude model keeps its betas and its haiku
+					// helper calls.
+					...(isOtherProviderModel
+						? {
+								// Claude Code sends helper and subagent calls to these alias
+								// models. The LLM proxy routes on the model prefix, so each one
+								// gets the full model id, and the chat cost has one model.
+								ANTHROPIC_DEFAULT_HAIKU_MODEL: input.model,
+								ANTHROPIC_DEFAULT_OPUS_MODEL: input.model,
+								ANTHROPIC_DEFAULT_SONNET_MODEL: input.model,
+								// Claude Code 2.1.281 sends the betas
+								// prompt-caching-scope-2026-01-05,
+								// mid-conversation-tool-changes-2026-07-01, and
+								// thinking-token-count-2026-05-13. Paper answers 400 to them,
+								// and the gateway docs ask for this flag for other providers.
+								CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+								CLAUDE_CODE_SUBAGENT_MODEL: input.model,
+								// Paper answers 400 to the tool search beta. The tool search
+								// server tool runs only on Anthropic.
+								ENABLE_TOOL_SEARCH: "false",
+							}
+						: {}),
 				},
+				maxTurns: MAX_TURNS_BY_MODE[input.mode],
 				port: HARNESS_BRIDGE_PORT,
 				startupTimeoutMs: BRIDGE_STARTUP_TIMEOUT_MS,
 			}),
 			instructions: input.instructions,
-			model: input.model,
+			model: claudeCodeModelId(input.model),
 			// The model asks through the `ask_user` host tool only. It carries
 			// the kinds and the world cards; the built-in question tool has none.
-			// A build session has no subagents. The bridge drops subagent output,
-			// so the stall watchdog sees a long subagent as a dead harness.
-			inactiveTools:
-				input.mode === "plan"
-					? [ASK_USER_QUESTIONS_TOOL_NAME, ...PLAN_MODE_BLOCKED_TOOLS]
-					: [ASK_USER_QUESTIONS_TOOL_NAME, "Agent", "Workflow"],
+			// Build mode also disables subagents and laptop-only tools.
+			inactiveTools: [
+				ASK_USER_QUESTIONS_TOOL_NAME,
+				...(input.mode === "plan"
+					? PLAN_MODE_BLOCKED_TOOLS
+					: input.mode === "security_scan"
+						? SECURITY_SCAN_BLOCKED_TOOLS
+						: BUILD_MODE_BLOCKED_TOOLS),
+				// The native WebSearch calls the Anthropic `web_search` server tool.
+				// The LLM proxy does not bill it, and Paper answers 400 to it. So it
+				// is off for every model: the metered `web_search` host tool is the
+				// one search. The adapter key is `webSearch`: HarnessAgent throws on
+				// the native name.
+				"webSearch",
+				// The native WebFetch runs in the sandbox behind the egress policy
+				// and fails on most hosts. So it is off for every model: the metered
+				// `web_fetch` host tool is the one fetch. The adapter key is `WebFetch`.
+				"WebFetch",
+			],
 			// The template deny rules and hooks still apply in this mode.
 			permissionMode: "allow-all",
 			// Claude Code runs in `<vendor cwd>/<workDir>`; the project and the
@@ -1062,6 +1404,16 @@ function toolResultPartOf(result: HarnessQuestionResult): ToolResultPart {
 				toolName: PRESENT_PLAN_TOOL_NAME,
 				type: "tool-result",
 			};
+		case "request_secret":
+			return {
+				output: {
+					type: "json",
+					value: requestSecretHostToolOutputSchema.parse(result.output),
+				},
+				toolCallId: result.toolCallId,
+				toolName: REQUEST_SECRET_TOOL_NAME,
+				type: "tool-result",
+			};
 		case "askUserQuestions":
 			return {
 				output: {
@@ -1102,6 +1454,37 @@ function presentPlanOf(
 		summary: cutText(input.summary, PRESENT_PLAN_MAX_SUMMARY_CHARS) ?? "",
 		title: cutText(input.title, PRESENT_PLAN_MAX_TITLE_CHARS) ?? "",
 	};
+}
+
+/**
+ * Normalizes, validates, deduplicates, and cuts `request_secret` entries.
+ * Reserved (`SUPABASE_*`, `WANDIT_*`) or malformed names drop so the UI
+ * only renders valid user secret inputs.
+ */
+function requestSecretItemsOf(
+	raw: readonly { name: string; label?: string; helper?: string }[],
+): RequestSecretItem[] {
+	const seen = new Set<string>();
+	const items: RequestSecretItem[] = [];
+	for (const entry of raw) {
+		if (items.length >= REQUEST_SECRET_MAX_ITEMS) {
+			break;
+		}
+		const normalized = entry.name.trim().toUpperCase();
+		const parsedName = userSecretNameSchema.safeParse(normalized);
+		if (!parsedName.success || seen.has(parsedName.data)) {
+			continue;
+		}
+		seen.add(parsedName.data);
+		const label = cutText(entry.label, REQUEST_SECRET_MAX_LABEL_CHARS);
+		const helper = cutText(entry.helper, REQUEST_SECRET_MAX_HELPER_CHARS);
+		items.push({
+			name: parsedName.data,
+			...(label === undefined ? {} : { label }),
+			...(helper === undefined ? {} : { helper }),
+		});
+	}
+	return items;
 }
 
 /** At most `max` texts, each cut to the item limit; an empty text drops. */

@@ -7,7 +7,7 @@
  * It also checks the script text of `sh -c` and `eval`, up to three
  * levels deep. Built-ins only.
  */
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import {
 	basename,
@@ -23,6 +23,9 @@ import { fileURLToPath } from "node:url";
 const projectDir =
 	process.env.CLAUDE_PROJECT_DIR ??
 	resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// Maximum symlink chain length before failing closed on a loop.
+const MAX_SYMLINK_HOPS = 40;
 
 // Write-capable tools share the Edit/Write deny rules.
 const PATH_WRITE_TOOLS = new Set([
@@ -348,6 +351,54 @@ function normalizePath(path) {
 }
 
 /**
+ * Resolves symlinks on `absPath` via `realpathSync`, walking up to the nearest
+ * existing ancestor directory when the target does not exist yet. Also follows
+ * dangling symlinks via `lstatSync`/`readlinkSync` so symlink escapes cannot
+ * bypass workspace or deny-list checks.
+ */
+function resolveRealPath(absPath) {
+	let current = resolve(absPath);
+	const tail = [];
+	let hops = 0;
+	for (;;) {
+		try {
+			const real = realpathSync(current);
+			return tail.length === 0 ? real : join(real, ...tail.reverse());
+		} catch (error) {
+			const code = error && typeof error === "object" ? error.code : undefined;
+			if (code !== "ENOENT" && code !== "ENOTDIR") {
+				deny(`cannot resolve real path for ${absPath}`);
+			}
+			// A dangling symlink throws ENOENT on realpathSync; follow its link target.
+			let isLink = false;
+			try {
+				isLink = lstatSync(current).isSymbolicLink();
+			} catch {
+				isLink = false;
+			}
+			if (isLink) {
+				hops += 1;
+				if (hops > MAX_SYMLINK_HOPS) {
+					deny(`symlink loop while resolving ${absPath}`);
+				}
+				const target = readlinkSync(current);
+				current = resolve(dirname(current), target);
+				continue;
+			}
+			const parent = dirname(current);
+			if (parent === current) {
+				return tail.length === 0 ? current : join(current, ...tail.reverse());
+			}
+			tail.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+const realProjectDir = resolveRealPath(projectDir);
+const realTmpDir = resolveRealPath("/tmp");
+
+/**
  * A path is denied when the pattern matches it in the project or anywhere.
  * A `X/**` pattern also covers X itself: `rm -rf .claude` removes the folder.
  * Inside the project only the relative candidate is tested, so a pattern
@@ -358,9 +409,10 @@ function normalizePath(path) {
 function pathDenied(pattern, filePath) {
 	const patternNorm = normalizePath(pattern);
 	const fileNorm = normalizePath(filePath);
-	const relativeToProject = normalizePath(relative(projectDir, fileNorm));
-	const insideProject =
-		!relativeToProject.startsWith("..") && !isAbsolute(relativeToProject);
+	const relFromReal = normalizePath(relative(realProjectDir, fileNorm));
+	const insideReal = !relFromReal.startsWith("..") && !isAbsolute(relFromReal);
+	const relFromRaw = normalizePath(relative(projectDir, fileNorm));
+	const insideRaw = !relFromRaw.startsWith("..") && !isAbsolute(relFromRaw);
 	const regexes = [
 		globToRegex(patternNorm),
 		// `**/` lets a project pattern hit the same name at any depth.
@@ -370,7 +422,11 @@ function pathDenied(pattern, filePath) {
 		const dir = patternNorm.slice(0, -3);
 		regexes.push(globToRegex(dir), globToRegex(`**/${dir}`));
 	}
-	const candidate = insideProject ? relativeToProject : fileNorm;
+	const candidate = insideReal
+		? relFromReal
+		: insideRaw
+			? relFromRaw
+			: fileNorm;
 	for (const regex of regexes) {
 		if (regex.test(candidate)) {
 			return true;
@@ -545,7 +601,6 @@ function firstWord(words) {
 //   write through an API
 // - `git apply` and `patch`
 // - `tar -x` and `unzip` targets
-// - symlinks
 // - GIT_CONFIG_* env vars
 // - package-run shortcuts (`npx <pkg>`, `pnpm dlx`, `bunx`)
 // - a script file or a package.json script run through `sh`, `node`,
@@ -553,7 +608,6 @@ function firstWord(words) {
 // - launchers not in WRAPPERS (`setsid`, `flock`)
 // - Debian binary names (`nc.openbsd`)
 // - `perl -i` and `awk` file writes
-// - the /private/tmp symlink on macOS
 // Upgrade: a shell parser package in the image.
 
 /**
@@ -832,11 +886,13 @@ function resolveTarget(raw, dirState) {
 	return { path: resolve(dirState.dir, target) };
 }
 
-/** True when the path leaves both the project directory and /tmp. */
+/** True when the resolved path leaves both the project directory and /tmp. */
 function isOutsideWorkspace(absPath) {
+	const realPath = resolveRealPath(absPath);
 	const outside = (rel) => rel.startsWith("..") || isAbsolute(rel);
 	return (
-		outside(relative(projectDir, absPath)) && outside(relative("/tmp", absPath))
+		outside(relative(realProjectDir, realPath)) &&
+		outside(relative(realTmpDir, realPath))
 	);
 }
 
@@ -852,12 +908,16 @@ function checkTarget(raw, dirState, pathPatterns, checkOutside) {
 	if (resolved.dev || !resolved.path) {
 		return;
 	}
+	const realPath = resolveRealPath(resolved.path);
 	for (const entry of pathPatterns) {
-		if (pathDenied(entry.pattern, resolved.path)) {
+		if (
+			pathDenied(entry.pattern, resolved.path) ||
+			pathDenied(entry.pattern, realPath)
+		) {
 			deny(`write target ${raw} matches ${entry.rule}`);
 		}
 	}
-	if (checkOutside && isOutsideWorkspace(resolved.path)) {
+	if (checkOutside && isOutsideWorkspace(realPath)) {
 		deny(`write outside the workspace: ${raw}`);
 	}
 	// A quoted or escaped space splits one token into names; `.env x` must
@@ -869,8 +929,12 @@ function checkTarget(raw, dirState, pathPatterns, checkOutside) {
 			if (resolvedPiece.path === undefined) {
 				continue;
 			}
+			const realPiece = resolveRealPath(resolvedPiece.path);
 			for (const entry of pathPatterns) {
-				if (pathDenied(entry.pattern, resolvedPiece.path)) {
+				if (
+					pathDenied(entry.pattern, resolvedPiece.path) ||
+					pathDenied(entry.pattern, realPiece)
+				) {
 					deny(`write target ${piece} matches ${entry.rule}`);
 				}
 			}
@@ -1114,12 +1178,16 @@ function checkFind(
 		if (resolved.dev || !resolved.path) {
 			return;
 		}
+		const realPath = resolveRealPath(resolved.path);
 		for (const entry of pathPatterns) {
-			if (pathDenied(entry.pattern, resolved.path)) {
+			if (
+				pathDenied(entry.pattern, resolved.path) ||
+				pathDenied(entry.pattern, realPath)
+			) {
 				deny(`write target ${raw} matches ${entry.rule}`);
 			}
 		}
-		if (relative("/tmp", resolved.path).startsWith("..")) {
+		if (relative(realTmpDir, realPath).startsWith("..")) {
 			deny(`find can delete protected files under ${raw}`);
 		}
 	};
@@ -1385,6 +1453,13 @@ function checkSegments(segments, dirState, bashRules, pathPatterns, depth) {
 		}
 		const base = first ? basename(first.word) : "";
 		if (first) {
+			// Also match Bash deny rules after shell keywords (e.g., `if pnpm build`).
+			const strippedCommand = checkWords.slice(first.index).join(" ");
+			for (const entry of bashRules) {
+				if (commandDenied(entry.pattern, strippedCommand)) {
+					deny(`Bash command ${seg.text} matches ${entry.rule}`);
+				}
+			}
 			checkFirstWord(
 				checkWords,
 				first,
@@ -1488,16 +1563,22 @@ function checkBash(command, dirState, bashRules, pathPatterns, depth) {
 function main() {
 	const raw = readStdin();
 	if (!raw.trim()) {
-		return;
+		// Fail closed: an empty payload cannot be verified safely.
+		process.stderr.write("wandit pre-tool-use: empty tool input\n");
+		process.exit(2);
 	}
 
 	let input;
 	try {
 		input = JSON.parse(raw);
 	} catch {
-		// Malformed input cannot be checked. Warn but do not block the call.
+		// Fail closed: malformed input cannot be checked.
 		process.stderr.write("wandit pre-tool-use: could not parse tool input\n");
-		return;
+		process.exit(2);
+	}
+	if (typeof input !== "object" || input === null || Array.isArray(input)) {
+		process.stderr.write("wandit pre-tool-use: invalid tool input\n");
+		process.exit(2);
 	}
 
 	const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
@@ -1548,19 +1629,24 @@ function main() {
 	}
 
 	if (PATH_WRITE_TOOLS.has(toolName) && filePath) {
-		for (const entry of pathPatterns) {
-			if (pathDenied(entry.pattern, filePath)) {
-				deny(`${toolName} ${filePath} matches ${entry.rule}`);
-			}
-		}
 		// Writes stay inside the project or /tmp. ~ and $HOME expand like
 		// the shell; a literal `$` in a name is a route file, not a
-		// variable.
+		// variable. Resolve symlinks before deny and workspace checks.
 		const expanded = expandHome(filePath);
 		const absolute = isAbsolute(expanded)
 			? normalize(expanded)
 			: resolve(cwd, expanded);
-		if (isOutsideWorkspace(absolute)) {
+		const realAbsolute = resolveRealPath(absolute);
+		for (const entry of pathPatterns) {
+			if (
+				pathDenied(entry.pattern, filePath) ||
+				pathDenied(entry.pattern, absolute) ||
+				pathDenied(entry.pattern, realAbsolute)
+			) {
+				deny(`${toolName} ${filePath} matches ${entry.rule}`);
+			}
+		}
+		if (isOutsideWorkspace(realAbsolute)) {
 			deny(`write outside the workspace: ${filePath}`);
 		}
 	}

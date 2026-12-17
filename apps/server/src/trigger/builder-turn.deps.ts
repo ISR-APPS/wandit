@@ -1,13 +1,21 @@
 /**
  * Builds the real `BuilderTurnDeps`: the repositories on a fresh pool, the
- * sandbox provider, the harness, the host tools, metering, and the Redis
- * clients. The `builder-turn` task imports this file lazily for one turn;
- * the harness host builds it once for all its turns. `close` ends every client.
+ * sandbox provider, the harness, the host tools, metering, the thumbnail
+ * scheduler, security scan reads/writes, and one shared Redis client.
+ * `builder-turn.task.ts` and `harness-host/main.ts` call it; `close` ends every client.
  */
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { cachedWebPageSchema } from "@wandit/contracts";
 import { createDb } from "@wandit/db";
 import { env } from "@wandit/env/server";
+import { getErrorMessage } from "@wandit/observability/error";
 import { Sentry } from "@wandit/observability/node";
+import Redis from "ioredis";
+import { z } from "zod";
 
+import { fetchPublicBytes } from "../infrastructure/http/public-fetch";
+import { createRedisConnectionOptions } from "../infrastructure/redis/redis-connection";
 import {
 	contentTypeFor,
 	getObjectBytes,
@@ -16,11 +24,25 @@ import {
 } from "../infrastructure/storage/r2";
 import { createBuilderHarness } from "../modules/app-builder/application/harness/builder-harness.factory";
 import { BuilderHostToolRegistry } from "../modules/app-builder/application/host-tools/builder-host-tool-registry";
+import { AdvisorsService } from "../modules/app-builder/application/services/advisors.service";
 import { AuditEventsService } from "../modules/app-builder/application/services/audit-events.service";
+import { BackendSecretsService } from "../modules/app-builder/application/services/backend-secrets.service";
 import { mintLlmProxyToken } from "../modules/app-builder/application/services/llm-proxy-token.service";
 import { ProjectSecretsService } from "../modules/app-builder/application/services/project-secrets.service";
 import { TurnPromoter } from "../modules/app-builder/application/services/turn-promotion";
 import type { BuilderHarness } from "../modules/app-builder/domain/ports/builder-harness";
+import type { SandboxFile } from "../modules/app-builder/domain/ports/sandbox-provider";
+import type { TurnLock } from "../modules/app-builder/domain/ports/turn-lock";
+import type {
+	CaptureSitePage,
+	FetchWebPage,
+	WebPage,
+} from "../modules/app-builder/domain/ports/web-pages";
+import { searchExa } from "../modules/app-builder/infrastructure/exa/exa-search.client";
+import {
+	captureWithFirecrawl,
+	fetchPageWithFirecrawl,
+} from "../modules/app-builder/infrastructure/firecrawl/firecrawl.client";
 import { CodeStorageGitStore } from "../modules/app-builder/infrastructure/git/code-storage.git-store";
 import { CodeStorageRepoRestorer } from "../modules/app-builder/infrastructure/git/code-storage-repo-restorer";
 import { commitTurnUnlessClean } from "../modules/app-builder/infrastructure/git/commit-turn";
@@ -30,14 +52,21 @@ import { AppCommitsRepository } from "../modules/app-builder/infrastructure/pers
 import { AuditEventsRepository } from "../modules/app-builder/infrastructure/persistence/audit-events.repository";
 import { BuilderSessionsRepository } from "../modules/app-builder/infrastructure/persistence/builder-sessions.repository";
 import { BuilderTurnsRepository } from "../modules/app-builder/infrastructure/persistence/builder-turns.repository";
+import { DesktopMigrationsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-migrations.repository";
 import { LlmProxyRequestsRepository } from "../modules/app-builder/infrastructure/persistence/llm-proxy-requests.repository";
 import { ProjectCostCapsRepository } from "../modules/app-builder/infrastructure/persistence/project-cost-caps.repository";
+import { ProjectGithubLinksRepository } from "../modules/app-builder/infrastructure/persistence/project-github-links.repository";
 import { ProjectNetworkHostsRepository } from "../modules/app-builder/infrastructure/persistence/project-network-hosts.repository";
 import { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import { SandboxSessionsRepository } from "../modules/app-builder/infrastructure/persistence/sandbox-sessions.repository";
+import { SecurityScansRepository } from "../modules/app-builder/infrastructure/persistence/security-scans.repository";
 import { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
 import { LlmSpendCounters } from "../modules/app-builder/infrastructure/redis/llm-spend-counters";
-import { RedisTurnLock } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
+import { turnLockRedis } from "../modules/app-builder/infrastructure/redis/redis-turn-lock";
+import {
+	WEB_PAGE_CACHE_TTL_SEC,
+	webPageCacheKeyOf,
+} from "../modules/app-builder/infrastructure/redis/redis-web-page-cache";
 import { llmProxyBaseUrl } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
 import {
 	ArchiveTemplateInit,
@@ -45,13 +74,13 @@ import {
 } from "../modules/app-builder/infrastructure/sandbox/template-init";
 import { VercelSandboxProvider } from "../modules/app-builder/infrastructure/sandbox/vercel-sandbox.provider";
 import { SupabaseManagementClient } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
-import { RedisSupabaseRateLimiter } from "../modules/app-builder/infrastructure/supabase/supabase-rate-limiter";
+import type { SupabaseRateLimiter } from "../modules/app-builder/infrastructure/supabase/supabase-rate-limiter";
+import { TriggerGithubSyncScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-github-sync-scheduler";
+import { TriggerThumbnailCaptureScheduler } from "../modules/app-builder/infrastructure/trigger/trigger-thumbnail-capture-scheduler";
 import { TriggerTurnTaskStarter } from "../modules/app-builder/infrastructure/trigger/trigger-turn-task-starter";
-import { resolveBillingPlan } from "../modules/billing/application/services/resolve-billing-plan";
-import { SubscriptionsRepository } from "../modules/billing/infrastructure/persistence/subscriptions.repository";
-import { CreditsService } from "../modules/credits/application/services/credits.service";
+import { PaidOwnerRepository } from "../modules/billing/infrastructure/persistence/paid-owner.repository";
+import { StarterPassesRepository } from "../modules/billing/infrastructure/persistence/starter-passes.repository";
 import { subjectPayer } from "../modules/credits/domain/credit-owner";
-import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
 import { ChatsRepository } from "../modules/generation/infrastructure/persistence/chats.repository";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
 import { ProductSettingsService } from "../modules/settings/application/services/product-settings.service";
@@ -69,6 +98,35 @@ import { createTriggerMetering } from "./metering.runtime";
 const BUILDER_IMAGE_MODEL = "openai/gpt-image-2.5-flare";
 // GPT Image 2.5 Sunburst is the precise edit model, for a call with the user's photos.
 const BUILDER_IMAGE_EDIT_MODEL = "openai/gpt-image-2.5-sunburst";
+
+// The vendored Cloudflare skill of a security scan. trigger.config.ts copies
+// it into the worker image; the harness host reads the repo checkout.
+const SECURITY_AUDIT_SKILL_DIR = join(
+	TEMPLATE_ARCHIVE_DIR,
+	"skills",
+	"security-audit",
+);
+
+// Cache: the skill files never change while the process runs, and the harness
+// host serves many scans. A failed read clears it, so the next scan reads again.
+let securityAuditSkillFiles: Promise<SandboxFile[]> | null = null;
+
+/** The skill files, read once per process; each `path` is a file name in the folder. */
+function readSecurityAuditSkill(): Promise<SandboxFile[]> {
+	securityAuditSkillFiles ??= (async () => {
+		const names = await readdir(SECURITY_AUDIT_SKILL_DIR);
+		return Promise.all(
+			names.map(async (name) => ({
+				content: await readFile(join(SECURITY_AUDIT_SKILL_DIR, name)),
+				path: name,
+			})),
+		);
+	})().catch((error: unknown) => {
+		securityAuditSkillFiles = null;
+		throw error;
+	});
+	return securityAuditSkillFiles;
+}
 
 /**
  * The deps without the event writer, plus the close of every client they
@@ -91,6 +149,117 @@ export type BuilderTurnDepsOptions = {
 	poolSize?: number;
 };
 
+// Shared Redis command limits: match RedisTurnLock, LlmSpendCounters, and RedisWebPageCache.
+const SHARED_REDIS_COMMAND_TIMEOUT_MS = 8_000;
+const SHARED_REDIS_MAX_RETRIES_PER_REQUEST = 2;
+// Fixed one-minute window for Supabase Management API buckets.
+const SUPABASE_RATE_WINDOW_MS = 60_000;
+// Lua: increment bucket and set 60 s TTL on first hit; return PTTL when over limit, else 0.
+const SUPABASE_RATE_TAKE_SCRIPT = `
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+if count > tonumber(ARGV[2]) then
+	return redis.call("PTTL", KEYS[1])
+end
+return 0
+`;
+
+/** Builds a `TurnLock` backed by the run's shared Redis client without owning its lifecycle. */
+function createSharedTurnLock(redis: Redis): TurnLock {
+	return {
+		async acquire(projectId, turnId, ttlMs) {
+			const result = await redis.set(
+				turnLockRedis.key(projectId),
+				turnId,
+				"PX",
+				ttlMs,
+				"NX",
+			);
+			return result === "OK";
+		},
+		async refresh(projectId, turnId, ttlMs) {
+			const result = await redis.eval(
+				turnLockRedis.refreshScript,
+				1,
+				turnLockRedis.key(projectId),
+				turnId,
+				ttlMs,
+			);
+			return result === 1;
+		},
+		async release(projectId, turnId) {
+			const result = await redis.eval(
+				turnLockRedis.releaseScript,
+				1,
+				turnLockRedis.key(projectId),
+				turnId,
+			);
+			return result === 1;
+		},
+		holder(projectId) {
+			return redis.get(turnLockRedis.key(projectId));
+		},
+	};
+}
+
+/** Builds a `SupabaseRateLimiter` backed by the run's shared Redis client. */
+function createSharedSupabaseRateLimiter(redis: Redis): SupabaseRateLimiter {
+	return {
+		async take(bucket, limitPerMinute) {
+			const result = await redis.eval(
+				SUPABASE_RATE_TAKE_SCRIPT,
+				1,
+				bucket,
+				String(SUPABASE_RATE_WINDOW_MS),
+				String(limitPerMinute),
+			);
+			return z.number().parse(result);
+		},
+	};
+}
+
+/** Builds a `web_fetch` page cache backed by the run's shared Redis client. */
+function createSharedWebPageCache(
+	redis: Redis,
+	logger: Pick<Console, "warn">,
+): {
+	get: (url: string) => Promise<WebPage | null>;
+	set: (url: string, page: WebPage) => Promise<void>;
+} {
+	return {
+		async get(url) {
+			try {
+				const value = await redis.get(webPageCacheKeyOf(url));
+				return value === null
+					? null
+					: cachedWebPageSchema.parse(JSON.parse(value));
+			} catch (error) {
+				// The tool reads the page from the provider instead. The message holds no page address.
+				logger.warn("web-page-cache.get-failed", {
+					message: getErrorMessage(error),
+				});
+				return null;
+			}
+		},
+		async set(url, page) {
+			try {
+				await redis.set(
+					webPageCacheKeyOf(url),
+					JSON.stringify(page),
+					"EX",
+					WEB_PAGE_CACHE_TTL_SEC,
+				);
+			} catch (error) {
+				logger.warn("web-page-cache.set-failed", {
+					message: getErrorMessage(error),
+				});
+			}
+		},
+	};
+}
+
 /** The real dependencies; `logger` is the log sink of the calling process. */
 export async function createBuilderTurnDeps(
 	logger: BuilderTurnLogger,
@@ -102,21 +271,67 @@ export async function createBuilderTurnDeps(
 		idleTimeoutMillis: 10_000,
 		max: options.poolSize ?? 1,
 	});
-	const turnLock = new RedisTurnLock();
-	const counters = new LlmSpendCounters();
+	// One Redis connection serves lock, spend counters, rate limiter, and page cache for the run.
+	const sharedRedis = new Redis(
+		createRedisConnectionOptions(env.REDIS_URL, {
+			commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
+			lazyConnect: true,
+			maxRetriesPerRequest: SHARED_REDIS_MAX_RETRIES_PER_REQUEST,
+		}),
+	);
+	sharedRedis.on("error", (error: unknown) => {
+		logger.warn("builder-turn.redis-error", {
+			message: getErrorMessage(error),
+		});
+	});
+	const turnLock = createSharedTurnLock(sharedRedis);
+	const counters = new LlmSpendCounters(sharedRedis);
 	const supabaseToken = env.SUPABASE_PLATFORM_TOKEN;
 	const supabaseOrganizationSlug = env.SUPABASE_PLATFORM_ORG_ID;
 	// Without the platform env no client exists, and every backend tool
 	// answers `failed` "SUPABASE_PLATFORM_TOKEN is not set".
 	const supabaseRateLimiter =
 		supabaseToken && supabaseOrganizationSlug
-			? new RedisSupabaseRateLimiter()
+			? createSharedSupabaseRateLimiter(sharedRedis)
 			: null;
+	// Without the Exa key the turns get no `web_search` tool and no other search.
+	const exaApiKey = env.EXA_API_KEY;
+	// Without the Firecrawl key the turns get no `web_fetch`, `capture_site`, or `compare_clone` tool.
+	const firecrawlApiKey = env.FIRECRAWL_API_KEY;
+	const webPages =
+		firecrawlApiKey === undefined
+			? undefined
+			: {
+					captureSitePage: ((request, abortSignal) =>
+						captureWithFirecrawl(
+							firecrawlApiKey,
+							request,
+							abortSignal,
+						)) satisfies CaptureSitePage,
+					fetchPublicFile: fetchPublicBytes,
+					fetchWebPage: ((url, abortSignal) =>
+						fetchPageWithFirecrawl(
+							firecrawlApiKey,
+							url,
+							abortSignal,
+						)) satisfies FetchWebPage,
+					pageCache: createSharedWebPageCache(sharedRedis, logger),
+				};
+	let closed = false;
 	const close = async () => {
-		// Each holds a Redis client; close them next to the pool (A6).
-		await counters.onModuleDestroy();
-		await turnLock.onModuleDestroy();
-		await supabaseRateLimiter?.onModuleDestroy();
+		if (closed) {
+			return;
+		}
+		closed = true;
+		// Quit the single shared Redis client once, then always end the Postgres pool.
+		try {
+			await sharedRedis.quit();
+		} catch (error) {
+			logger.warn("builder-turn.redis-quit-failed", {
+				message: getErrorMessage(error),
+			});
+			sharedRedis.disconnect();
+		}
 		await db.$client.end();
 	};
 	try {
@@ -139,11 +354,9 @@ export async function createBuilderTurnDeps(
 			new ArchiveTemplateInit(TEMPLATE_ARCHIVE_DIR),
 		);
 		const chats = new ChatsRepository(db);
-		const subscriptions = new SubscriptionsRepository(db);
 		const metering = createTriggerMetering(db);
-		const credits = new CreditsService(new CreditsRepository(db));
 		const settings = new ProductSettingsService(
-			new ProductSettingsRepository(db),
+			new ProductSettingsRepository(db, new StarterPassesRepository(db)),
 		);
 		const promoter = new TurnPromoter(
 			turns,
@@ -153,6 +366,9 @@ export async function createBuilderTurnDeps(
 		const backends = new AppBackendsRepository(db);
 		const audit = new AuditEventsRepository(db);
 		const secretsRepo = new ProjectSecretsRepository(db);
+		const securityScans = new SecurityScansRepository(db);
+		// The process logger: the Trigger Sentry client drops `Sentry.logger` lines.
+		const thumbnails = new TriggerThumbnailCaptureScheduler(logger);
 		const supabase =
 			supabaseToken && supabaseOrganizationSlug && supabaseRateLimiter
 				? new SupabaseManagementClient({
@@ -172,6 +388,13 @@ export async function createBuilderTurnDeps(
 					})
 				: null;
 
+		const secretsService = new ProjectSecretsService(
+			secretsRepo,
+			new ProjectsRepository(db),
+			audit,
+			env,
+		);
+
 		const deps: Omit<BuilderTurnDeps, "writer"> = {
 			// The Trigger Sentry client has no `enableLogs`, so `Sentry.logger`
 			// drops lines. The process log keeps a failed audit write.
@@ -184,6 +407,11 @@ export async function createBuilderTurnDeps(
 			commit: commitTurnUnlessClean,
 			commitDeps: {
 				appCommits: new AppCommitsRepository(db),
+				// The process logger: the Trigger Sentry client drops `Sentry.logger` lines.
+				githubSync: new TriggerGithubSyncScheduler(
+					new ProjectGithubLinksRepository(db),
+					logger,
+				),
 				gitStore,
 				putPatch: (key, text) => putSiteFile(key, text, contentTypeFor(key)),
 			},
@@ -193,19 +421,22 @@ export async function createBuilderTurnDeps(
 				audit,
 				backends,
 				client: supabase,
+				desktopMigrations: new DesktopMigrationsRepository(db),
 				imageEditModel: BUILDER_IMAGE_EDIT_MODEL,
 				imageModel: BUILDER_IMAGE_MODEL,
 				logger,
 				metering,
 				networkHosts: new ProjectNetworkHostsRepository(db),
 				now: () => new Date(),
-				secrets: new ProjectSecretsService(
-					secretsRepo,
-					new ProjectsRepository(db),
-					audit,
-					env,
-				),
+				...(exaApiKey === undefined
+					? {}
+					: {
+							searchWeb: (request, abortSignal) =>
+								searchExa(exaApiKey, request, abortSignal),
+						}),
+				secrets: secretsService,
 				secretsRepo,
+				...(webPages === undefined ? {} : { webPages }),
 			}),
 			insertAssistantMessage: (input) =>
 				chats.insertTurnAssistantMessage(input),
@@ -226,24 +457,88 @@ export async function createBuilderTurnDeps(
 			// public URL. Local dev sets a tunnel; deployed APIs are public.
 			proxyBaseUrl: llmProxyBaseUrl(),
 			proxyRows: new LlmProxyRequestsRepository(db),
-			// Holds are added back and checkpoint debits are not, so the
-			// number falls as the turn's checkpoints land (D5).
-			readBalance: async (subject) =>
-				(await credits.getSettledBalance(subjectPayer(subject))).settledBalance,
+			// The Trigger task binds its run cost; the harness host has no price per run.
+			readComputeUsdMicros: null,
+			// Starter-only pools lose Exa/Firecrawl web tools to stop credit arbitrage.
+			readIsPaidOwner: (subject) =>
+				new PaidOwnerRepository(db).isPaidOwner(subjectPayer(subject)),
 			// `ProductSettingsService.get` caches 30 s; the tick reads it.
 			readV2Enabled: async () => (await settings.get()).v2BuilderEnabled,
+			readDisabledModels: async () => (await settings.get()).v2DisabledModels,
 			// Any URL under R2_PUBLIC_BASE_URL gives a key. TurnsService.create
 			// checks the upload owner first.
 			readUpload: async (url) => {
 				const key = publicAssetKeyFromUrl(url);
 				return key === null ? null : getObjectBytes(key);
 			},
-			resolvePlan: (subject) => resolveBillingPlan(subscriptions, subject),
 			sandboxSessions,
 			sandboxes,
+			securityScan: {
+				insert: (scan) => securityScans.insert(scan),
+				markFindingsFixed: (markInput) =>
+					securityScans.markFindingsFixed(markInput),
+				readAdvisors:
+					supabase === null
+						? null
+						: (backend) => new AdvisorsService(supabase).runSecurity(backend),
+				readSkillFiles: readSecurityAuditSkill,
+			},
+			scheduleThumbnail: (projectId, commitSha) =>
+				thumbnails.schedule(projectId, commitSha),
 			sessions: new BuilderSessionsRepository(db),
+			syncUserSecret: async ({
+				actorUserId,
+				backend,
+				name,
+				organizationId,
+				projectId,
+			}) => {
+				// Security: verify the encrypted row exists server-side; never expose plaintext.
+				const exists =
+					(await secretsService.readValue(projectId, name)) !== null;
+				if (!exists) {
+					return { exists: false, synced: false };
+				}
+				if (
+					backend === null ||
+					backend.status !== "active" ||
+					backend.ref === null ||
+					supabase === null
+				) {
+					return { exists: true, synced: false };
+				}
+				try {
+					const pushed = await new BackendSecretsService({
+						client: supabase,
+						now: () => new Date(),
+						secrets: secretsService,
+						secretsRepo,
+					}).push({ projectId, ref: backend.ref }, name);
+					if (pushed === "synced") {
+						await audit.insert({
+							action: "secret.synced",
+							actorUserId,
+							metadata: { name, source: "request_secret" },
+							organizationId,
+							projectId,
+							targetId: backend.id,
+							targetType: "app_backend",
+						});
+						return { exists: true, synced: true };
+					}
+					return { exists: true, synced: false };
+				} catch (error) {
+					// A push failure keeps the secret stored in project_secrets; the agent can call set_secret later.
+					logger.warn("builder-turn.secret-sync-failed", {
+						message: getErrorMessage(error),
+						name,
+						projectId,
+					});
+					return { exists: true, synced: false };
+				}
+			},
 			turns,
-			// The service already converts AI_USD_PER_CREDIT at build.
+			// The service holds the anchor constant.
 			usdMicrosPerCredit: metering.usdMicrosPerCredit,
 			versions: new AppCommitsRepository(db),
 		};

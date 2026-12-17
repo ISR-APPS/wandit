@@ -8,8 +8,10 @@ function projectRow(
 	logoUrl: string | null = null,
 ): ProjectQueryRow {
 	return {
+		access: null,
 		activeSlug: null,
 		createdAt: new Date("2026-07-31T08:00:00.000Z"),
+		desktopEngine: null,
 		engine: "v1_page",
 		framework: null,
 		hideWanditBadge: false,
@@ -22,6 +24,7 @@ function projectRow(
 		pendingDeploymentCount: 0,
 		previewImageUrl,
 		prompt: "Build a landing page",
+		starterTemplateId: null,
 		targetPlatform: null,
 		templateVersion: null,
 		tiktokPixelId: null,

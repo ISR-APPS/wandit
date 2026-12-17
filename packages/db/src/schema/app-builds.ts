@@ -36,6 +36,7 @@ export const appBuildStatus = pgEnum("app_build_status", [
 	"failed",
 ]);
 
+/** Stores each V2 web app publish or rollback attempt. Enforces one live build per project. */
 export const appBuilds = pgTable(
 	"app_builds",
 	{
@@ -63,6 +64,9 @@ export const appBuilds = pgTable(
 		sourceBuildId: uuid("source_build_id").references(
 			(): AnyPgColumn => appBuilds.id,
 		),
+		// Optional subdomain prefix the user requests for this publish attempt.
+		// Null keeps the live slug or derives a free slug from the project name.
+		requestedSlug: text("requested_slug"),
 		// Machine failure code, one of `appBuildErrorCodes` in packages/contracts.
 		errorCode: text("error_code"),
 		// English failure detail for support; the API does not send it. Never
@@ -82,6 +86,10 @@ export const appBuilds = pgTable(
 		// Total bytes of the build output. The task refuses more than 100 MB,
 		// so an integer holds it.
 		bytes: integer("bytes"),
+		// Gzip size in bytes of the stored output in R2
+		// (published/<project>/builds/<id>.json.gz). Null on a rollback row and
+		// after the prune deleted the object.
+		storedBytes: integer("stored_bytes"),
 		// Trigger.dev run id of the `publish-app` task.
 		triggerRunId: text("trigger_run_id"),
 		// Client key of the create request. A retried request with the same

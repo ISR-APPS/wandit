@@ -1,3 +1,8 @@
+/**
+ * Maps Drizzle feedback rows and activity rows into Admin API contracts.
+ * `FeedbackAdminService` calls these mappers for list and detail endpoints.
+ * Derives titles via `feedbackTitle` and normalizes reporter plan values.
+ */
 import {
 	type AdminFeedbackActivity,
 	type AdminFeedbackDetail,
@@ -38,6 +43,8 @@ export function mapAdminFeedbackSummary(
 		},
 		context: {
 			chatId: row.chatId,
+			messageId: row.messageId,
+			turnId: row.turnId,
 			authSessionId: row.authSessionId,
 			pageUrl: row.pageUrl,
 			replayUrl: row.replayUrl,

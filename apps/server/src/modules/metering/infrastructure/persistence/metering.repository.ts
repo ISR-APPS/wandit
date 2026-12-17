@@ -30,6 +30,7 @@ import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
+import type { AppAiUsageSummary } from "../../domain/metering";
 import type {
 	AiProviderCallEvidence,
 	ProviderCallEvidenceCost,
@@ -127,6 +128,27 @@ export class MeteringRepository {
 			.limit(1);
 
 		return row ?? null;
+	}
+
+	/**
+	 * The final charge in cc of each event that exists for `idempotencyKeys`.
+	 * The hosting meter reads it to skip a billed day. A key with no event is not in the result.
+	 */
+	async findChargesByKeys(
+		idempotencyKeys: readonly string[],
+	): Promise<{ idempotencyKey: string; finalCredits: number | null }[]> {
+		if (idempotencyKeys.length === 0) {
+			return [];
+		}
+
+		// LIMIT: one IN list, at most 65,535 keys. Upgrade: chunks of 10,000.
+		return this.db
+			.select({
+				finalCredits: aiUsageEvents.finalCredits,
+				idempotencyKey: aiUsageEvents.idempotencyKey,
+			})
+			.from(aiUsageEvents)
+			.where(inArray(aiUsageEvents.idempotencyKey, [...idempotencyKeys]));
 	}
 
 	async insertEvent(
@@ -626,8 +648,9 @@ export class MeteringRepository {
 	}
 
 	/**
-	 * The project's agent-session spend since `monthStartUtc`, in cc. A reserved
-	 * hold counts at its reserve so a running turn cannot sneak under the cap.
+	 * The project's builder spend since `monthStartUtc`, in cc: the turns and the tool charges under them.
+	 * A reserved hold counts at its reserve so a running turn cannot sneak under the cap.
+	 * An app_ai_gateway row has no parent, so it stays out.
 	 */
 	async monthlySpendCredits(
 		projectId: string,
@@ -640,7 +663,7 @@ export class MeteringRepository {
 			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
 			from ai_usage_events
 			where project_id = ${projectId}
-				and operation = ${"agent_session"}
+				and (operation = ${"agent_session"} or parent_event_id is not null)
 				and created_at >= ${monthStartUtc}
 				and status <> ${"refunded"}
 		`);
@@ -650,6 +673,236 @@ export class MeteringRepository {
 		return total === null || total === undefined
 			? 0
 			: Math.round(Number(total));
+	}
+
+	/**
+	 * The tool charges under the hold `parentEventId` of the project, in cc. An open child
+	 * counts at its reserve, a refund counts 0. The builder-turn pulse adds it to the LLM spend.
+	 */
+	async childSpendCredits(
+		projectId: string,
+		parentEventId: string,
+		client: MeteringDbClient = this.db,
+	): Promise<number> {
+		// LIMIT: direct children only. An image or video under a connector child of the turn is not counted,
+		// but monthlySpendCredits counts it. No V2 caller reserves a connector under a turn today.
+		// Upgrade: also sum the rows whose parent is a child of parentEventId.
+		// The partial index ai_usage_events_parentEventId_idx serves the parent filter.
+		const result = await client.execute<{
+			total: number | string | null;
+		}>(sql`
+			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
+			from ai_usage_events
+			where parent_event_id = ${parentEventId}
+				and project_id = ${projectId}
+				and status <> ${"refunded"}
+		`);
+
+		// Postgres answers a bigint sum as a string.
+		return Math.round(Number(result.rows[0]?.total ?? 0));
+	}
+
+	/**
+	 * Raises the live spend of a reserved hold to `liveSpendCredits` cc and returns the row.
+	 * MeteringService.reportLiveSpend calls it. Null when the event is not reserved: a closed hold writes nothing.
+	 */
+	async reportLiveSpend(
+		eventId: string,
+		liveSpendCredits: number,
+		client: MeteringDbClient = this.db,
+	): Promise<AiUsageEventRow | null> {
+		const [updated] = await client
+			.update(aiUsageEvents)
+			// The Redis spend counter of a run can read 0 after a fault, so the stored value never goes down.
+			.set({
+				liveSpendCredits: sql`greatest(coalesce(${aiUsageEvents.liveSpendCredits}, 0), ${liveSpendCredits})`,
+			})
+			.where(
+				and(
+					eq(aiUsageEvents.id, eventId),
+					eq(aiUsageEvents.status, "reserved"),
+				),
+			)
+			.returning();
+
+		return updated ?? null;
+	}
+
+	/**
+	 * The spend of one project on one operation since `sinceUtc`, in cc. A
+	 * reserved hold counts at its reserve, a refund counts 0. The project
+	 * spend cap of MeteringService.reserveWithReplay reads it under the payer lock.
+	 */
+	async operationSpendCredits(
+		projectId: string,
+		operation: AiUsageEventRow["operation"],
+		sinceUtc: Date,
+		client: MeteringDbClient = this.db,
+	): Promise<number> {
+		const result = await client.execute<{
+			total: number | string | null;
+		}>(sql`
+			select coalesce(sum(coalesce(final_credits, reserved_credits)), 0) as total
+			from ai_usage_events
+			where project_id = ${projectId}
+				and operation = ${operation}
+				and created_at >= ${sinceUtc}
+				and status <> ${"refunded"}
+		`);
+
+		// Postgres answers a bigint sum as a string.
+		return Math.round(Number(result.rows[0]?.total ?? 0));
+	}
+
+	/**
+	 * Billed `operation` events of the project since `monthStartUtc`: their
+	 * credit sum in cc and their count. Settled, reconciled, and
+	 * reconcile_failed rows with a final charge count: each one holds a
+	 * settle debit. An open hold or a refund is no bill. The AI panel reads it.
+	 */
+	async monthlyBilledUsage(
+		projectId: string,
+		operation: AiUsageEventRow["operation"],
+		monthStartUtc: Date,
+	): Promise<{ credits: number; requests: number }> {
+		const result = await this.db.execute<{
+			credits: number | string | null;
+			requests: number | string | null;
+		}>(sql`
+			select coalesce(sum(final_credits), 0) as credits, count(*) as requests
+			from ai_usage_events
+			where project_id = ${projectId}
+				and operation = ${operation}
+				and created_at >= ${monthStartUtc}
+				and status in ('settled', 'reconciled', 'reconcile_failed')
+				and final_credits is not null
+		`);
+
+		// Postgres answers a bigint sum and count as strings.
+		const row = result.rows[0];
+		return {
+			credits: Math.round(Number(row?.credits ?? 0)),
+			requests: Number(row?.requests ?? 0),
+		};
+	}
+
+	/**
+	 * Billed usage summary for one project's `operation`: today, yesterday,
+	 * this month, all time, last activity, daily buckets, and monthly breakdown
+	 * by model. Settled, reconciled, and reconcile_failed rows with a final
+	 * charge count. The AI panel reads it.
+	 */
+	async appAiUsageSummary(
+		projectId: string,
+		operation: AiUsageEventRow["operation"],
+		windows: {
+			/** UTC start of today. */
+			dayStartUtc: Date;
+			/** UTC start of yesterday. */
+			yesterdayStartUtc: Date;
+			/** UTC start of the current month. */
+			monthStartUtc: Date;
+			/** Earliest UTC day included in the daily history series. */
+			historyStartUtc: Date;
+		},
+	): Promise<AppAiUsageSummary> {
+		const [totalsResult, dailyResult, modelResult] = await Promise.all([
+			this.db.execute<{
+				today_credits: number | string | null;
+				today_requests: number | string | null;
+				yesterday_credits: number | string | null;
+				month_credits: number | string | null;
+				month_requests: number | string | null;
+				all_time_credits: number | string | null;
+				all_time_requests: number | string | null;
+				last_used_at: Date | string | null;
+			}>(sql`
+				select
+					coalesce(sum(final_credits) filter (where created_at >= ${windows.dayStartUtc}), 0) as today_credits,
+					count(*) filter (where created_at >= ${windows.dayStartUtc}) as today_requests,
+					coalesce(sum(final_credits) filter (where created_at >= ${windows.yesterdayStartUtc} and created_at < ${windows.dayStartUtc}), 0) as yesterday_credits,
+					coalesce(sum(final_credits) filter (where created_at >= ${windows.monthStartUtc}), 0) as month_credits,
+					count(*) filter (where created_at >= ${windows.monthStartUtc}) as month_requests,
+					coalesce(sum(final_credits), 0) as all_time_credits,
+					count(*) as all_time_requests,
+					max(created_at) as last_used_at
+				from ai_usage_events
+				where project_id = ${projectId}
+					and operation = ${operation}
+					and status in ('settled', 'reconciled', 'reconcile_failed')
+					and final_credits is not null
+			`),
+			this.db.execute<{
+				day: string;
+				credits: number | string | null;
+				requests: number | string | null;
+			}>(sql`
+				select
+					to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day,
+					coalesce(sum(final_credits), 0) as credits,
+					count(*) as requests
+				from ai_usage_events
+				where project_id = ${projectId}
+					and operation = ${operation}
+					and created_at >= ${windows.historyStartUtc}
+					and status in ('settled', 'reconciled', 'reconcile_failed')
+					and final_credits is not null
+				group by 1
+				order by 1 asc
+			`),
+			this.db.execute<{
+				model: string;
+				today_credits: number | string | null;
+				month_credits: number | string | null;
+				requests: number | string | null;
+			}>(sql`
+				select
+					model,
+					coalesce(sum(final_credits) filter (where created_at >= ${windows.dayStartUtc}), 0) as today_credits,
+					coalesce(sum(final_credits), 0) as month_credits,
+					count(*) as requests
+				from ai_usage_events
+				where project_id = ${projectId}
+					and operation = ${operation}
+					and created_at >= ${windows.monthStartUtc}
+					and status in ('settled', 'reconciled', 'reconcile_failed')
+					and final_credits is not null
+					and model is not null
+				group by model
+				order by month_credits desc, requests desc
+			`),
+		]);
+
+		const totals = totalsResult.rows[0];
+		const rawLastUsed = totals?.last_used_at ?? null;
+		const lastUsedAt =
+			rawLastUsed === null
+				? null
+				: rawLastUsed instanceof Date
+					? rawLastUsed
+					: new Date(rawLastUsed);
+
+		return {
+			allTimeCredits: Math.round(Number(totals?.all_time_credits ?? 0)),
+			allTimeRequests: Number(totals?.all_time_requests ?? 0),
+			dailyUsage: dailyResult.rows.map((row) => ({
+				credits: Math.round(Number(row.credits ?? 0)),
+				date: row.day,
+				requests: Number(row.requests ?? 0),
+			})),
+			lastUsedAt,
+			modelUsage: modelResult.rows.map((row) => ({
+				model: row.model,
+				monthCredits: Math.round(Number(row.month_credits ?? 0)),
+				requests: Number(row.requests ?? 0),
+				todayCredits: Math.round(Number(row.today_credits ?? 0)),
+			})),
+			monthCredits: Math.round(Number(totals?.month_credits ?? 0)),
+			monthRequests: Number(totals?.month_requests ?? 0),
+			todayCredits: Math.round(Number(totals?.today_credits ?? 0)),
+			todayRequests: Number(totals?.today_requests ?? 0),
+			yesterdayCredits: Math.round(Number(totals?.yesterday_credits ?? 0)),
+		};
 	}
 
 	/** Reserved (still-open) holds of one operation owned by one acting user. */
@@ -720,6 +973,8 @@ export class MeteringRepository {
 	 * Settled events with NO generation refs at all — invisible to
 	 * listUnreconciledSettled's EXISTS clause. reconcile() finalizes them from
 	 * the settlement evidence once they are old enough for late capture to win.
+	 * agent_session events have no refs. reconcile-agent-sessions reprices them
+	 * from llm_proxy_requests, so this sweep skips them.
 	 */
 	listSettledWithoutRefs(
 		createdBefore: Date,
@@ -732,6 +987,7 @@ export class MeteringRepository {
 			.where(
 				and(
 					eq(aiUsageEvents.status, "settled"),
+					ne(aiUsageEvents.operation, "agent_session"),
 					lt(aiUsageEvents.createdAt, createdBefore),
 					sql<boolean>`not exists (
 						select 1

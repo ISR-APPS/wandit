@@ -2,6 +2,8 @@ import type { AuthUser } from "@wandit/auth";
 import type { CreateFeedbackRequest } from "@wandit/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ResolvedProjectAccess } from "../../../projects";
+import type { RecordUserReportInput } from "../../infrastructure/langfuse/feedback-langfuse.client";
 import type {
 	CreatedLinearIssue,
 	CreateIssueInput,
@@ -10,6 +12,7 @@ import type {
 import type {
 	FeedbackActivityInsert,
 	FeedbackInsert,
+	FeedbackReplyTarget,
 	FeedbackRepository,
 } from "../../infrastructure/persistence/feedback.repository";
 import type { FeedbackScreenshotStore } from "../../infrastructure/storage/feedback-screenshot.store";
@@ -37,9 +40,14 @@ class FakeFeedbackRepository {
 		feedbackId: string;
 		issue: { issueId: string; url: string | null };
 	}> = [];
+	replyTarget: FeedbackReplyTarget | null = null;
 
 	constructor(events: string[] = []) {
 		this.events = events;
+	}
+
+	async findReplyTarget(): Promise<FeedbackReplyTarget | null> {
+		return this.replyTarget;
 	}
 
 	async insert(values: FeedbackInsert): Promise<void> {
@@ -110,6 +118,23 @@ class FakeLinearClient {
 	}
 }
 
+class FakeProjectAccess {
+	access: ResolvedProjectAccess | null = null;
+
+	async resolve(): Promise<ResolvedProjectAccess | null> {
+		return this.access;
+	}
+}
+
+class FakeLangfuseClient {
+	readonly reports: RecordUserReportInput[] = [];
+
+	async recordUserReport(input: RecordUserReportInput): Promise<boolean> {
+		this.reports.push(input);
+		return true;
+	}
+}
+
 const user = {
 	email: "sam@example.com",
 	id: "user-1",
@@ -121,13 +146,24 @@ function setup(events: string[] = []) {
 	const client = new FakeLinearClient(events);
 	const repository = new FakeFeedbackRepository(events);
 	const screenshotStore = new FakeScreenshotStore();
+	const projectAccess = new FakeProjectAccess();
+	const langfuseClient = new FakeLangfuseClient();
 	const service = new FeedbackService(
 		client as unknown as LinearClient,
 		repository as unknown as FeedbackRepository,
 		screenshotStore as unknown as FeedbackScreenshotStore,
+		projectAccess,
+		langfuseClient,
 	);
 
-	return { client, repository, screenshotStore, service };
+	return {
+		client,
+		langfuseClient,
+		projectAccess,
+		repository,
+		screenshotStore,
+		service,
+	};
 }
 
 function makeRequest(
@@ -482,5 +518,93 @@ describe("FeedbackService.create", () => {
 			tags: { feature: "feedback" },
 			extra: { feedbackId: result.feedbackId },
 		});
+	});
+
+	it("verifies reply ownership before storing message/turn ids and scoring Langfuse", async () => {
+		const { client, langfuseClient, projectAccess, repository, service } =
+			setup();
+		const projectId = "55555555-5555-4555-8555-555555555555";
+		const chatId = "66666666-6666-4666-8666-666666666666";
+		const turnId = "77777777-7777-4777-8777-777777777777";
+		repository.replyTarget = {
+			projectId,
+			chatId,
+			messageId: "msg-persisted-1",
+			turnId,
+		};
+		projectAccess.access = {
+			project: {
+				id: projectId,
+				userId: user.id,
+				organizationId: null,
+				engine: "v2_app",
+				workspaceAccess: "can_edit",
+			},
+			workspace: null,
+			workspaceRoles: [],
+			directRole: null,
+			role: "owner",
+		};
+
+		const result = await service.create(
+			user,
+			AUTH_SESSION_ID,
+			makeRequest({
+				category: "bug",
+				chatId,
+				messageId: "msg-persisted-1",
+				pageUrl: `https://wandit.dev/app/${projectId}`,
+			}),
+		);
+
+		expect(repository.inserts[0]).toMatchObject({
+			projectId,
+			chatId,
+			messageId: "msg-persisted-1",
+			turnId,
+		});
+		expect(langfuseClient.reports).toEqual([
+			{
+				feedbackId: result.feedbackId,
+				turnId,
+				message: "The editor freezes when I drag a block",
+				category: "bug",
+			},
+		]);
+		expect(client.issues[0]?.description).toContain(
+			"**Message id:** `msg-persisted-1`",
+		);
+		expect(client.issues[0]?.description).toContain(
+			`**Turn id:** \`${turnId}\``,
+		);
+	});
+
+	it("drops unverified reply ids and skips Langfuse when the caller lacks project access", async () => {
+		const { langfuseClient, projectAccess, repository, service } = setup();
+		const foreignProjectId = "55555555-5555-4555-8555-555555555555";
+		const foreignTurnId = "77777777-7777-4777-8777-777777777777";
+		repository.replyTarget = {
+			projectId: foreignProjectId,
+			chatId: "66666666-6666-4666-8666-666666666666",
+			messageId: "msg-foreign-1",
+			turnId: foreignTurnId,
+		};
+		projectAccess.access = null;
+
+		await service.create(
+			user,
+			AUTH_SESSION_ID,
+			makeRequest({
+				category: "bug",
+				messageId: "msg-foreign-1",
+				turnId: foreignTurnId,
+			}),
+		);
+
+		expect(repository.inserts[0]).toMatchObject({
+			messageId: null,
+			turnId: null,
+		});
+		expect(langfuseClient.reports).toHaveLength(0);
 	});
 });

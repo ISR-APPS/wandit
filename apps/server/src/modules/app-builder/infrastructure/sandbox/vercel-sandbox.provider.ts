@@ -51,6 +51,8 @@ import {
 	type SandboxSessionsStore,
 } from "../persistence/sandbox-sessions.repository";
 import { buildNetworkPolicy, SANDBOX_DENIED_RANGES } from "./network-policy";
+import { stripLlmProxyEnv } from "./sandbox-env";
+import { installWorkspacePackages } from "./sandbox-start";
 import { TEMPLATE_INIT, type TemplateInit } from "./template-init";
 import { TEMPLATE_PROFILES } from "./template-profiles";
 
@@ -94,8 +96,30 @@ const TEMPLATE_SNAPSHOT_NAME_PREFIX = "wandit-template-";
  * Part of the template snapshot name. Increase it when the build steps
  * change what the disk holds: `ensureTemplateSnapshot`,
  * `ArchiveTemplateInit.apply`, or `BuilderHarness.prepareSandbox`.
+ * A new `AGENT_BROWSER_PACKAGE` pin needs no increase: the name hashes it.
  */
-const TEMPLATE_SNAPSHOT_BUILD_VERSION = "1";
+const TEMPLATE_SNAPSHOT_BUILD_VERSION = "2";
+
+/**
+ * The agent-browser CLI in the template snapshot. The agent drives Chrome
+ * with it to debug its app, and the thumbnail task takes a screenshot.
+ */
+const AGENT_BROWSER_PACKAGE = "agent-browser@0.41.2";
+
+/**
+ * Hosts that only the template snapshot builder reaches, for the
+ * agent-browser install. Never add them to `GLOBAL_ALLOWED_HOSTS`:
+ * storage.googleapis.com serves every GCS bucket, so turn code could
+ * send data out through it.
+ */
+const TEMPLATE_SNAPSHOT_INSTALL_HOSTS = [
+	// The apt mirrors give the system libraries of Chrome.
+	"archive.ubuntu.com",
+	"security.ubuntu.com",
+	// Chrome for Testing: the version list, then the browser download.
+	"googlechromelabs.github.io",
+	"storage.googleapis.com",
+] as const;
 
 /**
  * 30 days, the vendor default. Each boot from the snapshot resets the
@@ -111,6 +135,8 @@ type VercelRunCommandParams = {
 	cwd?: string;
 	env?: Record<string, string>;
 	signal?: AbortSignal;
+	/** True runs the command as root. The default user is `ubuntu`, with HOME `/vercel`. */
+	sudo?: boolean;
 	timeoutMs?: number;
 };
 
@@ -319,15 +345,51 @@ function isSandboxNotFound(error: unknown): boolean {
 }
 
 /**
- * A 4xx answer from the vendor. A create from a deleted snapshot gets one;
- * the vendor does not document which code.
+ * A 4xx answer from the vendor, except a 429. A create from a deleted
+ * snapshot gets one; the vendor does not document which code.
  */
 function isVendorClientError(error: unknown): boolean {
 	return (
 		error instanceof APIError &&
 		error.response.status >= 400 &&
-		error.response.status < 500
+		error.response.status < 500 &&
+		// A 429 is a rate limit, not a refused snapshot. An image boot then
+		// asks for the same vCPUs again and gets a 429 too.
+		error.response.status !== 429
 	);
+}
+
+/**
+ * The base waits between the boot attempts of `start`, 30 s in all before jitter.
+ * The SDK retries for about 1.2 s only, and gives up at once on a Retry-After above
+ * 20 s. The vendor asks a rate-limited caller to retry shortly.
+ */
+const BOOT_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000] as const;
+
+// Spreads retries across +/- 25% of the base wait to avoid a thundering herd on vendor 429/5xx.
+function jitteredRetryDelayMs(baseMs: number): number {
+	const factor = 0.75 + Math.random() * 0.5;
+	return Math.round(baseMs * factor);
+}
+
+/**
+ * Max live sandbox handles cached per provider process. Caps long-lived
+ * `harness-host` memory by evicting the least-recently-used handle.
+ */
+export const MAX_LIVE_SANDBOX_CACHE = 200;
+
+/**
+ * Builds the detached bash loop for the dev server. Uses a lockfile guard so
+ * duplicate boots exit cleanly, backs off exponentially (2 s to 60 s) on fast
+ * exits, and stops after 10 consecutive fast crashes so broken projects cannot
+ * burn sandbox CPU indefinitely.
+ */
+export function buildDevServerLoopScript(devCommand: string): string {
+	return [
+		"if command -v flock >/dev/null 2>&1; then exec 9>/tmp/wandit-dev-server.lock && flock -n 9 || exit 0; fi",
+		"fails=0; delay=2",
+		`while true; do started=$(date +%s); ${devCommand}; elapsed=$(( $(date +%s) - started )); if [ "$elapsed" -ge 10 ]; then fails=0; delay=2; else fails=$((fails + 1)); if [ "$fails" -ge 10 ]; then exit 1; fi; sleep "$delay"; delay=$((delay * 2)); if [ "$delay" -gt 60 ]; then delay=60; fi; continue; fi; sleep "$delay"; done`,
+	].join("; ");
 }
 
 /**
@@ -520,9 +582,7 @@ class VercelSandboxHandle implements SandboxHandle {
 export class VercelSandboxProvider implements SandboxProvider {
 	readonly providerId = "vercel";
 
-	/** Project → live vendor sandbox, to skip a vendor `get` on stop/destroy. */
-	// LIMIT: one cache per process; a stale entry costs one failed vendor
-	// call. Upgrade: drop the map and always call Sandbox.get.
+	/** Project → live vendor sandbox (LRU-capped at MAX_LIVE_SANDBOX_CACHE), to skip a vendor `get` on stop/destroy. */
 	private readonly live = new Map<string, VercelSandboxInstance>();
 
 	constructor(
@@ -574,6 +634,7 @@ export class VercelSandboxProvider implements SandboxProvider {
 		// no row.
 		const sandbox = await this.getVendorSandbox(projectId);
 		if (sandbox?.status !== "running") {
+			this.live.delete(projectId);
 			return null;
 		}
 		// The session fails on a stop between this check and a call; it
@@ -598,6 +659,7 @@ export class VercelSandboxProvider implements SandboxProvider {
 		// never resumes a stopped sandbox.
 		const sandbox = await this.getVendorSandbox(projectId);
 		if (sandbox?.status !== "running") {
+			this.live.delete(projectId);
 			return;
 		}
 		const now = Date.now();
@@ -617,10 +679,12 @@ export class VercelSandboxProvider implements SandboxProvider {
 	async stop(projectId: string): Promise<void> {
 		const row = await this.sessions.findLiveByProjectId(projectId);
 		if (!row || row.status === "stopped") {
+			this.live.delete(projectId);
 			return;
 		}
 		const sandbox = await this.findSandbox(projectId);
 		if (!sandbox) {
+			this.live.delete(projectId);
 			// The vendor lost the sandbox: mark the row error; the next
 			// getOrCreate starts a new row.
 			await this.sessions.markError(row.id, "vendor sandbox missing at stop");
@@ -637,13 +701,15 @@ export class VercelSandboxProvider implements SandboxProvider {
 		} catch (error) {
 			await this.sessions.markError(row.id, errorMessage(error));
 			throw error;
+		} finally {
+			this.live.delete(projectId);
 		}
-		this.live.delete(projectId);
 	}
 
 	async destroy(projectId: string): Promise<void> {
 		const row = await this.sessions.findLiveByProjectId(projectId);
 		if (!row) {
+			this.live.delete(projectId);
 			return;
 		}
 		const sandbox = await this.findSandbox(projectId);
@@ -660,8 +726,9 @@ export class VercelSandboxProvider implements SandboxProvider {
 		} catch (error) {
 			await this.sessions.markError(row.id, errorMessage(error));
 			throw error;
+		} finally {
+			this.live.delete(projectId);
 		}
-		this.live.delete(projectId);
 	}
 
 	/** Not built before P6 (D13). */
@@ -672,8 +739,9 @@ export class VercelSandboxProvider implements SandboxProvider {
 	/**
 	 * Builds the template snapshot of this template, image, and harness when
 	 * none is ready. A new project sandbox then boots with the template, its
-	 * packages, and the harness already on disk. The `template-snapshot`
-	 * task calls it; a failure throws and leaves no snapshot.
+	 * packages, the harness, and agent-browser with its Chrome already on
+	 * disk. The `template-snapshot` task calls it; a failure throws and
+	 * leaves no snapshot.
 	 */
 	async ensureTemplateSnapshot(
 		template: { framework: string; templateVersion: string },
@@ -692,17 +760,25 @@ export class VercelSandboxProvider implements SandboxProvider {
 		// A crashed build leaves its sandbox with no snapshot. Delete it, so
 		// the new build gets the name.
 		await (await this.getVendorSandbox(name))?.delete();
-		// The build installs npm packages only and holds no secret, so the
-		// npm registry is its only host.
-		const policy: SandboxNetworkPolicy = {
+		// The build holds no secret and no user code. The template and the
+		// harness install only npm packages, so the npm registry is their only host.
+		const templatePolicy: SandboxNetworkPolicy = {
 			allowedHosts: ["registry.npmjs.org"],
 			deniedRanges: [...SANDBOX_DENIED_RANGES],
+		};
+		// The agent-browser install runs first and also needs apt and Chrome for Testing.
+		const installPolicy: SandboxNetworkPolicy = {
+			allowedHosts: [
+				...templatePolicy.allowedHosts,
+				...TEMPLATE_SNAPSHOT_INSTALL_HOSTS,
+			],
+			deniedRanges: templatePolicy.deniedRanges,
 		};
 		const sandbox = await this.sdk.getOrCreate({
 			...this.credentials(),
 			image,
 			name,
-			networkPolicy: toVendorNetworkPolicy(policy),
+			networkPolicy: toVendorNetworkPolicy(installPolicy),
 			// Not persistent: a persistent sandbox takes a snapshot at each stop,
 			// so a crashed build would leave a half-built snapshot.
 			persistent: false,
@@ -711,11 +787,42 @@ export class VercelSandboxProvider implements SandboxProvider {
 			timeout: SANDBOX_TIMEOUT_MS,
 		});
 		// The handle methods resume a stopped session on an empty disk. The
-		// check and the snapshot use this first session, so a lost disk fails
-		// the build and never becomes the shared snapshot.
+		// installs, the check, and the snapshot use this first session, so a
+		// lost disk fails the build and never becomes the shared snapshot.
 		const session = sandbox.currentSession();
 		try {
-			const handle = new VercelSandboxHandle(name, sandbox, policy);
+			const handle = new VercelSandboxHandle(name, sandbox, installPolicy);
+			const installSteps = [
+				// The vendor firewall allows a host only over HTTPS, and the image
+				// lists its apt mirrors with http://.
+				{
+					args: [
+						"-i",
+						"s#http://#https://#g",
+						"/etc/apt/sources.list.d/ubuntu.sources",
+					],
+					cmd: "sed",
+					sudo: true,
+				},
+				// The npm prefix belongs to the default user, so no sudo.
+				{ args: ["install", "-g", AGENT_BROWSER_PACKAGE], cmd: "npm" },
+				// Not sudo: as root, Chrome lands under /root. The agent runs the
+				// CLI as the default user, so it looks under /vercel. The CLI calls
+				// sudo for apt itself.
+				{ args: ["install", "--with-deps"], cmd: "agent-browser" },
+			] satisfies VercelRunCommandParams[];
+			for (const step of installSteps) {
+				const result = await session.runCommand(step);
+				if (result.exitCode !== 0) {
+					// The last 500 characters of stderr hold the cause and keep the log short.
+					throw new Error(
+						`Template snapshot ${name}: "${step.cmd} ${step.args.join(" ")}" exited ${result.exitCode}: ${(await result.stderr()).slice(-500)}`,
+					);
+				}
+			}
+			// Security: the template and harness install code runs next. It must
+			// not reach the install hosts.
+			await handle.setNetworkPolicy(templatePolicy);
 			await this.templateInit.apply(handle, template);
 			await harness.prepare(handle);
 			const commit = await session.runCommand({
@@ -742,6 +849,45 @@ export class VercelSandboxProvider implements SandboxProvider {
 		// LIMIT: the stopped builder of each old name stays in the vendor list;
 		// it runs no compute. Upgrade: delete the builders of old names here.
 		return "built";
+	}
+
+	/**
+	 * The vendor `getOrCreate` of `start`, tried again after a 429 or a 5xx.
+	 * When the last attempt fails the same way, the error gets the code
+	 * `sandbox_unavailable`. The builder turn writes it as the failure code.
+	 */
+	private async bootWithRetry(
+		projectId: string,
+		params: VercelGetOrCreateParams,
+	): Promise<VercelSandboxInstance> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await this.sdk.getOrCreate(params);
+			} catch (error) {
+				// Only a 429 rate limit or a 5xx can pass on a later attempt.
+				if (
+					!(error instanceof APIError) ||
+					(error.response.status !== 429 && error.response.status < 500)
+				) {
+					throw error;
+				}
+				const baseDelayMs = BOOT_RETRY_DELAYS_MS[attempt];
+				if (baseDelayMs === undefined) {
+					// The turn catch reads `code`. Without it, a vendor outage counts as our bug.
+					throw Object.assign(error, { code: "sandbox_unavailable" });
+				}
+				const delayMs = jitteredRetryDelayMs(baseDelayMs);
+				this.logger.warn("sandbox.lifecycle.boot-retry", {
+					attempt: String(attempt + 1),
+					delayMs: String(delayMs),
+					projectId,
+					status: String(error.response.status),
+				});
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, delayMs);
+				});
+			}
+		}
 	}
 
 	/**
@@ -841,7 +987,8 @@ export class VercelSandboxProvider implements SandboxProvider {
 		} satisfies VercelGetOrCreateParams;
 		let sandbox: VercelSandboxInstance;
 		try {
-			sandbox = await this.sdk.getOrCreate(
+			sandbox = await this.bootWithRetry(
+				projectId,
 				templateSnapshotId === null
 					? { ...bootParams, image }
 					: {
@@ -861,9 +1008,9 @@ export class VercelSandboxProvider implements SandboxProvider {
 				snapshotId: templateSnapshotId,
 			});
 			templateSnapshotId = null;
-			sandbox = await this.sdk.getOrCreate({ ...bootParams, image });
+			sandbox = await this.bootWithRetry(projectId, { ...bootParams, image });
 		}
-		this.live.set(projectId, sandbox);
+		this.cacheLiveSandbox(projectId, sandbox);
 		const handle = new VercelSandboxHandle(projectId, sandbox, built.policy);
 		// A start that died after the vendor call leaves a row that is not
 		// `running`. The vendor sandbox runs. This start finishes that boot
@@ -920,6 +1067,7 @@ export class VercelSandboxProvider implements SandboxProvider {
 					});
 				}
 				await this.repoRestorer.restore(projectId, handle);
+				await this.installRestoredPackages(projectId, handle);
 				// The restored repo can bring back an old template file.
 				await this.templateInit.replaceOldTemplateFiles(handle, options);
 				await this.bootServices(projectId, sandbox, options);
@@ -951,6 +1099,7 @@ export class VercelSandboxProvider implements SandboxProvider {
 						!(await hasUncommittedWork(handle))
 					) {
 						await this.repoRestorer.restore(projectId, handle);
+						await this.installRestoredPackages(projectId, handle);
 					}
 					// A sandbox from before the template fix still holds the old files.
 					await this.templateInit.replaceOldTemplateFiles(handle, options);
@@ -1024,6 +1173,25 @@ export class VercelSandboxProvider implements SandboxProvider {
 	}
 
 	/**
+	 * Installs the packages of the restored lockfile. The disk still holds
+	 * the template packages. A failed install only logs: the dev server
+	 * starts, and a turn can install.
+	 */
+	private async installRestoredPackages(
+		projectId: string,
+		handle: SandboxHandle,
+	): Promise<void> {
+		const failure = await installWorkspacePackages(handle);
+		if (failure !== null) {
+			this.logger.warn("sandbox.repo-restore.install-failed", {
+				error: failure,
+				projectId,
+				sandboxId: handle.providerSandboxId,
+			});
+		}
+	}
+
+	/**
 	 * The onResume steps: the dev server on its fixed port in a restart loop,
 	 * the Playwright service when the image carries one, and the caller env
 	 * on each command.
@@ -1035,11 +1203,13 @@ export class VercelSandboxProvider implements SandboxProvider {
 		sandbox: VercelSandboxInstance,
 		options: SandboxCreateOptions,
 	): Promise<void> {
+		// Security check: strip LLM proxy auth tokens so user dev-server code and
+		// background services never see `ANTHROPIC_AUTH_TOKEN` or proxy headers.
 		// The dev server must bind 0.0.0.0 for the vendor route to reach it;
 		// the preview host env is refreshed so a rebuilt sandbox serves its
 		// new vendor host, not a stale one.
 		const commandEnv = {
-			...options.env,
+			...stripLlmProxyEnv(options.env),
 			HOST: "0.0.0.0",
 			WANDIT_PREVIEW_HOST: this.previewHost(sandbox, options.devPort),
 			// Expo CLI reads this before `.env` and puts its host in every
@@ -1051,14 +1221,10 @@ export class VercelSandboxProvider implements SandboxProvider {
 					}
 				: {}),
 		};
-		// The dev server can exit while the sandbox runs. Causes are an OOM
-		// kill, a kill by the agent, or a config error. Nothing else starts it
-		// again. A second copy on the taken port exits at once. Vite has
-		// --strictPort. Expo with no terminal cannot ask for another port.
-		// LIMIT: a broken config retries every 5 s until the agent fixes it.
-		// Upgrade: back off after N fast exits.
+		// The dev server restarts on unexpected exit with a lockfile guard,
+		// exponential backoff, and a consecutive fast-crash cap.
 		await sandbox.runCommand({
-			args: ["-c", `while true; do ${options.devCommand}; sleep 5; done`],
+			args: ["-c", buildDevServerLoopScript(options.devCommand)],
 			cmd: "bash",
 			cwd: workspaceDirOf(sandbox),
 			detached: true,
@@ -1113,10 +1279,33 @@ export class VercelSandboxProvider implements SandboxProvider {
 		}
 	}
 
+	// Inserts or refreshes `projectId` in the LRU-capped live cache and evicts the oldest entry past the cap.
+	private cacheLiveSandbox(
+		projectId: string,
+		sandbox: VercelSandboxInstance,
+	): void {
+		this.live.delete(projectId);
+		this.live.set(projectId, sandbox);
+		while (this.live.size > MAX_LIVE_SANDBOX_CACHE) {
+			const oldest = this.live.keys().next().value;
+			if (oldest === undefined) {
+				break;
+			}
+			this.live.delete(oldest);
+		}
+	}
+
 	private async findSandbox(
 		projectId: string,
 	): Promise<VercelSandboxInstance | null> {
-		return this.live.get(projectId) ?? this.getVendorSandbox(projectId);
+		const cached = this.live.get(projectId);
+		if (cached !== undefined) {
+			// Touch entry to keep LRU order accurate.
+			this.live.delete(projectId);
+			this.live.set(projectId, cached);
+			return cached;
+		}
+		return this.getVendorSandbox(projectId);
 	}
 
 	// Always a vendor call, never a resume. Null when the vendor lost it.
@@ -1169,8 +1358,8 @@ export class VercelSandboxProvider implements SandboxProvider {
 
 	/**
 	 * `wandit-template-<framework>-<16 hex>`. A change of the build steps, the
-	 * template files, the image, or the harness install gives a new name, so
-	 * a new build.
+	 * template files, the image, the harness install, or the agent-browser pin
+	 * gives a new name, so a new build.
 	 */
 	private async templateSnapshotName(
 		template: { framework: string; templateVersion: string },
@@ -1184,6 +1373,7 @@ export class VercelSandboxProvider implements SandboxProvider {
 					await this.templateInit.contentHash(template),
 					image,
 					harnessKey,
+					AGENT_BROWSER_PACKAGE,
 				].join("\n"),
 			)
 			.digest("hex");
@@ -1218,8 +1408,8 @@ export class VercelSandboxProvider implements SandboxProvider {
 			);
 		} catch (error) {
 			// The snapshot only saves time, so the boot continues from the image.
-			// A deploy ships only the current archive: an older project that
-			// resumes has no archive and needs none, so that case logs nothing.
+			// An older pin reads the current archive. This error means that no
+			// archive is packed, as in a local run, so it logs nothing.
 			if (!(error instanceof TemplateArchiveMissingError)) {
 				this.logger.warn("sandbox.template-snapshot.lookup-failed", {
 					error: errorMessage(error),

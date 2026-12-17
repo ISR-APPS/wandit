@@ -2,19 +2,23 @@
  * Browser transport of the V2 turn stream. `createBuilderChatTransport`
  * builds the chat transport of one project; use-builder-chat.ts calls it.
  * When a stream stops before the turn ends, it reopens the turn replay.
+ * It drops the active turn of the project when another conversation owns it.
  * `hydrateTurnMessages` rebuilds AI SDK messages from the stored chat rows.
  */
 
 import {
 	appBuilderRoutes,
+	builderThinkingSchema,
+	builderTurnActionSchema,
 	builderTurnModeSchema,
 	type ChatMessage,
 	type CreateTurnRequest,
 	createTurnResponseSchema,
+	securityFixTargetSchema,
 	turnApprovalAnswerSchema,
-	turnAssistantMessageMetadataSchema,
 	turnDataPartSchema,
 	turnQuestionAnswerSchema,
+	turnSecretAnswerSchema,
 	uuidSchema,
 } from "@wandit/contracts";
 import {
@@ -35,14 +39,19 @@ import type { TurnMessage } from "../api/dto";
 /**
  * Extras `sendMessage` passes through `options.body`: an answer to a
  * `data-approval` card, the answers to the open `data-question` cards, the
- * paid model this turn runs on, or the turn mode of the Plan toggle. The
- * SDK types the field loosely, so the schema keeps the boundary typed.
+ * paid model this turn runs on, the turn mode of the Plan toggle, the
+ * thinking level, or the @-tag of the sources menu. The SDK types the field
+ * loosely, so the schema keeps the boundary typed.
  */
 const turnSendOptionsSchema = z.object({
 	approval: turnApprovalAnswerSchema.optional(),
 	answers: z.array(turnQuestionAnswerSchema).min(1).max(8).optional(),
+	secretAnswer: turnSecretAnswerSchema.optional(),
 	model: z.string().min(1).optional(),
 	mode: builderTurnModeSchema.optional(),
+	thinking: builderThinkingSchema.optional(),
+	action: builderTurnActionSchema.optional(),
+	securityFix: securityFixTargetSchema.optional(),
 });
 
 /**
@@ -63,8 +72,9 @@ const REOPEN_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000];
  * Transport for the V2 turn routes of one project; the chat id comes from
  * each request. The create POST answers with the turn stream. The reconnect
  * GET replays the active turn from the start, or answers 204 when no turn
- * runs. Railway closes every HTTP response at 15 minutes and a build can run
- * longer, so both streams go through `resumeAfterCut`.
+ * runs. An active turn of another conversation counts as no turn. Railway
+ * closes every HTTP response at 15 minutes and a build can run longer, so
+ * both streams go through `resumeAfterCut`.
  */
 export function createBuilderChatTransport(input: {
 	/** Project the turn routes are scoped to (`/api/v2/projects/:id/...`). */
@@ -99,7 +109,7 @@ export function createBuilderChatTransport(input: {
 				part.type === "data-targets" ? part.data.targets : [],
 			);
 			// The SDK always passes an object here (resolvedBody + options.body).
-			// A malformed approval, answer, model, or mode must throw. parse throws,
+			// A malformed approval, answer, model, mode, thinking, or action must throw. parse throws,
 			// and useChat surfaces the ZodError as `error`; a plain turn would
 			// hide the bug.
 			const extras = turnSendOptionsSchema.parse(body);
@@ -112,8 +122,12 @@ export function createBuilderChatTransport(input: {
 					...(attachments.length > 0 ? { attachments } : {}),
 					...(extras.approval ? { approval: extras.approval } : {}),
 					...(extras.answers ? { answers: extras.answers } : {}),
+					...(extras.secretAnswer ? { secretAnswer: extras.secretAnswer } : {}),
 					...(extras.model ? { model: extras.model } : {}),
 					...(extras.mode ? { mode: extras.mode } : {}),
+					...(extras.thinking ? { thinking: extras.thinking } : {}),
+					...(extras.action ? { action: extras.action } : {}),
+					...(extras.securityFix ? { securityFix: extras.securityFix } : {}),
 					...(targets.length > 0 ? { targets } : {}),
 				} satisfies CreateTurnRequest,
 				headers: { ...headers, ...workspaceScopeHeaders() },
@@ -151,11 +165,53 @@ export function createBuilderChatTransport(input: {
 		reconnectToStream: async (options) => {
 			const stream = await http.reconnectToStream(options);
 			// null is the 204 answer: no turn runs, so nothing resumes.
-			return stream === null
+			if (stream === null) return null;
+			// This GET reads the active turn of the project. The turn of another
+			// conversation must not replay into this chat.
+			const ownStream = await streamOfChat(stream, options.chatId);
+			return ownStream === null
 				? null
-				: withResume(stream, options.chatId, options.abortSignal);
+				: withResume(ownStream, options.chatId, options.abortSignal);
 		},
 	};
+}
+
+/**
+ * Reads the first chunk of the active turn stream of a project. The relay
+ * writes `data-turn-created` first, and that frame names the conversation of
+ * the turn. Closes the stream and answers null when the turn belongs to
+ * another conversation than `chatId`. Else answers the same chunks again.
+ */
+async function streamOfChat(
+	source: ReadableStream<UIMessageChunk>,
+	/** Id of the open conversation, the `id` of the useChat instance. */
+	chatId: string,
+): Promise<ReadableStream<UIMessageChunk> | null> {
+	const reader = source.getReader();
+	const first = await reader.read();
+	if (
+		!first.done &&
+		first.value.type === "data-turn-created" &&
+		// The schema is the boundary; useChat parses the frame again.
+		createTurnResponseSchema.parse(first.value.data).chatId !== chatId
+	) {
+		await reader.cancel();
+		return null;
+	}
+	// The first chunk left the source, so the new stream gives it back first.
+	let unread: ReadableStreamReadResult<UIMessageChunk> | null = first;
+	return new ReadableStream<UIMessageChunk>({
+		async pull(controller) {
+			const result = unread ?? (await reader.read());
+			unread = null;
+			if (result.done) {
+				controller.close();
+				return;
+			}
+			controller.enqueue(result.value);
+		},
+		cancel: (reason) => reader.cancel(reason),
+	});
 }
 
 /**
@@ -286,9 +342,8 @@ function resumeAfterCut(
 
 /**
  * Rebuilds live messages from persisted chat rows. Drops `system` rows and
- * rows with no parts. A V2 assistant row gets its usage back as a
- * `data-turn-usage` part. The receipt line then keeps its tokens and credits
- * after a reload. A V1 row or an old row parses to nothing and stays as is.
+ * rows with no parts. The history has no turn usage, so a reloaded reply
+ * shows no receipt line.
  */
 export function hydrateTurnMessages(
 	rows: readonly ChatMessage[],
@@ -313,20 +368,13 @@ export function hydrateTurnMessages(
 			// `type`; the text, file, and tool parts keep the writer's word.
 			return [part as TurnMessage["parts"][number]];
 		});
-		if (row.role === "assistant") {
-			const metadata = turnAssistantMessageMetadataSchema.safeParse(
-				row.metadata,
-			);
-			if (metadata.success) {
-				// LIMIT: after a reload the receipt shows no model; the usage part
-				// carries no model id. Upgrade: a modelId on turnUsageDataSchema.
-				parts.push({
-					type: "data-turn-usage",
-					id: "turn-usage",
-					data: metadata.data.usage,
-				});
-			}
-		}
-		return [{ id: row.id, role: row.role, parts }];
+		return [
+			{
+				id: row.id,
+				role: row.role,
+				parts,
+				metadata: { createdAt: row.createdAt },
+			},
+		];
 	});
 }

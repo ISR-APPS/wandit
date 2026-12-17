@@ -8,11 +8,11 @@ afterEach(() => {
 	Object.assign(env, { NODE_ENV: originalNodeEnv });
 });
 
-describe("mapMessageRow model privacy", () => {
+describe("mapMessageRow model and harness privacy", () => {
 	it.each([
 		"production",
 		"test",
-	] as const)("hides stored system model details in %s without changing user content or credits", (nodeEnv) => {
+	] as const)("hides stored model, provider, and harness details in %s without changing user content or credits", (nodeEnv) => {
 		Object.assign(env, { NODE_ENV: nodeEnv });
 		const row: MessageRow = {
 			id: "message-1",
@@ -28,15 +28,18 @@ describe("mapMessageRow model privacy", () => {
 			failureRequestId: null,
 			sentryEventId: null,
 			metadata: {
+				harness: "claude_code",
 				model: "private/chat-model",
 				provider: "private-provider",
 				gatewayGenerationId: "private-generation",
+				outputCommitSha: "sha-1",
 				usage: { inputTokens: 20 },
 			},
 			parts: [
 				{
 					type: "text",
 					text: "Compare OpenAI and Anthropic.",
+					harnessMetadata: { harness: "claude_code" },
 					providerMetadata: { private: { model: "private/chat-model" } },
 				},
 				{
@@ -59,10 +62,6 @@ describe("mapMessageRow model privacy", () => {
 							modelId: "private/turn-model",
 							credits: 125,
 							balanceCredits: 300,
-							inputTokens: 20,
-							outputTokens: 10,
-							cacheReadTokens: 0,
-							cacheWriteTokens: 0,
 						},
 					},
 				},
@@ -72,7 +71,11 @@ describe("mapMessageRow model privacy", () => {
 		expect(JSON.stringify(response)).not.toContain("private/");
 		expect(JSON.stringify(response)).not.toContain("private-provider");
 		expect(JSON.stringify(response)).not.toContain("private-generation");
-		expect(response.metadata).toEqual({ usage: { inputTokens: 20 } });
+		expect(JSON.stringify(response)).not.toContain("claude_code");
+		expect(response.metadata).toEqual({
+			outputCommitSha: "sha-1",
+			usage: { inputTokens: 20 },
+		});
 		expect(response.parts).toContainEqual({
 			type: "text",
 			text: "Compare OpenAI and Anthropic.",
@@ -81,9 +84,11 @@ describe("mapMessageRow model privacy", () => {
 			type: "tool-read_file",
 			output: { model: "UserProduct", provider: "UserVendor" },
 		});
-		expect(response.parts.at(-1)).toMatchObject({
+		expect(response.parts.at(-1)).toEqual({
+			type: "data-turn-done",
 			data: {
-				receipt: { modelId: "wandit", credits: 125, balanceCredits: 300 },
+				status: "succeeded",
+				receipt: { credits: 125 },
 			},
 		});
 		expect(JSON.stringify(row)).toContain("private/chat-model");

@@ -1,10 +1,15 @@
 /**
  * Rules of the Appetize device minutes (WANDIT-196): the session limits,
- * the minutes per plan, the Appetize device of each platform, and the
- * minute math. `DeviceSessionsService` and the `device-minutes` runtime
- * read it. Pure constants and math; no I/O.
+ * the monthly minute cap of a paid owner, the credit hold of one session,
+ * the Appetize device of each platform, and the minute math.
+ * `DeviceSessionsService` and the `device-minutes` runtime read it. Pure constants and math; no I/O.
  */
-import type { BillingPlanId, DevicePlatform } from "@wandit/contracts";
+import {
+	DEVICE_MINUTE_CENTI_CREDITS,
+	type DevicePlatform,
+} from "@wandit/contracts";
+
+import type { CreditOwner } from "../../credits/domain/credit-owner";
 
 /**
  * Longest device session in seconds: 15 minutes, the life of a preview
@@ -27,24 +32,47 @@ export const DEVICE_SESSION_LOCK_TTL_MS =
 	DEVICE_SESSION_TIME_LIMIT_SECONDS * 1000 + DEVICE_SESSION_GRACE_MS;
 
 /**
- * Device minutes per plan in one UTC calendar month. 100000 means no
- * practical limit. Every plan gets it for the staging tests, also `starter`,
- * the plan of a user with no subscription. The Appetize queue
- * (`maxConcurrent`), the session time limit, and the idle timeout still
- * limit the cost.
+ * An Appetize session log can land late. After one hour, the minutes task
+ * bills a row whose token Appetize does not list as closed from its own clock.
  */
-// STAGING ONLY: restore the production values before V2 opens on production (docs/v2/runbook.md).
-export const DEVICE_MINUTES_PER_PLAN = Object.freeze({
-	starter: 100_000,
-	pro: 100_000,
-	business: 100_000,
-} satisfies Record<BillingPlanId, number>);
+export const APPETIZE_LOG_WAIT_MS = 60 * 60_000;
+
+/** Credit hold of one session, in centi-credits: the full 15 minute time limit, 1080 cc. */
+export const DEVICE_SESSION_HOLD_CREDITS =
+	(DEVICE_SESSION_TIME_LIMIT_SECONDS / 60) * DEVICE_MINUTE_CENTI_CREDITS;
 
 /**
- * Appetize price of one minute above the 500 plan minutes: $0.06. ESTIMATE
- * of the cost of one minute; the evidence row records it as the contract rate.
+ * Execution lease of the session hold: 92 minutes. The task settles after the
+ * time limit, the grace, and at most one hour of wait for the log.
+ * The last 15 minutes cover the 5 minute task period and one failed run.
  */
-export const APPETIZE_USD_MICROS_PER_MINUTE = 60_000;
+export const DEVICE_SESSION_HOLD_LEASE_MS =
+	DEVICE_SESSION_LOCK_TTL_MS + APPETIZE_LOG_WAIT_MS + 15 * 60_000;
+
+/**
+ * Idempotency key of the credit hold of one session. The start route reserves the hold with it.
+ * The minutes task settles or refunds the same hold, or records a free event with it when no hold exists.
+ */
+export function deviceSessionHoldKey(deviceSessionId: string): string {
+	return `mobile-preview:${deviceSessionId}`;
+}
+
+/**
+ * Most device minutes of a paid owner in one UTC calendar month, by pool kind
+ * (spec section 6). Each minute costs DEVICE_MINUTE_CENTI_CREDITS. A free owner gets none.
+ */
+export const DEVICE_MINUTES_PER_PAID_OWNER = Object.freeze({
+	user: 60,
+	org: 180,
+} satisfies Record<CreditOwner["type"], number>);
+
+/** Monthly cap of device minutes of the pool of `owner`; `isPaidOwner` comes from `PaidOwnerRepository`. */
+export function deviceMinutesPerMonth(
+	isPaidOwner: boolean,
+	owner: CreditOwner,
+): number {
+	return isPaidOwner ? DEVICE_MINUTES_PER_PAID_OWNER[owner.type] : 0;
+}
 
 /**
  * Appetize device and OS of each platform. The top bar labels the frames
@@ -67,10 +95,10 @@ export function billableMinutes(startTime: Date, closeTime: Date): number {
 	return elapsedMs <= 0 ? 0 : Math.ceil(elapsedMs / 60_000);
 }
 
-/** Minutes the payer can still use this month; never below 0. */
+/** Minutes the payer can still use this month; never below 0. `monthlyMinutes` comes from `deviceMinutesPerMonth`. */
 export function deviceMinutesLeft(
-	plan: BillingPlanId,
+	monthlyMinutes: number,
 	usedMinutes: number,
 ): number {
-	return Math.max(DEVICE_MINUTES_PER_PLAN[plan] - usedMinutes, 0);
+	return Math.max(monthlyMinutes - usedMinutes, 0);
 }

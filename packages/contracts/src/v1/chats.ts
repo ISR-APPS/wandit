@@ -57,6 +57,7 @@ const publicAiComposerOptionsSchema = z.looseObject({
 
 /** Covers both nested composer metadata and direct composer metadata in historical dashboard rows. */
 export const publicAiMessageMetadataSchema = z.looseObject({
+	harness: z.json().optional(),
 	model: z.json().optional(),
 	provider: z.json().optional(),
 	gatewayGenerationId: z.json().optional(),
@@ -72,6 +73,7 @@ export const publicAiMessageMetadataSchema = z.looseObject({
 /** Named fields read by the public filter; other SDK fields pass through without inspection. */
 export const publicAiResponsePartSchema = z.looseObject({
 	type: z.string(),
+	harnessMetadata: z.json().optional(),
 	providerMetadata: z.json().optional(),
 	callProviderMetadata: z.json().optional(),
 	resultProviderMetadata: z.json().optional(),

@@ -399,7 +399,7 @@ describe("generateStandaloneImage", () => {
 				requestId: "gen_moderated",
 			},
 			message:
-				"OpenAI declined this request because of its content rules. Change the prompt and try again.",
+				"The AI provider declined this request because of its content rules. Change the prompt and try again.",
 			status: "failed",
 		});
 		expect(result).not.toMatchObject({
@@ -460,7 +460,7 @@ describe("generateStandaloneImage", () => {
 				requestId: "gen_safety",
 			},
 			message:
-				"The content filter of Google stopped this generation. Change the prompt and try again.",
+				"The content filter of The AI provider stopped this generation. Change the prompt and try again.",
 			status: "failed",
 		});
 		expect(generateText).toHaveBeenCalledWith(

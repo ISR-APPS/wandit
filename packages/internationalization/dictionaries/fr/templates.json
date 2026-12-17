@@ -1,0 +1,102 @@
+{
+	"meta": {
+		"title": "Templates — Wandit"
+	},
+	"title": "Templates",
+	"intro": "Pars d’un design déjà prêt. Dis ensuite à Wandit ce qu’il faut changer.",
+	"resultCount": {
+		"one": "{count} template",
+		"other": "{count} templates"
+	},
+	"searchPlaceholder": "Rechercher un template",
+	"filters": {
+		"kindLabel": "Type",
+		"categoryLabel": "Catégorie",
+		"all": "Tous",
+		"websites": "Sites web",
+		"apps": "Applications",
+		"allCategories": "Toutes les catégories",
+		"clear": "Effacer les filtres"
+	},
+	"kinds": {
+		"website": "Site web",
+		"app": "Application"
+	},
+	"categories": {
+		"analytics": "Analytique",
+		"crm": "CRM",
+		"ecommerce": "E-commerce",
+		"finance": "Finance",
+		"health": "Santé",
+		"hospitality": "Hôtellerie",
+		"real-estate": "Immobilier",
+		"logistics": "Logistique",
+		"education": "Éducation",
+		"productivity": "Productivité",
+		"sales": "Ventes",
+		"hr": "RH",
+		"food": "Restauration",
+		"fitness": "Fitness",
+		"marketing": "Marketing",
+		"support": "Support client",
+		"inventory": "Stock",
+		"legal": "Juridique",
+		"agency": "Agence",
+		"events": "Événements",
+		"travel": "Voyage",
+		"beauty": "Beauté",
+		"interior": "Décoration intérieure",
+		"portfolio": "Portfolio",
+		"saas": "SaaS",
+		"services": "Services"
+	},
+	"noResults": {
+		"title": "Aucun template correspondant",
+		"body": "Essaie un autre mot ou efface les filtres."
+	},
+	"detail": {
+		"back": "Tous les templates",
+		"use": "Utiliser ce template",
+		"livePreview": "Aperçu en direct",
+		"newTab": "(s’ouvre dans un nouvel onglet)",
+		"appNote": "C’est une application. Crée un compte dans l’aperçu pour te connecter et la voir.",
+		"coverAlt": "Écran d’accueil de {name}",
+		"shotAlt": "{name}, capture d’écran {number}"
+	},
+	"start": {
+		"title": "Fais-en ton projet",
+		"body": "Wandit copie les pages et le design de {name} dans un nouveau projet qui t’appartient.",
+		"nameLabel": "Nom du projet",
+		"cancel": "Annuler",
+		"submit": "Créer mon projet",
+		"progressTitle": "Création de ton projet",
+		"progressBody": "Cela peut prendre jusqu’à une minute.",
+		"steps": {
+			"create": "Créer le projet",
+			"copy": "Copier les pages et le design",
+			"open": "Ouvrir l’éditeur"
+		},
+		"openNow": "Ouvrir le projet maintenant",
+		"failed": "Le template n’a pas pu être copié. Ouvre le projet et décris ce que tu veux créer.",
+		"openProject": "Ouvrir le projet"
+	},
+	"notFound": {
+		"title": "Ce template n’est pas disponible."
+	},
+	"note": {
+		"applied": "Ton projet est prêt. Dis-moi ce qu’il faut changer.",
+		"appSignUp": "Pour entrer dans l’application, crée un compte dans l’aperçu.",
+		"failed": "Le template n’a pas pu être appliqué. Décris ce que tu veux créer, et je pars de là."
+	},
+	"followUps": {
+		"details": "Remplace le nom, les textes et les photos par les informations de mon entreprise.",
+		"brand": "Change les couleurs et les polices pour qu’elles correspondent à ma marque.",
+		"website": "Ajoute un formulaire de contact qui envoie chaque message à mon adresse e-mail.",
+		"app": "Ajoute à l’application une page pour les données de mon équipe."
+	},
+	"boot": {
+		"title": "Préparation de ton template",
+		"body": "Wandit copie les pages et le design dans ton projet. Cela peut prendre jusqu’à une minute."
+	},
+	"composerHint": "Tu pourras envoyer un message quand ton template sera prêt."
+}

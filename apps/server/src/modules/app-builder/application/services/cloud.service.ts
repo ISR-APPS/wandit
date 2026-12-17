@@ -3,8 +3,9 @@
  * `/api/v2/projects/:id/cloud/*`; `CloudController` is the only caller.
  * Calls Supabase through `SupabaseManagementClient`, writes the backend
  * activity and restore state (WANDIT-184) and audit rows. Reads the stored
- * service-role key through `ProjectSecretsService`. No platform key or
- * service-role key ever reaches the browser.
+ * service-role key through `ProjectSecretsService`. The create and restore
+ * routes call the payer gate `CreditsService.assertPayerCanSpend` first.
+ * No platform key or service-role key ever reaches the browser.
  */
 import { createHash } from "node:crypto";
 
@@ -62,11 +63,15 @@ import {
 	cloudSignupRowSchema,
 	cloudTableColumnRowSchema,
 	sqlRowSchema,
+	vendorCostToCentiCredits,
 } from "@wandit/contracts";
 import { getErrorMessage } from "@wandit/observability/error";
 import type { z } from "zod";
 
+import { CreditsService } from "../../../credits/application/services/credits.service";
+import { subjectPayer } from "../../../credits/domain/credit-owner";
 import type { ProjectScope } from "../../../projects/domain/project-scope";
+import { BACKEND_COMPUTE_USD_MICROS_PER_MINUTE } from "../../domain/backend-hosting";
 import {
 	isProjectComingUp,
 	stuckCreatingCutoff,
@@ -81,6 +86,7 @@ import {
 	type ScopedAppProject,
 } from "../../infrastructure/persistence/app-commits.repository";
 import { AuditEventsRepository } from "../../infrastructure/persistence/audit-events.repository";
+import { TEMPLATE_PROFILES } from "../../infrastructure/sandbox/template-profiles";
 import {
 	type BackendRef,
 	projectStatusOrRemoved,
@@ -99,6 +105,12 @@ import {
 // 30 s: a panel refresh inside this window reads the last answer. The
 // issue allows 30 to 60 s; the short end keeps counts close to Studio.
 const CLOUD_CACHE_TTL_MS = 30_000;
+
+// One hour of Nano hosting with the vendor markup, in centi-credits (36).
+// The 402 shows it as the required amount; the gate itself refuses a settled balance of 0 or less.
+const BACKEND_HOUR_CENTI_CREDITS = vendorCostToCentiCredits(
+	60 * BACKEND_COMPUTE_USD_MICROS_PER_MINUTE,
+);
 
 /**
  * 429 `RATE_LIMITED` from the per-ref upstream bucket. `RetryAfterInterceptor`
@@ -268,6 +280,9 @@ export class CloudService {
 			ProjectSecretsService,
 			"readSystemValue" | "set"
 		>,
+		/** The payer gate of the create and restore routes: 402 for a payer with no credits. */
+		@Inject(CreditsService)
+		private readonly credits: Pick<CreditsService, "assertPayerCanSpend">,
 	) {}
 
 	/**
@@ -307,8 +322,8 @@ export class CloudService {
 	/**
 	 * Creates the backend when the project has none, provisions a failed
 	 * (`error`) row again, and answers the row. Any other row starts
-	 * nothing. A plan without a free slot answers its 403
-	 * `BACKEND_LIMIT_REACHED`.
+	 * nothing. A payer with no credits answers 402 `INSUFFICIENT_CREDITS`, and
+	 * a payer without a free backend slot answers its 403 `BACKEND_LIMIT_REACHED`.
 	 */
 	async ensureBackend(
 		scope: ProjectScope,
@@ -317,10 +332,24 @@ export class CloudService {
 		countryCode: string | null,
 	): Promise<CloudBackendResponse> {
 		const project = await this.requireProject(scope, projectId);
+		// Product rule: a running backend costs credits each minute, so a payer with no credits cannot start one.
+		// Any other row starts no project and answers as it is.
+		const existing = await this.backends.findByProjectId(projectId);
+		if (existing === null || existing.status === "error") {
+			await this.credits.assertPayerCanSpend(
+				subjectPayer({
+					actorUserId: project.userId,
+					organizationId: project.organizationId,
+				}),
+				scope.actorUserId,
+				BACKEND_HOUR_CENTI_CREDITS,
+			);
+		}
 		const row = await this.provisioning.provisionBackend(projectId, {
 			countryCode,
+			// Owner columns of the project row: the payer decides the backend slot.
 			organizationId: project.organizationId,
-			userId: scope.userId,
+			userId: project.userId,
 		});
 		if (row === null) {
 			throw new ServiceUnavailableException({
@@ -334,7 +363,8 @@ export class CloudService {
 
 	/**
 	 * Wakes a paused backend: the upstream restore call, then the row moves
-	 * `paused` to `restoring`. A row in another state answers as it is.
+	 * `paused` to `restoring`. A row in another state answers as it is. A
+	 * payer with no credits answers 402 `INSUFFICIENT_CREDITS` and the row stays `paused`.
 	 */
 	async restoreBackend(
 		scope: ProjectScope,
@@ -348,6 +378,15 @@ export class CloudService {
 		if (row.status !== "paused") {
 			return backendAnswer(row);
 		}
+		// Product rule: a running backend costs credits each minute, so a payer with no credits cannot wake one.
+		await this.credits.assertPayerCanSpend(
+			subjectPayer({
+				actorUserId: row.userId,
+				organizationId: row.organizationId,
+			}),
+			scope.actorUserId,
+			BACKEND_HOUR_CENTI_CREDITS,
+		);
 		const client = this.requireClient();
 		const ref = row.ref;
 		// The upstream call goes first: a failed call leaves the row `paused`,
@@ -476,7 +515,7 @@ select (select count(*)::float8 from ${qualifiedTable(table)}) as total, coalesc
 		if (kind === "write") {
 			await this.auditEvents.insert({
 				action: "cloud.sql_write",
-				actorUserId: scope.userId,
+				actorUserId: scope.actorUserId,
 				metadata: {
 					queryHash: createHash("sha256").update(body.query).digest("hex"),
 					rowCount: rows.length,
@@ -662,7 +701,7 @@ select (select count(*)::float8 from auth.users) as total, coalesce((select json
 		// user data.
 		await this.auditEvents.insert({
 			action: "cloud.objects_deleted",
-			actorUserId: scope.userId,
+			actorUserId: scope.actorUserId,
 			metadata: { bucket, deleted, requested: body.paths.length },
 			organizationId: organizationIdOf(scope),
 			projectId,
@@ -803,7 +842,12 @@ select (select count(*)::float8 from auth.users) as total, coalesce((select json
 		projectId: string,
 	): Promise<ScopedAppProject> {
 		const project = await this.appCommits.findScopedProject(scope, projectId);
-		if (project === null || project.engine !== "v2_app") {
+		// A desktop app has no cloud backend: every Cloud route answers 404, as for a V1 project.
+		if (
+			project === null ||
+			project.engine !== "v2_app" ||
+			project.framework === TEMPLATE_PROFILES.desktop.framework
+		) {
 			throw new NotFoundException();
 		}
 		return project;

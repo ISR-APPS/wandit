@@ -610,6 +610,188 @@
       "when": 1791895677234,
       "tag": "0086_subscription-renewal-reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1793051815555,
+      "tag": "0087_app-commit-source-theme",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1793727427117,
+      "tag": "0088_app-ai-gateway-operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1793824626739,
+      "tag": "0089_github-sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1793825329642,
+      "tag": "0090_mcp-oauth-provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1793829707504,
+      "tag": "0091_workspaces-sharing",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1793893323294,
+      "tag": "0092_desktop-apps",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1794050737719,
+      "tag": "0093_theme-design-operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1794612144097,
+      "tag": "0094_security-scans",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1794650087648,
+      "tag": "0095_desktop-engine",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1794842920314,
+      "tag": "0096_starter-templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1794922932313,
+      "tag": "0097_github-last-synced-at",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1795080238110,
+      "tag": "0098_user-referrals",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1795096763273,
+      "tag": "0099_web-search",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795111403118,
+      "tag": "0100_web-fetch-site-capture",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1795128897762,
+      "tag": "0101_pay-as-you-go-topups",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1795132290009,
+      "tag": "0102_user-trophies",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1795260753963,
+      "tag": "0103_v2-disabled-models",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1795261246192,
+      "tag": "0104_llm-proxy-gateway-cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1795262547711,
+      "tag": "0105_starter-pass",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1795346540640,
+      "tag": "0106_billing-go-live",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797150000000,
+      "tag": "0107_sandbox-sessions-preview-auth-token",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797206291012,
+      "tag": "0108_drop-sandbox-sessions-preview-auth-token",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797331286281,
+      "tag": "0109_feedback-reply-context",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797348000000,
+      "tag": "0110_app-ai-daily-cap",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797368389452,
+      "tag": "0110_app-builds-requested-slug",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797465600000,
+      "tag": "0111_app-backends-pause-reason",
+      "breakpoints": true
     }
   ]
 }

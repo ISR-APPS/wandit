@@ -1,10 +1,14 @@
 /**
- * HTTP calls of the admin users feature: list, detail, pages, projects, and staff actions.
+ * HTTP calls of the admin users feature: list, detail, pages, projects, credit ledger, trophies, and staff actions.
  * The query and mutation hooks in this folder call them. They call the admin API through api-client.
  */
 import {
+	type AdminUserTrophiesResponse,
 	adminProjectVersionHtmlResponseSchema,
 	adminRoutes,
+	adminStarterPassBodySchema,
+	adminStarterPassResponseSchema,
+	adminUserCreditLedgerResponseSchema,
 	adminUserPagesQuerySchema,
 	adminUserPagesResponseSchema,
 	adminUserProjectsQuerySchema,
@@ -12,6 +16,8 @@ import {
 	adminUserRefundInputSchema,
 	adminUserRefundPreviewSchema,
 	adminUserRefundResultSchema,
+	adminUserTrophiesResponseSchema,
+	paginationQuerySchema,
 } from "@wandit/contracts";
 
 import { apiGet, apiPost, apiPut } from "@/lib/api-client";
@@ -19,12 +25,16 @@ import { apiGet, apiPost, apiPut } from "@/lib/api-client";
 import type {
 	AdminListUsersResponse,
 	AdminProjectVersionHtmlResponse,
+	AdminStarterPass,
+	AdminUserCreditLedgerResponse,
 	AdminUserPagesResponse,
 	AdminUserProjectsResponse,
 	AdminUserRefundPreview,
 	AdminUserRefundResult,
 	ChangeUserRoleInput,
+	ChangeUserStarterPassInput,
 	GrantUserCreditsInput,
+	ListUserCreditLedgerParams,
 	ListUserPagesParams,
 	ListUserProjectsParams,
 	ListUsersParams,
@@ -101,6 +111,31 @@ export async function listUserProjects(
 	return adminUserProjectsResponseSchema.parse(payload);
 }
 
+/** Reads one page of the personal pool ledger of a user, newest first. Needs users:read. */
+export async function listUserCreditLedger(
+	params: ListUserCreditLedgerParams,
+): Promise<AdminUserCreditLedgerResponse> {
+	const query = paginationQuerySchema.parse({
+		page: params.page,
+		pageSize: params.pageSize,
+	});
+	const payload = await apiGet<unknown>(
+		adminRoutes.userCreditLedger(params.userId),
+		query,
+	);
+
+	return adminUserCreditLedgerResponseSchema.parse(payload);
+}
+
+/** Reads the stored trophies of a user, newest first. The API stores no unlock on this read. */
+export async function getUserTrophies(
+	userId: string,
+): Promise<AdminUserTrophiesResponse> {
+	const payload = await apiGet<unknown>(adminRoutes.userTrophies(userId));
+
+	return adminUserTrophiesResponseSchema.parse(payload);
+}
+
 export async function getProjectVersionHtml(
 	projectId: string,
 	versionId: string,
@@ -170,4 +205,22 @@ export async function refundUser({
 	);
 
 	return adminUserRefundResultSchema.parse(payload);
+}
+
+/** Grants or revokes the Starter pass of the personal pool. Returns the live pass after the call, null after a revoke. */
+export async function changeUserStarterPass({
+	userId,
+	action,
+	note,
+}: ChangeUserStarterPassInput): Promise<AdminStarterPass | null> {
+	const route =
+		action === "grant"
+			? adminRoutes.grantStarterPass(userId)
+			: adminRoutes.revokeStarterPass(userId);
+	const payload = await apiPost<unknown>(
+		route,
+		adminStarterPassBodySchema.parse({ note }),
+	);
+
+	return adminStarterPassResponseSchema.parse(payload).starterPass;
 }

@@ -2,19 +2,22 @@
  * The screen over the preview while the app is not on screen yet: the
  * server room or the app drawing, the real start-up steps, and an
  * elapsed timer; the asleep note with its wake button while the app sleeps;
- * the waiting note while the project holds only the template; or the
- * planning note while Plan Mode plans the first version.
+ * the waiting note while the project holds only the template; the
+ * planning note while Plan Mode plans the first version; or the starter
+ * note while the host applies a starter template.
  * PreviewPanel renders it until the app shows. It reads its content from
  * lib/boot-state.ts, draws with BootPlan, and calls the wake route through
  * useWakeSandbox.
  */
 
+import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/CircleNotch";
+import { PlayIcon } from "@phosphor-icons/react/Play";
+import { WarningCircleIcon } from "@phosphor-icons/react/WarningCircle";
 import { Button } from "@wandit/ui/components/button";
 import { cn } from "@wandit/ui/lib/utils";
-import { Check, CircleAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type CSSProperties, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { getApiErrorMessage } from "@/lib/api-client";
 import { type TranslationKey, useTranslation } from "@/lib/i18n";
@@ -47,17 +50,6 @@ const TIMER_TICK_MS = 250;
  * click after the limit during a slow boot answers `busy` and waits again.
  */
 const WAKE_WAIT_LIMIT_MS = 3 * 60_000;
-
-// Soft blobs of the brand colors on the night ground, like the device screen backdrop of device-panel.tsx.
-// They have about half its strength. So the drawing stays the brightest part.
-// Each blob fades out before the top and bottom edges. So the flat night bands of the phone frame meet no seam.
-const BACKDROP_STYLE: CSSProperties = {
-	backgroundImage: [
-		"radial-gradient(60% 32% at 10% 30%, color-mix(in oklab, var(--color-ember) 40%, transparent), transparent 70%)",
-		"radial-gradient(55% 40% at 100% 60%, color-mix(in oklab, var(--color-spark) 20%, transparent), transparent 72%)",
-		"radial-gradient(75% 30% at 22% 72%, color-mix(in oklab, var(--color-cream) 14%, transparent), transparent 72%)",
-	].join(", "),
-};
 
 /** Opacity of the ember glow behind the picture, per scene. It is brightest when the app opens and lowest when it did not start. */
 const WASH_OPACITY: Record<BootScene, string> = {
@@ -151,36 +143,41 @@ export function PreviewBootScreen({
 	};
 
 	return (
-		// The stage is a night panel in both themes, like the device screens and the landing build log.
-		// So the dark tokens apply inside.
-		<div
-			className="dark @container-size relative flex size-full items-center justify-center overflow-hidden bg-night text-white/92"
-			style={BACKDROP_STYLE}
-		>
+		// The preview stays dark in both themes. A short viewport must allow access to the wake button.
+		<div className="dark @container-size relative flex size-full flex-col items-center overflow-y-auto overflow-x-hidden bg-night text-white/90">
+			<div
+				aria-hidden
+				className="pointer-events-none absolute inset-0 bg-dots brightness-200"
+			/>
 			<p role="status" className="sr-only">
 				{announcementOf(shown, t)}
 			</p>
-			{/* On wide stages the frame edges and the text edges line up; the width follows the stage height. */}
+			{/* Move the loading mark with the drawing when the first steps appear. */}
 			<motion.div
+				layout="position"
 				variants={{ leave: { scale: 1.04 } }}
 				transition={{ duration: 0.26, ease: BOOT_EASE }}
-				className="relative flex @max-[560px]:w-[min(300px,calc(100cqw_-_48px))] w-[clamp(280px,calc(100cqh_-_300px),420px)] flex-col"
+				className="relative my-auto flex @max-[560px]:w-[min(300px,calc(100cqw_-_48px))] w-[clamp(280px,calc(100cqh_-_300px),400px)] shrink-0 flex-col py-6"
 			>
 				{/* data-scene names the picture for the specs. */}
 				<div className="relative" data-scene={scene}>
 					<div
 						aria-hidden="true"
 						className={cn(
-							"-translate-1/2 pointer-events-none absolute top-1/2 left-1/2 @max-[560px]:size-[440px] h-[460px] w-[640px] bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-ember)_32%,transparent),transparent)] transition-opacity duration-800",
+							"pointer-events-none absolute -inset-1/4 bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--color-ember)_20%,transparent),transparent)] transition-opacity duration-700 motion-reduce:transition-none",
 							WASH_OPACITY[scene],
 						)}
 					/>
 					<BootPlan scene={scene} database={database} />
 				</div>
-				{/* The reserved height holds the longest step list, so a late row or a variant change never moves the drawing. */}
+				{/* Reserve space for late steps. The loading mark has no steps and stays at the center. */}
 				<motion.div
 					variants={{ leave: { opacity: 0, transition: { duration: 0.12 } } }}
-					className="relative @max-[560px]:mt-6 mt-8 @max-[560px]:min-h-[236px] min-h-[214px]"
+					className={cn(
+						"relative",
+						shown.variant !== "loading" &&
+							"mt-6 @max-[560px]:min-h-[216px] min-h-[190px]",
+					)}
 				>
 					<AnimatePresence mode="popLayout">
 						<motion.div
@@ -226,6 +223,8 @@ function announcementOf(
 			return `${t("appBuilder.preview.boot.waiting.title")} ${t("appBuilder.preview.boot.waiting.body")}`;
 		case "planning":
 			return `${t("appBuilder.preview.boot.planning.title")}. ${t("appBuilder.preview.boot.planning.body")}`;
+		case "starter":
+			return `${t("templates.boot.title")}. ${t("templates.boot.body")}`;
 		case "booting": {
 			const active = view.steps.find(
 				(step) => step.state === "active" && step.id !== "database",
@@ -245,7 +244,7 @@ function BootCopy({
 	wakeErrorText,
 }: {
 	view: BootView;
-	/** Sends the wake request. Only the asleep note shows the button, not the stopped, waiting, or planning note. */
+	/** Sends the wake request. Only the asleep note shows the button, not the stopped, waiting, planning, or starter note. */
 	onWake: () => void;
 	/** True while the wake request runs. The button then shows a spinner and is disabled. */
 	isWakePending: boolean;
@@ -263,21 +262,29 @@ function BootCopy({
 					? "stopped"
 					: "asleep"
 				: view.variant;
+		// The starter note has its text in the `templates` namespace, with the other starter template texts.
+		const titleKey: TranslationKey =
+			note === "starter"
+				? "templates.boot.title"
+				: `appBuilder.preview.boot.${note}.title`;
+		const bodyKey: TranslationKey =
+			note === "starter"
+				? "templates.boot.body"
+				: `appBuilder.preview.boot.${note}.body`;
 		return (
-			<div>
-				<h2 className="text-balance font-grotesk font-semibold @max-[560px]:text-[17px] text-[20px] text-white leading-[1.25] tracking-[-0.02em] rtl:tracking-normal">
-					{t(`appBuilder.preview.boot.${note}.title`)}
+			<div className="text-center">
+				<h2 className="text-balance font-semibold @max-[560px]:text-[18px] text-[21px] text-white leading-tight tracking-tight rtl:tracking-normal">
+					{t(titleKey)}
 				</h2>
-				<p className="mt-2 text-pretty @max-[560px]:text-[13.5px] text-[14px] text-white/62 leading-normal">
-					{t(`appBuilder.preview.boot.${note}.body`)}
+				<p className="mt-2 text-balance text-sm text-white/70 leading-relaxed">
+					{t(bodyKey)}
 				</p>
 				{/* Only a sleeping app gets the button. A stopped note follows a failed start that the chat explains. */}
 				{note === "asleep" ? (
 					<>
-						{/* The amber pill of the retry button in preview-panel.tsx. It reads on the night stage in both themes. */}
 						<Button
 							size="sm"
-							className="mt-4 bg-spark px-4 font-grotesk font-semibold text-night hover:bg-spark/90"
+							className="mt-5 h-9 bg-spark text-[13px] text-night shadow-key hover:bg-spark/90 has-[>svg]:px-4"
 							disabled={isWakePending}
 							onClick={onWake}
 						>
@@ -287,7 +294,9 @@ function BootCopy({
 									weight="bold"
 									className="animate-spin motion-reduce:animate-none"
 								/>
-							) : null}
+							) : (
+								<PlayIcon aria-hidden weight="fill" className="size-3.5" />
+							)}
 							{t("appBuilder.preview.boot.asleep.wake")}
 						</Button>
 						{wakeErrorText === null ? null : (
@@ -307,7 +316,7 @@ function BootCopy({
 	return (
 		<div>
 			<div className="flex items-baseline justify-between gap-3">
-				<h2 className="text-balance font-grotesk font-semibold @max-[560px]:text-[17px] text-[20px] text-white leading-[1.25] tracking-[-0.02em] rtl:tracking-normal">
+				<h2 className="text-balance font-semibold @max-[560px]:text-[18px] text-[21px] text-white leading-tight tracking-tight rtl:tracking-normal">
 					{t("appBuilder.preview.boot.title")}
 				</h2>
 				<ElapsedTime />
@@ -323,10 +332,10 @@ function BootCopy({
 
 /** Label color of a main step, per state. */
 const LABEL_CLASSES: Record<BootStep["state"], string> = {
-	pending: "text-white/50",
+	pending: "text-white/60",
 	active: "font-medium text-white/92",
-	done: "text-white/62",
-	failed: "text-white/62",
+	done: "text-white/70",
+	failed: "text-destructive",
 };
 
 /** One step: its icon, its label, and its detail line. The database row runs in the background, so it is quieter. */
@@ -418,21 +427,12 @@ function StepIcon({
 				</svg>
 			);
 		case "done":
-			// The amber check of the landing build log.
 			return (
-				<Check
-					className="size-4 text-spark"
-					strokeWidth={3.2}
-					aria-hidden="true"
-				/>
+				<CheckIcon aria-hidden weight="bold" className="size-4 text-spark" />
 			);
 		case "failed":
 			return (
-				<CircleAlert
-					className="size-4 text-destructive"
-					strokeWidth={1.75}
-					aria-hidden="true"
-				/>
+				<WarningCircleIcon aria-hidden className="size-4 text-destructive" />
 			);
 	}
 }
@@ -465,7 +465,7 @@ function DetailLine({
 		// A cycling line stays silent: the status line already names the step.
 		<span
 			aria-hidden={lines.length > 1}
-			className="relative col-start-2 text-pretty text-[12.5px] text-white/50 leading-[18px]"
+			className="relative col-start-2 text-pretty text-[12.5px] text-white/60 leading-[18px]"
 		>
 			<AnimatePresence mode="popLayout" initial={false}>
 				<motion.span
@@ -503,7 +503,7 @@ function ElapsedTime() {
 		<span
 			dir="ltr"
 			aria-hidden="true"
-			className="shrink-0 font-mono text-[12.5px] text-white/50 tabular-nums leading-none tracking-normal"
+			className="shrink-0 rounded-md bg-white/5 px-2 py-1 font-mono text-white/70 text-xs tabular-nums leading-none tracking-normal ring-1 ring-white/10 ring-inset"
 		>
 			{formatElapsed(elapsedMs)}
 		</span>

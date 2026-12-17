@@ -1,8 +1,7 @@
 /**
  * Converts a database message row into the API message shape.
- *
- * Database rows contain Date objects and raw JSON. API responses need strings
- * and safe JSON shapes.
+ * Called by `ChatService` and `ChatHistoryService`.
+ * Strips raw AI model identifiers from metadata and tool outputs before returning JSON.
  */
 import { type ChatMessage, messagePartsSchema } from "@wandit/contracts";
 // Drizzle can infer the TypeScript row type from the table schema.
@@ -15,7 +14,7 @@ import {
 // Type of one row from the messages table.
 export type MessageRow = typeof messages.$inferSelect;
 
-/** Removes internal model details from stored V1 and V2 messages before the browser receives them. */
+/** Removes internal model and harness details from stored V1 and V2 messages before the browser receives them. */
 export function mapMessageRow(row: MessageRow): ChatMessage {
 	const parts = messagePartsSchema.safeParse(row.parts);
 	return {

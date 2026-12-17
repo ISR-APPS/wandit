@@ -1,9 +1,22 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { trophyLevelFor } from "@wandit/contracts";
 import { fallbackDictionary, I18nProvider } from "@wandit/internationalization";
 import { TooltipProvider } from "@wandit/ui/components/tooltip";
-import { type ComponentProps, createElement, type ReactNode } from "react";
+import {
+	type ComponentProps,
+	createElement,
+	type ReactNode,
+	useState,
+} from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The router is a third-party module. The stub lets the bar render outside a RouterProvider.
@@ -26,6 +39,8 @@ vi.mock("@tanstack/react-router", () => ({
 	useNavigate: () => vi.fn(),
 }));
 
+import { ProjectRewards } from "@/components/project-studio";
+import { trophiesKeys } from "@/features/trophies";
 import type { AppProject } from "../../api/dto";
 import { ProjectBar, ViewSwitcher } from "./top-bar";
 
@@ -39,33 +54,69 @@ const PROJECT: AppProject = {
 	versionNumber: 4,
 	unpublishedChanges: 3,
 	hasCodeChanges: true,
+	starterTemplateId: null,
 };
 
-// The bar shows tooltips and translated labels; the page mounts both providers.
-function renderBar(chatOpen: boolean) {
-	const onExpandChat = vi.fn();
-	// I18nProvider requires children in its props type for createElement calls.
+// Both halves of the bar use the page's translation and tooltip providers.
+function renderControls(controls: ReactNode) {
 	const providerProps: ComponentProps<typeof I18nProvider> = {
 		locale: "en",
 		dictionary: fallbackDictionary,
 		setLocale: () => {},
-		children: createElement(
-			TooltipProvider,
-			null,
-			createElement(ProjectBar, {
-				project: PROJECT,
-				chatOpen,
-				onExpandChat,
-				liveCommitSha: null,
-				onRestored: vi.fn(),
-			}),
-		),
+		children: createElement(TooltipProvider, null, controls),
 	};
 	render(createElement(I18nProvider, providerProps));
+}
+
+function renderBar(chatOpen: boolean) {
+	const onExpandChat = vi.fn();
+	renderControls(
+		createElement(ProjectBar, {
+			project: PROJECT,
+			chatOpen,
+			onExpandChat,
+			liveCommitSha: null,
+			onRestored: vi.fn(),
+		}),
+	);
 	return { onExpandChat };
 }
 
 afterEach(cleanup);
+
+it("keeps the trophy panel open while the first failed XP request retries", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { enabled: false, retry: false } },
+	});
+	const queryKey = trophiesKeys.list();
+	await client.prefetchQuery({
+		queryKey,
+		queryFn: () => Promise.reject(new Error("Trophies unavailable")),
+	});
+	renderControls(
+		createElement(
+			QueryClientProvider,
+			{ client },
+			createElement(ProjectRewards),
+		),
+	);
+	fireEvent.click(screen.getByRole("button", { name: /Your trophies/ }));
+	expect(screen.getByRole("alert")).toBeTruthy();
+
+	// Keep the retry pending until the summary replaces the error with its loading state.
+	void client.prefetchQuery({
+		queryKey,
+		queryFn: () => new Promise<never>(() => {}),
+	});
+	await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	client.setQueryData(queryKey, {
+		points: 415,
+		level: trophyLevelFor(415),
+		trophies: [],
+	});
+	expect(await screen.findByRole("heading", { name: /Blaze/ })).toBeTruthy();
+	expect(screen.getByRole("button", { name: /415 XP/ })).toBeTruthy();
+});
 
 describe("ProjectBar", () => {
 	it("shows the project name and hides the expand button while the chat is open", () => {
@@ -82,28 +133,44 @@ describe("ProjectBar", () => {
 });
 
 describe("ViewSwitcher", () => {
-	it("lists Preview, Code, and More, and no Cloud view", () => {
+	it("reveals the selected work view under the chat on a phone", () => {
+		function PhoneViews() {
+			const [isOpen, onOpenChange] = useState(true);
+			const [view, onChangeView] = useState<"preview" | "more">("preview");
+			return createElement(ViewSwitcher, {
+				view,
+				onChangeView,
+				mobileChat: { isOpen, onOpenChange },
+			});
+		}
+
+		renderControls(createElement(PhoneViews));
+
+		const selected = () => screen.getByRole("button", { pressed: true });
+		const preview = screen.getByRole("button", { name: "Preview" });
+		expect(selected()).not.toBe(preview);
+		fireEvent.click(preview);
+		expect(selected()).toBe(preview);
+		const chat = screen.getByRole("button", { name: "Chat" });
+		fireEvent.click(chat);
+		expect(selected()).toBe(chat);
+		const more = screen.getByRole("button", { name: "More" });
+		fireEvent.click(more);
+		expect(selected()).toBe(more);
+	});
+
+	it("lists Preview and More, and no Cloud or Code view", () => {
 		const onChangeView = vi.fn();
-		const providerProps: ComponentProps<typeof I18nProvider> = {
-			locale: "en",
-			dictionary: fallbackDictionary,
-			setLocale: () => {},
-			// The icon-only views show their label in a tooltip.
-			children: createElement(
-				TooltipProvider,
-				null,
-				createElement(ViewSwitcher, { view: "preview", onChangeView }),
-			),
-		};
-		render(createElement(I18nProvider, providerProps));
+		renderControls(
+			createElement(ViewSwitcher, { view: "preview", onChangeView }),
+		);
 
 		const views = screen.getByRole("group", { name: "Workspace views" });
 		expect(
 			[...views.querySelectorAll("button")].map(
 				(button) => button.getAttribute("aria-label") ?? button.textContent,
 			),
-		).toEqual(["Preview", "Code", "More"]);
-		expect(screen.queryByRole("button", { name: "Cloud" })).toBeNull();
+		).toEqual(["Preview", "More"]);
 
 		fireEvent.click(screen.getByRole("button", { name: "More" }));
 		expect(onChangeView).toHaveBeenCalledWith("more");

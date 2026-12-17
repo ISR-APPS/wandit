@@ -1,16 +1,23 @@
 /**
  * `commitTurn`: the one-commit-per-turn write (WANDIT-171).
  * The builder-turn task and the restore flow call it after a turn's file
- * changes. It runs git inside the sandbox through `SandboxHandle.exec`,
- * stores the patch and numstat in R2, pushes to code.storage, writes the
- * `app_commits` row, and moves the `main` head compare-and-swap. The task
- * calls it through `commitTurnUnlessClean`, which skips a turn with no change.
+ * changes; the theme save calls it for theme.json only; the GitHub Update
+ * calls it for its merge commit. The MCP `apply_changes` tool calls it for
+ * the paths that the agent changed. The `apply-starter-template` task calls
+ * it for the files of a starter template. It runs git inside the sandbox through
+ * `SandboxHandle.exec`. It stores the patch and numstat in R2, pushes to
+ * code.storage, writes the `app_commits` row, and moves the `main` head
+ * compare-and-swap. Then it schedules the GitHub sync through
+ * `GithubSyncScheduler`. The task calls it through `commitTurnUnlessClean`,
+ * which skips a turn with no change.
  */
 import { type GitNumstatEntry, parseNumstat } from "../../domain/git-numstat";
 import type { GitStore } from "../../domain/ports/git-store";
+import type { GithubSyncScheduler } from "../../domain/ports/github-sync-scheduler";
 import type {
 	SandboxExecResult,
 	SandboxHandle,
+	SandboxReader,
 } from "../../domain/ports/sandbox-provider";
 import type {
 	AppCommitRow,
@@ -30,6 +37,24 @@ const PATCH_MAX_BYTES = 1_048_576;
 // LIMIT: one push uploads in 120 s, about 240 MB at the 2 MB/s of the probe
 // link. Upgrade: scale the TTL with the pack size.
 const PUSH_CREDENTIAL_TTL_SECONDS = 120;
+
+// Security: the agent can edit .gitignore. So the server keeps the build
+// output of the three templates and the sandbox env file out of every
+// full-tree commit.
+// Only the exact name .env: the templates track .env.example, and the server
+// writes only <workspaceDir>/.env.
+// LIMIT: a file that the agent force-adds to the index, or that an old commit
+// already tracks, stays in git. The clean check does not see a force-added
+// file, so the next commit takes it. Upgrade: git rm -r --cached on these
+// paths before the commit.
+const FULL_TREE_PATHSPEC = [
+	".",
+	":(exclude,glob)**/node_modules/**",
+	":(exclude,glob)**/dist/**",
+	":(exclude,glob)**/.wrangler/**",
+	":(exclude,glob)**/.expo/**",
+	":(exclude,glob)**/.env",
+] as const;
 
 /** What `commitTurn` persists; `VersionsService` answers it on restore. */
 export type CommitTurnResult = {
@@ -58,34 +83,58 @@ export type PutPatch = (
 	body: string | Uint8Array,
 ) => Promise<void>;
 
-/** Dependencies `commitTurn` needs; the task and the service pass them. */
+/**
+ * Dependencies `commitTurn` needs. The builder-turn deps, `VersionsService`,
+ * and `AppThemeService` build them.
+ */
 export type CommitTurnDeps = {
 	gitStore: GitStore;
 	appCommits: CommitTurnStore;
 	putPatch: PutPatch;
+	/** Queues the GitHub push after the head moves. It does nothing for a project without a link. */
+	githubSync: GithubSyncScheduler;
 };
 
-/** One commit input; the task fills the turn fields, a restore nulls them. */
+/**
+ * One commit input. The task fills the turn fields. A restore, a theme save,
+ * and a GitHub Update set them to null. A starter template commit sets only the chat.
+ */
 export type CommitTurnInput = {
 	projectId: string;
-	/** The user whose action made the commit (turn author or restorer). */
+	/** The user whose action made the commit: the turn author, the restorer, or the user who saved the theme. */
 	userId: string;
 	/** Org workspace of the project, or null on a personal project. */
 	organizationId: string | null;
-	/** The chat whose turn produced the commit; null on a restore. */
+	/** The chat whose turn produced the commit, or the first chat of a starter template project; null on a restore, a theme save, and a GitHub Update. */
 	chatId: string | null;
-	/** The `builder_turns` row; null on a restore, which is not a turn. */
+	/** The `builder_turns` row; null on a restore, a theme save, a GitHub Update, an MCP edit, and a starter template, which are not turns. */
 	turnId: string | null;
-	/** Assistant message id; `restore-<uuid>` or `pre-restore-<uuid>` (its wip save) on a restore. */
+	/**
+	 * Assistant message id; `restore-<uuid>` or `pre-restore-<uuid>` (its wip save) on a restore,
+	 * `theme-<uuid>` on a theme save, `github-<uuid>` or `pre-github-<uuid>` on a GitHub Update,
+	 * `mcp-<uuid>` on an `apply_changes` call. On a starter template commit, the id of the first user message.
+	 */
 	messageId: string;
-	source: "agent" | "wip" | "restore";
+	/**
+	 * The `app_commit_source` value. "github" is the merge commit of a GitHub Update; the sandbox then has MERGE_HEAD set.
+	 * "mcp" is a direct file edit of an external coding agent. "starter" is the overlay of a starter template.
+	 */
+	source: "agent" | "wip" | "restore" | "theme" | "github" | "mcp" | "starter";
 	summary: string;
 	restoredFromSha?: string;
+	/**
+	 * Worktree paths that the commit holds. Without it, the commit holds every change (`git add -A`)
+	 * except the build output and the `.env` files that `FULL_TREE_PATHSPEC` excludes.
+	 * The theme save names only src/styles/theme.json, so the files of a failed turn stay uncommitted.
+	 * Each path is a file name, never a glob or a pathspec magic word.
+	 */
+	paths?: string[];
 };
 
 /**
  * One sandbox `exec` failure. The message carries the command line and the
- * stderr text with any credential redacted.
+ * stderr text. For `git add` and `git commit`, it carries only the step name
+ * in place of the command line. Each credential in the text shows as `***`.
  */
 export class CommitTurnError extends Error {
 	constructor(message: string) {
@@ -107,18 +156,32 @@ export function versionNumstatKey(projectId: string, sha: string): string {
 /**
  * Commits the sandbox worktree as one version and pushes it to
  * code.storage. Write order per WANDIT-171: patch files to R2, push to the
- * remote, the `app_commits` row, then the `main` head CAS. The
+ * remote, the `app_commits` row, the `main` head CAS, then the GitHub sync
+ * schedule. The
  * `msg/<messageId>` tag is the idempotency key: a retried call does not
- * add a second commit for the same message.
+ * add a second commit for the same message. With `input.paths`, the commit
+ * holds only those paths, also when other files are staged.
  */
 export async function commitTurn(
-	sandbox: SandboxHandle,
+	sandbox: SandboxReader,
 	deps: CommitTurnDeps,
 	input: CommitTurnInput,
 ): Promise<CommitTurnResult> {
-	const exec = (args: string[]) => mustRunGit(sandbox, args, CommitTurnError);
+	const exec = (args: string[], label?: string) =>
+		mustRunGit(sandbox, args, CommitTurnError, { label });
+	// A pathspec after `--` makes `git commit` take only these paths and leave
+	// the rest of the index out of the commit. `--literal-pathspecs` reads each
+	// path as a file name: an MCP path such as `src/*` must not add other files.
+	const pathspec = input.paths === undefined ? [] : ["--", ...input.paths];
+	const literal = input.paths === undefined ? [] : ["--literal-pathspecs"];
 
-	await exec(["add", "-A"]);
+	// Security: the fixed labels keep the paths and the summary out of logs and Sentry. MCP agents send both.
+	await exec(
+		input.paths === undefined
+			? ["add", "-A", "--", ...FULL_TREE_PATHSPEC]
+			: [...literal, "add", ...pathspec],
+		"git add",
+	);
 
 	// A retried turn must not add a second commit for the same message. The
 	// Wandit-Message trailer on HEAD means the commit already exists.
@@ -147,16 +210,21 @@ export async function commitTurn(
 		}
 		// `--no-verify` skips the pre-commit and commit-msg hooks a second way,
 		// next to the `core.hooksPath` flag of `mustRunGit` (WANDIT-282).
-		await exec([
-			"-c",
-			"user.name=wandit",
-			"-c",
-			"user.email=builder@wandit.dev",
-			"commit",
-			"--no-verify",
-			"--allow-empty",
-			...trailers,
-		]);
+		await exec(
+			[
+				"-c",
+				"user.name=wandit",
+				"-c",
+				"user.email=builder@wandit.dev",
+				...literal,
+				"commit",
+				"--no-verify",
+				"--allow-empty",
+				...trailers,
+				...pathspec,
+			],
+			"git commit",
+		);
 	}
 
 	// `tag -f` is idempotent: a retry points the tag at the same commit.
@@ -170,10 +238,24 @@ export async function commitTurn(
 	});
 	const parentSha = parent.exitCode === 0 ? parent.stdout.trim() : null;
 
-	const numstatOutput = await exec(["show", "--numstat", "--format=", "HEAD"]);
+	// A merge commit of a GitHub Update prints a combined diff, which is empty
+	// for a clean merge. The first-parent diff shows what the merge changed.
+	// Other commits have one parent, so the flag changes nothing for them.
+	const numstatOutput = await exec([
+		"show",
+		"--diff-merges=first-parent",
+		"--numstat",
+		"--format=",
+		"HEAD",
+	]);
 	const numstat = parseNumstat(numstatOutput.stdout);
 
-	const patchOutput = await exec(["show", "--format=", "HEAD"]);
+	const patchOutput = await exec([
+		"show",
+		"--diff-merges=first-parent",
+		"--format=",
+		"HEAD",
+	]);
 	// The cap counts bytes, not UTF-16 units, so a patch full of multibyte
 	// characters still stays under 1 MiB. A cut tail character is lost.
 	const patch = Buffer.from(patchOutput.stdout, "utf8").subarray(
@@ -237,14 +319,17 @@ export async function commitTurn(
 	if (!swapped) {
 		await recoverPushedHead(sandbox, deps, input, sha);
 	}
+	// Only after the head moved: the sync run reads `app_branches(main)`.
+	await deps.githubSync.scheduleIfLinked(input.projectId, `push:${sha}`);
 
 	return { sha, parentSha, numstat, patchKey, commit };
 }
 
 /**
  * The builder-turn commit: `commitTurn`, or null when the turn changed no
- * file. A text-only turn then costs one sandbox command and one row read
- * instead of about 7 s of git, R2, and push work. A failed status read
+ * file outside the `FULL_TREE_PATHSPEC` excludes. A text-only turn then
+ * costs one sandbox command and one row read instead of about 7 s of git,
+ * R2, and push work. A failed status read
  * commits as before: an unknown tree must not lose work. The restore also
  * calls it to save uncommitted files before its reset.
  */
@@ -256,9 +341,15 @@ export async function commitTurnUnlessClean(
 	// One command: `git status` lists every changed or new file, and the
 	// marker line carries HEAD. An empty list plus the stored head means
 	// the code.storage history already holds this tree.
+	// The status uses the same excludes as the add. Without them, an un-ignored node_modules makes
+	// each turn look changed, and each text-only turn then pushes an empty commit.
+	// No list value holds a single quote, so the quotes are safe.
 	const state = await sandbox.exec(
 		"sh",
-		["-c", 'git status --porcelain && echo "HEAD=$(git rev-parse HEAD)"'],
+		[
+			"-c",
+			`git status --porcelain -- ${FULL_TREE_PATHSPEC.map((spec) => `'${spec}'`).join(" ")} && echo "HEAD=$(git rev-parse HEAD)"`,
+		],
 		{ cwd: sandbox.workspaceDir },
 	);
 	const lines = state.stdout.split("\n").filter((line) => line.trim() !== "");
@@ -283,7 +374,7 @@ export async function commitTurnUnlessClean(
 // it. A diverged head is a real conflict. A missing row is not a lost
 // CAS: `upsertBranchHead` creates it for any parent sha.
 async function recoverPushedHead(
-	sandbox: SandboxHandle,
+	sandbox: SandboxReader,
 	deps: CommitTurnDeps,
 	input: CommitTurnInput,
 	sha: string,
@@ -329,7 +420,7 @@ async function recoverPushedHead(
 // Upgrade: push from the Trigger worker with a git bundle made in the
 // sandbox, or through the code.storage commit API.
 async function pushOnce(
-	sandbox: SandboxHandle,
+	sandbox: SandboxReader,
 	gitStore: GitStore,
 	projectId: string,
 ): Promise<{

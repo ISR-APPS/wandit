@@ -8,23 +8,34 @@
 import type {
 	AppLanguage,
 	AskUserKind,
+	BuilderTurnAction,
 	CodeSnapshotResponse,
+	HarnessCompactionOutput,
+	ProjectAccess,
 	ProjectEngine,
+	StarterTemplateNoteData,
+	TargetPlatform,
 	TurnDataParts,
+	TurnErrorData,
 	TurnPlanData,
 	TurnQuestionOption,
+	TurnSecretRequestData,
+	TurnSecurityReportData,
 	TurnSummaryData,
 	TurnTargetsData,
 } from "@wandit/contracts";
 import type { UIMessage } from "ai";
 
-/** What Wandit builds. Changes the preview frame, the More panels, and the publish targets. */
-export type AppProjectKind = "web" | "mobile";
+/**
+ * What Wandit builds: the `targetPlatform` values of the API. Changes the
+ * preview frame, the More panels, and the publish targets.
+ */
+export type AppProjectKind = TargetPlatform;
 
 export type AppProject = {
 	id: string;
 	name: string;
-	/** Set at creation from `targetPlatform`. It never changes, so Settings shows it as a badge. */
+	/** Set at creation from `targetPlatform`, or from the `desktop-app` framework. It never changes, so Settings shows it as a badge. */
 	kind: AppProjectKind;
 	/** Languages the agent builds the app in, from `projects.languages`. Settings lists them read-only. */
 	languages: AppLanguage[];
@@ -38,17 +49,30 @@ export type AppProject = {
 	unpublishedChanges: number;
 	/** False while the project holds only the template. The preview then covers the frame: the build step during a turn, else the waiting note. */
 	hasCodeChanges: boolean;
+	/**
+	 * Catalog id of the starter template the project started from. Null for a project from a prompt,
+	 * and after the host could not apply the starter template. Set with `hasCodeChanges` false: the host applies it now.
+	 */
+	starterTemplateId: string | null;
+	/**
+	 * The caller's project role and the project's workspace. Every V2 panel reads it,
+	 * never the workspace header role. Absent from an older API: full access, as before.
+	 */
+	access?: ProjectAccess;
 };
 
 /**
  * What a step row of the activity feed shows. Picks the icon and the label.
- * lib/turn-parts.ts maps each harness tool name to one kind.
+ * lib/turn-parts.ts maps each harness tool name to one kind. `deepSearch`
+ * is a `web_search` call with the input `depth: "deep"`.
  */
 export type BuilderStepKind =
 	| "edit"
 	| "explore"
 	| "run"
 	| "web"
+	| "deepSearch"
+	| "clone"
 	| "image"
 	| "database"
 	| "databaseCheck"
@@ -83,6 +107,20 @@ export type BuilderDiffLine = {
 	text: string;
 };
 
+/** One web page that a `web_search` call of a reply found. lib/turn-parts.ts makes it from the tool output. */
+export type BuilderSource = {
+	/** Page URL as the search sent it. One source per URL. */
+	url: string;
+	/** `url` when its protocol is http: or https:, else null: the row then renders no link. */
+	href: string | null;
+	/** Page title; the hostname when the page has no title. */
+	title: string;
+	/** Host of `url` without a leading "www.", for example "react.dev". The inline chips match links on it. */
+	hostname: string;
+	/** Site icon URL, always https:; null when the search sent none or another scheme. */
+	favicon: string | null;
+};
+
 /**
  * Custom data parts of an assistant message, made by lib/turn-parts.ts.
  * `thought`, `step`, and `note` are the activity of the turn: the details
@@ -91,8 +129,14 @@ export type BuilderDiffLine = {
  * `approval` waits for the user to allow a tool call. `plan` is the plan
  * of a Plan Mode turn that waits for "Build this plan". `error` is a turn
  * failure. `stopped` marks a turn the user stopped. `receipt` is the
- * settled cost of a turn. `targets` sits in a user message: the elements it
- * picked in the preview.
+ * cost of a turn in credits. `compaction` marks the point where the harness
+ * summarized the older conversation; both views show it. `security-report`
+ * ends a `security_scan` turn: the counts of its findings. `targets` sits in
+ * a user message: the elements it picked in the preview. `action` sits in a
+ * user message too: the @-tag of the sources menu. `starter-template`
+ * is the note of a project that started from a starter template.
+ * `sources` lists the pages of the `web_search` calls; the reply footer
+ * shows them. `follow-ups` holds the next ideas of `suggest_follow_ups`.
  */
 export type BuilderDataParts = {
 	thought: {
@@ -166,42 +210,70 @@ export type BuilderDataParts = {
 	 * card shows the "Build this plan" button.
 	 */
 	plan: TurnPlanData & { isOpen: boolean };
-	/** The `data-turn-error` payload as the stream sends it. */
-	error: { code: string; message: string; retryable: boolean };
+	/**
+	 * The `data-secret-request` payload: secrets the agent asks the user to
+	 * save via the encrypted inline tray above the composer.
+	 */
+	"secret-request": TurnSecretRequestData & {
+		/** True while no reply follows and no turn runs. The secret tray opens for it. */
+		isOpen: boolean;
+		/** True once a later reply exists. The chat shows a compact key receipt. */
+		isAnswered: boolean;
+	};
+	/**
+	 * The `data-turn-error` payload. `mode` is the mode of the failed turn,
+	 * from the payload or the live `data-turn-created` frame. Retry reads it.
+	 */
+	error: TurnErrorData;
 	/** The `data-turn-done` status of a turn the user stopped. */
 	stopped: { status: "canceled" };
 	receipt: {
 		/** Whole credits, rounded up from the centi-credits the stream sends. */
 		credits: number;
-		/** null until `data-turn-done` brings the settled receipt. */
-		modelId: string | null;
-		inputTokens: number;
-		outputTokens: number;
-		/** Prompt tokens the model read from its cache. Not part of `inputTokens`. */
-		cacheReadTokens: number;
-		/** Prompt tokens the model wrote to its cache. Not part of `inputTokens`. */
-		cacheWriteTokens: number;
 	};
+	/** The parsed `output` of the harness `compaction` tool part: the trigger only. */
+	compaction: HarnessCompactionOutput;
+	/** The `data-security-report` payload as the stream sends it. The chat card shows it; the panel reads the full report. */
+	"security-report": TurnSecurityReportData;
 	targets: TurnTargetsData;
+	/** The @-tag the user sent, from the optimistic part of use-builder-chat.ts or the stored user row. The bubble shows it. */
+	action: BuilderTurnAction;
+	/** The `data-starter-template` payload: the catalog id, and `applied` or `failed`. The apply step stores it; no turn sends it. */
+	"starter-template": StarterTemplateNoteData;
+	/** Pages of every `web_search` call of the reply, first seen first. Present only with at least one page. */
+	sources: { sources: BuilderSource[] };
+	/** Prompts of the last `suggest_follow_ups` call of the reply, 2 or 3. A click sends one as the next message. */
+	"follow-ups": { followUps: string[] };
+};
+
+/** Optional attribution metadata carried on hydrated and live builder messages. */
+export type BuilderMessageMetadata = {
+	/** ISO timestamp from `messages.created_at` for hydrated rows; absent on live turns. */
+	createdAt?: string;
+	/** V2 `builder_turns.id` UUID extracted from the live `data-turn-created` frame. */
+	turnId?: string;
 };
 
 /** One chat message in the AI SDK shape, as lib/turn-parts.ts maps it from a `TurnMessage`. */
-export type BuilderMessage = UIMessage<never, BuilderDataParts>;
+export type BuilderMessage = UIMessage<
+	BuilderMessageMetadata,
+	BuilderDataParts
+>;
 
 /** A message part of the builder. Same union the AI SDK gives for BuilderMessage. */
 export type BuilderMessagePart = BuilderMessage["parts"][number];
 
 /**
- * The real V2 message shape: no metadata, and the `data-*` parts the turn
+ * The real V2 message shape: optional attribution metadata, and the `data-*` parts the turn
  * stream sends (contracts `v2/turns.ts`). The cards stay on `BuilderMessage`;
  * `lib/turn-parts.ts` maps `TurnMessage` to it.
  */
-export type TurnMessage = UIMessage<never, TurnDataParts>;
+export type TurnMessage = UIMessage<BuilderMessageMetadata, TurnDataParts>;
 
 /** One part of a real V2 message: text, file, reasoning, or a `data-*` card. */
 export type TurnMessagePart = TurnMessage["parts"][number];
 
-/** A folder or a file of the sandbox worktree, for the Code view tree. */
+/** A folder or a file of the project, for the Code view tree. */
 export type { CodeTreeNode } from "@wandit/contracts";
 
 /**

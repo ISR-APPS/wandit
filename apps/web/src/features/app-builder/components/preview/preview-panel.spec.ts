@@ -37,6 +37,7 @@ const IDLE_BOOT: BootContext = {
 	backend: undefined,
 	hasCodeChanges: true,
 	isPlanning: false,
+	isStarterTemplateApplying: false,
 };
 
 /** A mint that answers `SANDBOX_NOT_RUNNING`, like the API while no sandbox runs. */
@@ -113,7 +114,7 @@ describe("PreviewPanel", () => {
 		const iframe = await screen.findByTitle(TITLE);
 		expect(iframe.getAttribute("src")).toBe(PREVIEW_URL);
 		expect(iframe.getAttribute("sandbox")).toBe(
-			"allow-scripts allow-same-origin allow-forms allow-popups allow-modals",
+			"allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads",
 		);
 		expect(iframe.getAttribute("sandbox")).not.toContain(
 			"allow-top-navigation",

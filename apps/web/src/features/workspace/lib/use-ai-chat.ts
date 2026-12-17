@@ -1,3 +1,9 @@
+/**
+ * React hook over the V1 AI chat of one page project. Owns the useChat instance,
+ * the request metadata of each turn, the error notices, and the billing banner state.
+ * Called by ai-chat-context.tsx. Calls chat.queries.ts and the AI chat stream route.
+ * At a turn end it refreshes the page, credits, trophies, and project caches.
+ */
 import { useChat } from "@ai-sdk/react";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
@@ -29,6 +35,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dispatchBillingError } from "@/features/billing/lib/billing-error-dispatch";
 import { creditsKeys } from "@/features/credits/api/credits.queries";
 import { chatAutostart, projectKeys } from "@/features/projects";
+import { trophiesKeys } from "@/features/trophies";
 import { workspaceScopeHeaders } from "@/features/workspaces/lib/workspace-scope";
 import { getServerUrl } from "@/lib/server-url";
 import {
@@ -81,6 +88,7 @@ export function hydrateAiChatMessages(
 	});
 }
 
+/** The one AI chat of a V1 project. AiChatProvider calls it one time for the two left panes. */
 export function useAiChat(projectId: string) {
 	const chatByProjectQuery = useChatByProjectQuery(projectId);
 	const chatId = chatByProjectQuery.data?.chatId;
@@ -113,6 +121,8 @@ export function useAiChat(projectId: string) {
 	const invalidateFinishedTurnData = useCallback(() => {
 		invalidatePageData();
 		void queryClient.invalidateQueries({ queryKey: creditsKeys.all });
+		// The action can unlock a trophy. The read stores it, and the toaster shows it.
+		void queryClient.invalidateQueries({ queryKey: trophiesKeys.all });
 		void queryClient.invalidateQueries({
 			queryKey: projectKeys.lists(),
 		});

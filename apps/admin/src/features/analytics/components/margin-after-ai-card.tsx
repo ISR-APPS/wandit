@@ -1,3 +1,8 @@
+/**
+ * "Margin after AI" table of the revenue analytics page: cash, provider cost, and margin for each row.
+ * RevenueAnalyticsPage renders it with `marginAfterAi` of the revenue response.
+ * The row order comes from adminAnalyticsMarginAfterAiPlans in packages/contracts.
+ */
 import type {
 	AdminAnalyticsMarginAfterAiPlan,
 	AdminAnalyticsMarginAfterAiRow,
@@ -39,19 +44,23 @@ type MarginAfterAiPlanMetadata = {
 	description: string;
 };
 
+/** Shown under the card title. It names the costs that the card leaves out. */
 const marginAfterAiMethod =
-	"Collected subscription cash minus metered AI-provider cost. Shared infrastructure bills are not allocated per plan — they live in the blended gross margin.";
+	"Collected plan and top-up cash minus metered provider cost. Shared infrastructure bills are not allocated per plan — they live in the blended gross margin.";
 
+/** One text for each number column. The info icon next to the column head shows it. */
 const marginAfterAiColumnTooltips = {
 	revenue:
-		"Subscription invoice cash collected in the selected range, attributed to the plan of the paying subscription.",
+		"Cash collected in the selected range, before refunds. A plan row counts the invoices of its subscriptions. The Top-up row counts the USD value of all top-up receipts.",
 	aiCost:
-		"Metered AI-provider cost of the owners on this plan, from AI usage events in the selected range.",
-	margin: "Revenue less AI cost. Negative when AI costs more than it collects.",
+		"Metered provider cost of the owners in this row, from usage events in the selected range.",
+	margin:
+		"Revenue less provider cost. Negative when the providers cost more than the row collects.",
 	marginPct:
-		"Margin as a share of the plan's revenue. Blank when the plan collected no revenue.",
+		"Margin as a share of the row's revenue. Blank when the row collected no revenue.",
 } as const;
 
+/** Label and one-line description of each row. "topup" and "free" are owner groups, not billing plans. */
 const marginAfterAiPlanMetadata: Record<
 	AdminAnalyticsMarginAfterAiPlan,
 	MarginAfterAiPlanMetadata
@@ -68,9 +77,13 @@ const marginAfterAiPlanMetadata: Record<
 		label: "Business",
 		description: "Collected Business invoices",
 	},
+	topup: {
+		label: "Top-up",
+		description: "Owners with a top-up or a paid Starter pass and no live plan",
+	},
 	free: {
 		label: "Free",
-		description: "Owners with no live subscription",
+		description: "Owners with no live plan and no top-up",
 	},
 };
 
@@ -91,6 +104,7 @@ function orderMarginAfterAiRows(
 	);
 }
 
+/** Table with one row for each entry of the contract list and an "All plans" total row. */
 function MarginAfterAiCard({ marginAfterAi }: MarginAfterAiCardProps) {
 	const rows = orderMarginAfterAiRows(marginAfterAi);
 	const totalRevenueCents = rows.reduce(
@@ -126,8 +140,8 @@ function MarginAfterAiCard({ marginAfterAi }: MarginAfterAiCardProps) {
 			<CardContent className="p-0">
 				<Table className="min-w-[680px]">
 					<TableCaption className="sr-only">
-						Collected subscription cash, metered AI-provider cost, and the
-						margin between them for each plan in the selected range.
+						Collected plan and top-up cash, metered provider cost, and the
+						margin between them for each row in the selected range.
 					</TableCaption>
 					<TableHeader className="bg-muted/20">
 						<TableRow className="hover:bg-transparent">
@@ -143,9 +157,9 @@ function MarginAfterAiCard({ marginAfterAi }: MarginAfterAiCardProps) {
 							</TableHead>
 							<TableHead className="min-w-28">
 								<div className="flex items-center justify-end gap-1">
-									AI cost
+									Provider cost
 									<MetricInfoTooltip
-										label="AI cost"
+										label="Provider cost"
 										content={marginAfterAiColumnTooltips.aiCost}
 									/>
 								</div>
@@ -250,7 +264,8 @@ function MarginAfterAiCard({ marginAfterAi }: MarginAfterAiCardProps) {
 
 			<div className="border-t bg-muted/20 px-5 py-3 text-muted-foreground text-xs leading-relaxed">
 				Owners are attributed to their current plan, so an owner who upgraded
-				inside the range carries all of their AI cost on the new plan.
+				inside the range carries all of their provider cost on the new plan. The
+				top-up cash of a plan owner is in the Top-up row.
 			</div>
 		</Card>
 	);

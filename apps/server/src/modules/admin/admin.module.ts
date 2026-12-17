@@ -9,7 +9,10 @@ import { Sentry } from "@wandit/observability/nestjs";
 import { DatabaseModule } from "../../infrastructure/database/database.module";
 import { AuditEventsService } from "../app-builder/application/services/audit-events.service";
 import { AuditEventsRepository } from "../app-builder/infrastructure/persistence/audit-events.repository";
+import { DesktopBuildsRepository } from "../app-builder/infrastructure/persistence/desktop-builds.repository";
 import { BillingWebhookEventsRepository } from "../billing/infrastructure/persistence/billing-webhook-events.repository";
+import { PaidOwnerRepository } from "../billing/infrastructure/persistence/paid-owner.repository";
+import { StarterPassesRepository } from "../billing/infrastructure/persistence/starter-passes.repository";
 import { TriggerBillingWebhookDispatcherService } from "../billing/infrastructure/trigger/trigger-billing-webhook-dispatcher.service";
 import { CreditsModule } from "../credits/credits.module";
 import { DomainsModule } from "../domains/domains.module";
@@ -29,9 +32,14 @@ import { AdminPagePreviewService } from "./application/services/admin-page-previ
 import { AdminProjectsService } from "./application/services/admin-projects.service";
 import { AdminPublicationsService } from "./application/services/admin-publications.service";
 import { AdminStatsService } from "./application/services/admin-stats.service";
+import { AdminUsageService } from "./application/services/admin-usage.service";
 import { AdminUsersService } from "./application/services/admin-users.service";
 import { AdminWebhookReplayService } from "./application/services/admin-webhook-replay.service";
-import { PublicationSuspensionService } from "./application/services/publication-suspension.service";
+import {
+	DESKTOP_RELEASE_OBJECTS,
+	PublicationSuspensionService,
+	r2DesktopReleaseObjects,
+} from "./application/services/publication-suspension.service";
 import { AdminRepository } from "./infrastructure/persistence/admin.repository";
 import { AdminAnalyticsRepository } from "./infrastructure/persistence/admin-analytics.repository";
 import { AdminAuditRepository } from "./infrastructure/persistence/admin-audit.repository";
@@ -41,6 +49,7 @@ import { AdminCreditGrantsRepository } from "./infrastructure/persistence/admin-
 import { AdminFunnelContactsRepository } from "./infrastructure/persistence/admin-funnel-contacts.repository";
 import { AdminOrganizationsRepository } from "./infrastructure/persistence/admin-organizations.repository";
 import { AdminOverviewRepository } from "./infrastructure/persistence/admin-overview.repository";
+import { AdminUsageRepository } from "./infrastructure/persistence/admin-usage.repository";
 import { AdminAnalyticsController } from "./presentation/http/controllers/admin-analytics.controller";
 import { AdminConversationsController } from "./presentation/http/controllers/admin-conversations.controller";
 import { AdminCostsController } from "./presentation/http/controllers/admin-costs.controller";
@@ -50,6 +59,7 @@ import { AdminOrganizationsController } from "./presentation/http/controllers/ad
 import { AdminProjectsController } from "./presentation/http/controllers/admin-projects.controller";
 import { AdminPublicationsController } from "./presentation/http/controllers/admin-publications.controller";
 import { AdminStatsController } from "./presentation/http/controllers/admin-stats.controller";
+import { AdminUsageController } from "./presentation/http/controllers/admin-usage.controller";
 import { AdminUsersController } from "./presentation/http/controllers/admin-users.controller";
 import { AdminWebhooksController } from "./presentation/http/controllers/admin-webhooks.controller";
 
@@ -65,6 +75,7 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 		AdminPublicationsController,
 		AdminUsersController,
 		AdminStatsController,
+		AdminUsageController,
 		AdminWebhooksController,
 	],
 	imports: [
@@ -98,10 +109,12 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 		AdminProjectsService,
 		AdminPublicationsService,
 		AdminStatsService,
+		AdminUsageRepository,
+		AdminUsageService,
 		AdminUsersService,
 		AdminWebhookReplayService,
 		AuditEventsRepository,
-		// AppBuilderModule loads only with V2_BUILDER_ENABLED, so the suspend
+		// AppBuilderModule does not export its audit writer, so the suspend
 		// switch builds its own audit writer, with the same factory.
 		{
 			provide: AuditEventsService,
@@ -110,7 +123,17 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 			inject: [AuditEventsRepository],
 		},
 		BillingWebhookEventsRepository,
+		// The suspend switch withdraws the desktop release: it clears the
+		// current build and every installer key, then deletes `desktop/<id>/`
+		// on R2. AppBuilderModule may not load, so this module registers the
+		// repository itself.
+		DesktopBuildsRepository,
+		{ provide: DESKTOP_RELEASE_OBJECTS, useValue: r2DesktopReleaseObjects },
+		// The organization detail shows the paid state of the pool. BillingModule does not export it.
+		PaidOwnerRepository,
 		PublicationSuspensionService,
+		// The user and organization routes read, grant, and revoke the Starter pass. It needs only DATABASE.
+		StarterPassesRepository,
 		TriggerBillingWebhookDispatcherService,
 	],
 })

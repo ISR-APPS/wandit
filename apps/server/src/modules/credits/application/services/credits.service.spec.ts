@@ -42,9 +42,10 @@ class InMemoryCreditsRepository {
 	readonly usageEvents: Required<SeedUsageEvent>[] = [];
 	readonly transactionInputs: Array<CreditsTransaction | undefined> = [];
 	readonly writeClients: unknown[] = [];
+	/** What the snapshot SQL answers for `starter_pass_required`, for every pool. */
+	starterPassRequired = false;
 	private lock: Promise<void> = Promise.resolve();
 	private nextId = 1;
-	private nextPoolId = 1;
 	private readonly tx = {} as CreditsTransaction;
 
 	async withOwnerLock<T>(
@@ -122,6 +123,7 @@ class InMemoryCreditsRepository {
 			settledPlan: balance.plan + holds.plan,
 			settledPromo: balance.promo + holds.promo,
 			settledTopup: balance.topup + holds.topup,
+			starterPassRequired: this.starterPassRequired,
 		};
 	}
 
@@ -206,21 +208,6 @@ class InMemoryCreditsRepository {
 		return row;
 	}
 
-	async listRefundablePlanHolds(
-		owner: CreditOwner,
-		_client?: unknown,
-	): Promise<CreditPlanHoldRow[]> {
-		return [...this.planHolds.values()]
-			.filter(
-				(hold) => this.ownerMatches(hold, owner) && hold.refundableCredits > 0,
-			)
-			.sort(
-				(left, right) =>
-					left.createdAt.getTime() - right.createdAt.getTime() ||
-					left.consumeIdempotencyKey.localeCompare(right.consumeIdempotencyKey),
-			);
-	}
-
 	async findPlanHoldPools(
 		poolIds: string[],
 		_client?: unknown,
@@ -229,35 +216,6 @@ class InMemoryCreditsRepository {
 			const pool = this.planHoldPools.get(poolId);
 			return pool ? [pool] : [];
 		});
-	}
-
-	async insertPlanHoldPool(input: {
-		boundaryIdempotencyKey: string;
-		remainingCredits: number;
-		owner: CreditOwner;
-	}): Promise<CreditPlanHoldPoolRow> {
-		const existing = [...this.planHoldPools.values()].find(
-			(pool) => pool.boundaryIdempotencyKey === input.boundaryIdempotencyKey,
-		);
-
-		if (existing) {
-			return existing;
-		}
-
-		const now = new Date(this.nextId * 1000);
-		const pool = {
-			boundaryIdempotencyKey: input.boundaryIdempotencyKey,
-			closedAt: null,
-			createdAt: now,
-			id: `hold_pool_${this.nextPoolId}`,
-			remainingCredits: input.remainingCredits,
-			updatedAt: now,
-			...ownerColumns(input.owner),
-		} satisfies CreditPlanHoldPoolRow;
-
-		this.nextPoolId += 1;
-		this.planHoldPools.set(pool.id, pool);
-		return pool;
 	}
 
 	async updatePlanHoldRefundable(
@@ -336,71 +294,6 @@ class InMemoryCreditsRepository {
 		};
 		this.planHolds.set(consumeIdempotencyKey, updated);
 		return updated;
-	}
-
-	async applyPlanHoldBoundary(
-		owner: CreditOwner,
-		poolId: string | null,
-	): Promise<void> {
-		for (const [key, hold] of this.planHolds) {
-			if (!this.ownerMatches(hold, owner) || hold.refundableCredits === 0) {
-				continue;
-			}
-
-			this.planHolds.set(
-				key,
-				hold.active && poolId
-					? { ...hold, poolId, updatedAt: new Date() }
-					: {
-							...hold,
-							poolId: null,
-							refundableCredits: 0,
-							updatedAt: new Date(),
-						},
-			);
-		}
-	}
-
-	async closePlanHoldPools(
-		owner: CreditOwner,
-		poolIds: string[],
-	): Promise<void> {
-		for (const poolId of poolIds) {
-			const pool = this.planHoldPools.get(poolId);
-
-			if (pool && this.ownerMatches(pool, owner)) {
-				this.planHoldPools.set(poolId, {
-					...pool,
-					closedAt: new Date(),
-					remainingCredits: 0,
-					updatedAt: new Date(),
-				});
-			}
-		}
-	}
-
-	async forfeitAllPlanHolds(owner: CreditOwner): Promise<void> {
-		const poolIds = new Set<string>();
-
-		for (const [key, hold] of this.planHolds) {
-			if (!this.ownerMatches(hold, owner) || hold.refundableCredits === 0) {
-				continue;
-			}
-
-			if (hold.poolId) {
-				poolIds.add(hold.poolId);
-			}
-
-			this.planHolds.set(key, {
-				...hold,
-				active: false,
-				poolId: null,
-				refundableCredits: 0,
-				updatedAt: new Date(),
-			});
-		}
-
-		await this.closePlanHoldPools(owner, [...poolIds]);
 	}
 
 	seed(input: SeedLedgerEntry) {
@@ -931,199 +824,6 @@ describe("CreditsService", () => {
 		});
 	});
 
-	it("caps an in-flight plan reservation at a refill boundary before settlement can restore it", async () => {
-		const { repository, service } = setup();
-
-		repository.seed({
-			bucket: "plan",
-			delta: 200,
-			kind: "grant",
-			userId: "user_1",
-		});
-		await service.consume(userOwner("user_1"), 200, {
-			idempotencyKey: "reserve:event_1",
-			meta: { action: "chat" },
-			planHold: "active",
-		});
-
-		await expect(
-			service.applyCappedRefill(userOwner("user_1"), 100, {
-				idempotencyKey: "inv:in_renewal:grant",
-			}),
-		).resolves.toMatchObject({
-			carriedCredits: 100,
-			expiredCredits: 100,
-			preRefillPlanBalance: 200,
-			replayed: false,
-		});
-		expect(await service.getBalance(userOwner("user_1"))).toMatchObject({
-			plan: 100,
-		});
-
-		const refund = await service.refundConsumeAmount(
-			userOwner("user_1"),
-			"reserve:event_1",
-			{
-				amount: 200,
-				idempotencyKey: "settle-refund:event_1",
-			},
-		);
-		const rowCount = repository.rows.length;
-
-		expect(refund).toMatchObject([
-			{
-				bucket: "plan",
-				delta: 100,
-				meta: {
-					idempotencyFingerprint: {
-						forfeitedPlanCredits: 100,
-						grantedAmount: 100,
-					},
-				},
-			},
-		]);
-		expect(await service.getBalance(userOwner("user_1"))).toEqual({
-			balance: 200,
-			plan: 200,
-			promo: 0,
-			topup: 0,
-		});
-
-		await expect(
-			service.refundConsumeAmount(userOwner("user_1"), "reserve:event_1", {
-				amount: 200,
-				idempotencyKey: "settle-refund:event_1",
-			}),
-		).resolves.toEqual(refund);
-		expect(repository.rows).toHaveLength(rowCount);
-	});
-
-	it("forfeits held plan entitlement on deletion while still refunding non-plan reservation buckets", async () => {
-		const { repository, service } = setup();
-
-		repository.seed({
-			bucket: "plan",
-			delta: 100,
-			kind: "grant",
-			userId: "user_1",
-		});
-		repository.seed({
-			bucket: "topup",
-			delta: 25,
-			kind: "topup",
-			userId: "user_1",
-		});
-		await service.consume(userOwner("user_1"), 125, {
-			idempotencyKey: "reserve:event_deleted",
-			meta: { action: "chat" },
-			planHold: "active",
-		});
-
-		await expect(
-			service.expirePlanRemainder(userOwner("user_1"), {
-				idempotencyKey: "sub-delete:sub_1:expire",
-			}),
-		).resolves.toBe(0);
-
-		await expect(
-			service.refundConsumeAmount(
-				userOwner("user_1"),
-				"reserve:event_deleted",
-				{
-					amount: 125,
-					idempotencyKey: "settle-refund:event_deleted",
-				},
-			),
-		).resolves.toMatchObject([
-			{
-				bucket: "topup",
-				delta: 25,
-				meta: {
-					idempotencyFingerprint: {
-						forfeitedPlanCredits: 100,
-						grantedAmount: 25,
-					},
-				},
-			},
-		]);
-		expect(await service.getBalance(userOwner("user_1"))).toEqual({
-			balance: 25,
-			plan: 0,
-			promo: 0,
-			topup: 25,
-		});
-		expect(repository.planHolds.get("reserve:event_deleted")).toMatchObject({
-			active: false,
-			poolId: null,
-			refundableCredits: 0,
-		});
-	});
-
-	it("expires only positive plan remainder and is replay-safe", async () => {
-		const { repository, service } = setup();
-
-		repository.seed({
-			bucket: "plan",
-			delta: 7,
-			kind: "grant",
-			userId: "user_1",
-		});
-		repository.seed({
-			bucket: "topup",
-			delta: 4,
-			kind: "topup",
-			userId: "user_1",
-		});
-
-		await expect(
-			service.expirePlanRemainder(userOwner("user_1"), {
-				idempotencyKey: "expire:cycle_1",
-			}),
-		).resolves.toBe(7);
-		expect(await service.getBalance(userOwner("user_1"))).toEqual({
-			balance: 4,
-			plan: 0,
-			promo: 0,
-			topup: 4,
-		});
-		const rowCount = repository.rows.length;
-
-		await expect(
-			service.expirePlanRemainder(userOwner("user_1"), {
-				idempotencyKey: "expire:cycle_2",
-			}),
-		).resolves.toBe(0);
-		await expect(
-			service.expirePlanRemainder(userOwner("user_1"), {
-				idempotencyKey: "expire:cycle_1",
-			}),
-		).resolves.toBe(7);
-		expect(repository.rows).toHaveLength(rowCount);
-	});
-
-	it("caps expireAmount at the current plan balance", async () => {
-		const { repository, service } = setup();
-
-		repository.seed({
-			bucket: "plan",
-			delta: 4,
-			kind: "grant",
-			userId: "user_1",
-		});
-
-		await expect(
-			service.expireAmount(userOwner("user_1"), 10, {
-				idempotencyKey: "expire:amount_1",
-			}),
-		).resolves.toBe(4);
-		expect(repository.rows.at(-1)).toMatchObject({
-			bucket: "plan",
-			delta: -4,
-			idempotencyKey: "expire:amount_1",
-			kind: "expire",
-		});
-	});
-
 	it("revokes from top-up by default and replays the idempotency key without a new row", async () => {
 		const { repository, service } = setup();
 
@@ -1351,9 +1051,19 @@ describe("CreditsService.consume admission requirePositiveBalance", () => {
 		expect(repository.rows).toHaveLength(1);
 	});
 
-	it("admits on the settled balance while a reserve hold dips the raw balance negative", async () => {
+	it.each([
+		{ outcome: "admits", parentHoldCredits: 0, requireUnheldBalance: false },
+		// The running hold is another page build.
+		{ outcome: "rejects", parentHoldCredits: 0, requireUnheldBalance: true },
+		// The running hold is the chat turn of the child page build.
+		{ outcome: "admits", parentHoldCredits: 1000, requireUnheldBalance: true },
+	])("$outcome on the settled balance while a reserve hold dips the raw balance negative (requireUnheldBalance $requireUnheldBalance, parent hold $parentHoldCredits cc)", async ({
+		outcome,
+		parentHoldCredits,
+		requireUnheldBalance,
+	}) => {
 		const { repository, service } = setup();
-		// 7 credits granted, then a 10-credit page-build hold: raw -300, settled 700.
+		// 7 credits granted, then a 10-credit hold: raw -300, settled 700.
 		repository.seed({
 			bucket: "plan",
 			delta: 700,
@@ -1374,13 +1084,21 @@ describe("CreditsService.consume admission requirePositiveBalance", () => {
 		});
 		repository.seedUsageEvent({ reservedCredits: 1000, userId: "user_1" });
 
-		await expect(
-			service.consume(userOwner("user_1"), 10, {
-				admission: "requirePositiveBalance",
-				idempotencyKey: "reserve:event_settled",
-				meta: { action: "chat" },
-			}),
-		).resolves.toMatchObject([{ delta: -10 }]);
+		const consume = service.consume(userOwner("user_1"), 10, {
+			admission: "requirePositiveBalance",
+			idempotencyKey: "reserve:event_settled",
+			meta: { action: "chat" },
+			parentHoldCredits,
+			requireUnheldBalance,
+		});
+
+		if (outcome === "admits") {
+			await expect(consume).resolves.toMatchObject([{ delta: -10 }]);
+		} else {
+			// A second page build does not start while the running hold uses the whole balance.
+			await expect(consume).rejects.toBeInstanceOf(InsufficientCreditsError);
+			expect(repository.rows).toHaveLength(3);
+		}
 	});
 
 	it("rejects below the raw stacking floor even with a positive settled balance", async () => {
@@ -1430,6 +1148,45 @@ describe("CreditsService.consume admission requirePositiveBalance", () => {
 		expect(insufficient.availableCredits).toBeCloseTo(-1.59);
 		expect(insufficient.rawAvailableCredits).toBeCloseTo(-11.59);
 		expect(insufficient.heldCredits).toBeCloseTo(10);
+	});
+
+	it("refuses a new reserve with the Starter pass reason and still admits its replay", async () => {
+		const { repository, service } = setup();
+		repository.seed({
+			bucket: "promo",
+			delta: 2000,
+			kind: "grant",
+			userId: "user_1",
+		});
+		const reserve = {
+			admission: "requirePositiveBalance",
+			idempotencyKey: "reserve:event_pass",
+			meta: { action: "chat" },
+		} as const;
+		const rows = await service.consume(userOwner("user_1"), 100, reserve);
+
+		// The switch goes on while the run is in flight: the replay keeps its debit.
+		repository.starterPassRequired = true;
+		await expect(
+			service.consume(userOwner("user_1"), 100, reserve),
+		).resolves.toEqual(rows);
+
+		const error = await service
+			.consume(userOwner("user_1"), 100, {
+				...reserve,
+				idempotencyKey: "reserve:event_new",
+			})
+			.catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(InsufficientCreditsError);
+		// SAFETY: the line above proves the class.
+		const refused = error as InsufficientCreditsError;
+		expect(refused.getResponse()).toMatchObject({
+			code: "INSUFFICIENT_CREDITS",
+			details: { availableCredits: 19, reason: "starter_pass_required" },
+		});
+		expect(refused.message).toMatch(/^Insufficient credits: required 1, /);
+		expect(repository.rows).toHaveLength(2);
 	});
 
 	it("records the admission mode in the fingerprint and validates replays", async () => {
@@ -1617,6 +1374,7 @@ describe("CreditsService.getSettledBalance", () => {
 			settledPlan: 500,
 			settledPromo: 0,
 			settledTopup: 0,
+			starterPassRequired: false,
 			topup: 0,
 		});
 	});
@@ -1674,7 +1432,67 @@ describe("CreditsService.getSettledBalance", () => {
 			settledPlan: 0,
 			settledPromo: 0,
 			settledTopup: 700,
+			starterPassRequired: false,
 			topup: 700,
 		});
+	});
+});
+
+describe("CreditsService.assertPayerCanSpend", () => {
+	it.each([
+		["a pool with no Starter pass", 2000, true, "starter_pass_required"],
+		["a settled balance of 0", 0, false, null],
+	] as const)("refuses %s with a 402", async (_label, topup, passRequired, reason) => {
+		const { repository, service } = setup();
+		repository.seed({
+			bucket: "topup",
+			delta: topup,
+			kind: "topup",
+			userId: "user_1",
+		});
+		repository.starterPassRequired = passRequired;
+
+		const error = await service
+			.assertPayerCanSpend(userOwner("user_1"), "user_1", 1)
+			.catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(InsufficientCreditsError);
+		// SAFETY: the line above proves the class.
+		const response = (error as InsufficientCreditsError).getResponse();
+		expect(response).toMatchObject({
+			code: "INSUFFICIENT_CREDITS",
+			details: { payer: { isActor: true, kind: "user" } },
+		});
+		if (reason === null) {
+			expect(response).not.toHaveProperty("details.reason");
+		} else {
+			expect(response).toHaveProperty("details.reason", reason);
+		}
+	});
+
+	// A running hold dips the raw balance to -119 cc. The settled view still has 1 cc, so the payer passes.
+	it("admits a settled balance of 1 cc while a hold makes the raw balance negative", async () => {
+		const { repository, service } = setup();
+		repository.seed({
+			bucket: "topup",
+			delta: 1,
+			kind: "topup",
+			userId: "user_1",
+		});
+		repository.seed({
+			bucket: "topup",
+			delta: -120,
+			kind: "consume",
+			userId: "user_1",
+		});
+		repository.seedUsageEvent({
+			holdBucket: "topup",
+			reservedCredits: 120,
+			userId: "user_1",
+		});
+
+		await expect(
+			service.assertPayerCanSpend(userOwner("user_1"), "user_1", 1),
+		).resolves.toBeUndefined();
 	});
 });

@@ -1,11 +1,9 @@
 /**
- * The modal that tells a signed-in user that V2 opens gradually and what V2
- * builds. The dashboard page renders it through the landing barrel, only
- * for users without V2. It opens one time for each user in each browser,
- * and it keeps that fact in localStorage. Its link goes to the pricing page.
+ * Announces that Wandit V2 is live for every user.
+ * SiteNav renders it on landing and pricing pages; DashboardPage renders it for signed-in users.
+ * Reads the auth session and stores one dismissal flag per user or guest in localStorage.
  */
 
-import { Link } from "@tanstack/react-router";
 import { Button } from "@wandit/ui/components/button";
 import {
 	Dialog,
@@ -22,48 +20,48 @@ import { Spark } from "@/components/logo";
 import { useSession } from "@/features/auth";
 import { useTranslation } from "@/lib/i18n";
 
-/** The user id follows this prefix, so two accounts in one browser each see the modal one time. */
-const SEEN_KEY_PREFIX = "wandit:v2-rollout-dialog-seen:";
+/** New prefix so users who dismissed the old rollout dialog still see the V2 launch notice. */
+const SEEN_KEY_PREFIX = "wandit:v2-live-dialog-seen:";
 
 // LIMIT: one time per browser, not per account. A new device shows it again. Upgrade: store the dismissal on the server.
-function hasSeenDialog(userId: string): boolean {
+function hasSeenDialog(viewerKey: string): boolean {
 	try {
-		return window.localStorage.getItem(SEEN_KEY_PREFIX + userId) !== null;
+		return window.localStorage.getItem(SEEN_KEY_PREFIX + viewerKey) !== null;
 	} catch {
 		// Storage is unavailable in some private or embedded browsers. Do not open the modal on each visit there.
 		return true;
 	}
 }
 
-function markDialogSeen(userId: string): void {
+function markDialogSeen(viewerKey: string): void {
 	try {
-		window.localStorage.setItem(SEEN_KEY_PREFIX + userId, "1");
+		window.localStorage.setItem(SEEN_KEY_PREFIX + viewerKey, "1");
 	} catch {
 		// Storage is full or blocked. The modal closes now, but it can open again on the next visit.
 	}
 }
 
-/** Delete it with V2ComingSoonBanner when V2 opens for every user. */
+/** One-time launch modal shown to signed-in users and guests until they dismiss it. */
 export function V2RolloutDialog() {
 	const { t } = useTranslation();
-	const { data: session } = useSession();
-	const userId = session?.user.id;
+	const { data: session, isPending } = useSession();
+	const viewerKey = session?.user.id ?? "guest";
 	const [open, setOpen] = useState(false);
 
-	// The session can load after the first render, so the check runs when the user id is known.
+	// Wait for the session check so signed-in users store dismissal under their user id, not guest.
 	useEffect(() => {
-		if (userId && !hasSeenDialog(userId)) setOpen(true);
-	}, [userId]);
+		if (!isPending && !hasSeenDialog(viewerKey)) setOpen(true);
+	}, [isPending, viewerKey]);
 
-	// The close button, Escape, a click outside, and the two buttons all mark the modal as seen.
+	// The close button, Escape, an outside click, and the button all mark the modal as seen.
 	const close = () => {
-		if (userId) markDialogSeen(userId);
+		markDialogSeen(viewerKey);
 		setOpen(false);
 	};
 
 	const features = [
-		t("landing.v2Dialog.featureMobile"),
-		t("landing.v2Dialog.featurePhone"),
+		t("landing.v2Dialog.featureWeb"),
+		t("landing.v2Dialog.featureDesktop"),
 		t("landing.v2Dialog.featureBackend"),
 	];
 
@@ -100,24 +98,15 @@ export function V2RolloutDialog() {
 					))}
 				</ul>
 				<p className="text-paper/75 text-sm">
-					{t("landing.v2Dialog.subscribers")}
+					{t("landing.v2Dialog.mobileComingSoon")}
 				</p>
 				<DialogFooter className="gap-2 sm:gap-2">
 					<Button
 						type="button"
-						variant="ghost"
 						onClick={close}
-						className="rounded-full text-paper hover:bg-white/10 hover:text-paper"
-					>
-						{t("landing.v2Dialog.dismiss")}
-					</Button>
-					<Button
-						asChild
 						className="rounded-full bg-spark font-semibold text-night hover:bg-spark/90"
 					>
-						<Link to="/pricing" onClick={close}>
-							{t("landing.v2Banner.cta")}
-						</Link>
+						{t("landing.v2Dialog.dismiss")}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

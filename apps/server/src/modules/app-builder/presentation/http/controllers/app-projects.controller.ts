@@ -1,7 +1,9 @@
 /**
- * HTTP routes for V2 app projects: create and get.
+ * HTTP routes for V2 app projects: create, create from a starter template,
+ * get, the conversations of a project, and the cost of one chat.
  * `V2BuilderEnabledGuard` gates the whole controller, and
- * `RedisRateLimitGuard` reads the `@RateLimit` on create. Platform,
+ * `RedisRateLimitGuard` reads the `@RateLimit` on each create. Each create reads the
+ * workspace header; the `:projectId` routes use the global ProjectAccessGuard. Platform,
  * attachment, credits, and engine checks live in `AppProjectsService`; this
  * file parses and delegates.
  */
@@ -18,9 +20,14 @@ import {
 import type { AuthUser } from "@wandit/auth";
 import {
 	type AppProject,
+	type ChatCostResponse,
+	type CreateAppProjectFromStarterTemplateRequest,
 	type CreateAppProjectRequest,
 	type CreateAppProjectResponse,
+	type CreateProjectChatResponse,
+	createAppProjectFromStarterTemplateRequestSchema,
 	createAppProjectRequestSchema,
+	type ProjectChatListResponse,
 	uuidSchema,
 } from "@wandit/contracts";
 import type { FastifyRequest } from "fastify";
@@ -28,7 +35,13 @@ import type { FastifyRequest } from "fastify";
 import { readRequestCountryCode } from "../../../../../infrastructure/http/request-country-code";
 import { ZodValidationPipe } from "../../../../../infrastructure/http/zod-validation.pipe";
 import { CurrentUser } from "../../../../auth";
-import { projectScopeFrom } from "../../../../projects/domain/project-scope";
+import {
+	CurrentProjectAccess,
+	projectScopeFrom,
+	projectScopeFromAccess,
+	RequireProjectRole,
+	type ResolvedProjectAccess,
+} from "../../../../projects";
 import type { WorkspaceContext } from "../../../../workspaces/domain/workspace-context";
 import {
 	CurrentWorkspace,
@@ -36,22 +49,11 @@ import {
 } from "../../../../workspaces/presentation/http/decorators/workspace.decorators";
 import { AppProjectsService } from "../../../application/services/app-projects.service";
 import {
+	PROJECT_CREATE_RATE_LIMIT,
 	RateLimit,
 	RedisRateLimitGuard,
 } from "../guards/redis-rate-limit.guard";
 import { V2BuilderEnabledGuard } from "../guards/v2-builder-enabled.guard";
-
-// Creates per user per day (WANDIT-181). Each create can provision a
-// backend and starts a first turn, so the cap stops a script that farms them.
-// Staging allows 50, so Zack can rehearse the event demo on his own account.
-// STAGING ONLY: restore the production values before V2 opens on production (docs/v2/runbook.md).
-const PROJECT_CREATE_LIMIT = 50;
-// Creates per client IP per day. The cap stops one person who uses many
-// accounts. An event room shares one NAT IP, so staging sizes it for the room.
-// LIMIT: one NAT IP fits about 100 people with 5 creates each. Upgrade: skip the IP cap for known event IPs.
-// STAGING ONLY: restore the production values before V2 opens on production (docs/v2/runbook.md).
-const PROJECT_CREATE_IP_LIMIT = 500;
-const PROJECT_CREATE_WINDOW_MS = 24 * 60 * 60_000;
 
 @Controller("v2/projects")
 @UseGuards(V2BuilderEnabledGuard, RedisRateLimitGuard)
@@ -59,16 +61,20 @@ export class AppProjectsController {
 	constructor(
 		// The Pick type, not the class: a spec passes the fake without a cast.
 		@Inject(AppProjectsService)
-		private readonly appProjects: Pick<AppProjectsService, "create" | "get">,
+		private readonly appProjects: Pick<
+			AppProjectsService,
+			| "chatCost"
+			| "create"
+			| "createChat"
+			| "createFromStarterTemplate"
+			| "get"
+			| "listChats"
+		>,
 	) {}
 
+	// The MCP `create_project` tool counts in the same bucket.
 	@RequireWorkspacePermission("project", "create")
-	@RateLimit({
-		ipLimit: PROJECT_CREATE_IP_LIMIT,
-		key: "project-create",
-		limit: PROJECT_CREATE_LIMIT,
-		windowMs: PROJECT_CREATE_WINDOW_MS,
-	})
+	@RateLimit(PROJECT_CREATE_RATE_LIMIT)
 	@Post()
 	create(
 		@Body(new ZodValidationPipe(createAppProjectRequestSchema))
@@ -83,16 +89,92 @@ export class AppProjectsController {
 		});
 	}
 
+	// Its own bucket with the limits of create: each call can provision a
+	// backend and boots a sandbox, so the cap stops a script that farms them.
+	@RequireWorkspacePermission("project", "create")
+	@RateLimit({
+		...PROJECT_CREATE_RATE_LIMIT,
+		key: "project-create-from-starter-template",
+	})
+	@Post("from-starter-template")
+	createFromStarterTemplate(
+		@Body(
+			new ZodValidationPipe(createAppProjectFromStarterTemplateRequestSchema),
+		)
+		body: CreateAppProjectFromStarterTemplateRequest,
+		@CurrentUser() user: AuthUser,
+		@CurrentWorkspace() workspace: WorkspaceContext,
+		@Req() request: FastifyRequest,
+	): Promise<CreateAppProjectResponse> {
+		return this.appProjects.createFromStarterTemplate(
+			projectScopeFrom(workspace, user.id),
+			body,
+			// Edge geo header, best-effort context only (not a security input).
+			{ countryCode: readRequestCountryCode(request.headers) },
+		);
+	}
+
+	@RequireProjectRole("viewer")
 	@Get(":projectId")
 	get(
 		@Param("projectId", new ZodValidationPipe(uuidSchema))
 		projectId: string,
 		@CurrentUser() user: AuthUser,
-		@CurrentWorkspace() workspace: WorkspaceContext,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
 	): Promise<AppProject> {
 		return this.appProjects.get(
-			projectScopeFrom(workspace, user.id),
+			projectScopeFromAccess(access, user.id),
 			projectId,
+		);
+	}
+
+	// Every member of the project reads all its conversations.
+	@RequireProjectRole("viewer")
+	@Get(":projectId/chats")
+	listChats(
+		@Param("projectId", new ZodValidationPipe(uuidSchema))
+		projectId: string,
+		@CurrentUser() user: AuthUser,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
+	): Promise<ProjectChatListResponse> {
+		return this.appProjects.listChats(
+			projectScopeFromAccess(access, user.id),
+			projectId,
+		);
+	}
+
+	// A new conversation is a write, like a turn create: it needs the editor role.
+	// The route takes no body.
+	@RequireProjectRole("editor")
+	@Post(":projectId/chats")
+	createChat(
+		@Param("projectId", new ZodValidationPipe(uuidSchema))
+		projectId: string,
+		@CurrentUser() user: AuthUser,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
+	): Promise<CreateProjectChatResponse> {
+		return this.appProjects.createChat(
+			projectScopeFromAccess(access, user.id),
+			projectId,
+		);
+	}
+
+	// A read like the turn estimate. The service checks the chat: a foreign
+	// chat id answers 404.
+	@RequireProjectRole("viewer")
+	@Get(":projectId/chats/:chatId/cost")
+	chatCost(
+		@Param("projectId", new ZodValidationPipe(uuidSchema))
+		projectId: string,
+		@Param("chatId", new ZodValidationPipe(uuidSchema))
+		chatId: string,
+		@CurrentUser() user: AuthUser,
+		@CurrentProjectAccess() access: ResolvedProjectAccess,
+	): Promise<ChatCostResponse> {
+		return this.appProjects.chatCost(
+			projectScopeFromAccess(access, user.id),
+			projectId,
+			chatId,
 		);
 	}
 }

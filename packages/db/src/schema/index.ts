@@ -42,6 +42,8 @@ export * from "./connector-operation-events";
 export * from "./credits";
 // Deployment tables.
 export * from "./deployments";
+// V2 desktop apps: the identity, the Windows and macOS builds, and the built migrations.
+export * from "./desktop-apps";
 // Appetize device sessions of the V2 mobile preview.
 export * from "./device-sessions";
 // Domain tables.
@@ -50,6 +52,8 @@ export * from "./domains";
 export * from "./feedback";
 // Shared durable generation lifecycle enum.
 export * from "./generation-status";
+// V2 GitHub sync: user connections and project repo links.
+export * from "./github";
 // Standalone image generation attempt tables (chat's generate_image tool).
 export * from "./image-generation-attempts";
 // Lead-scrape (outbound prospecting) attempt tables.
@@ -68,6 +72,8 @@ export * from "./mcp-connectors";
 export * from "./mobile-builds";
 // Monthly cost input tables.
 export * from "./monthly-costs";
+// Better Auth OAuth provider tables of the remote MCP server (D29).
+export * from "./oauth-provider";
 // User onboarding questionnaire answers.
 export * from "./onboarding";
 // Payment order tables.
@@ -83,15 +89,23 @@ export * from "./product-events";
 export * from "./project-cost-caps";
 // Encrypted per-project V2 secret values.
 export * from "./project-secrets";
+// Project grants, project invitations, and workspace and project invite links.
+export * from "./project-sharing";
 // Project tables.
 export * from "./projects";
 export * from "./push-tokens";
 // Mobile push-notification device tokens.
 // V2 provider sandbox lifecycle.
 export * from "./sandbox-sessions";
+// V2 security scan reports, one per `security_scan` turn.
+export * from "./security-scans";
 // Story-link campaign and click analytics tables.
 export * from "./story-links";
+// Trophies that each user unlocked.
+export * from "./trophies";
 // Authenticated-user daily activity analytics.
 export * from "./user-activity";
 // Signup acquisition attribution.
 export * from "./user-attributions";
+// User referral program: invite codes and referred friends.
+export * from "./user-referrals";

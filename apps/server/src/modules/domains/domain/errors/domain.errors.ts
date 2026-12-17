@@ -122,6 +122,61 @@ export class DomainProviderError extends DomainHttpError {
 	}
 }
 
+/**
+ * Cloudflare answers 404 for a custom hostname id. Cloudflare deletes a hostname
+ * that stays pending for 7 days. The verification step, ApexZoneStep, and
+ * DomainsService.verify catch it and create the hostname again.
+ */
+export class CustomHostnameMissingError extends DomainProviderError {
+	constructor() {
+		super("Cloudflare custom hostname no longer exists", {
+			upstreamStatus: 404,
+		});
+	}
+}
+
+/**
+ * 403 on staging for search, purchase, attach, verify, and each Cloudflare
+ * hostname create or refresh. `assertCustomDomainsEnabled` throws it.
+ */
+export class CustomDomainsProductionOnlyError extends DomainHttpError {
+	/** The environment does not change between retries, so the purchase orchestrator fails the row at once. */
+	readonly retryable = false;
+
+	constructor() {
+		super(
+			"CUSTOM_DOMAINS_PRODUCTION_ONLY",
+			"Custom domains work only in production.",
+			HttpStatus.FORBIDDEN,
+		);
+	}
+}
+
+/**
+ * 403 on an external attach when the pool is not a paid owner (`PaidOwnerRepository.isPaidOwner`).
+ * Each Cloudflare hostname costs money each month. A re-link of an own purchase does not throw it.
+ */
+export class CustomDomainPaidOwnerRequiredError extends DomainHttpError {
+	constructor() {
+		super(
+			"CUSTOM_DOMAIN_PAID_OWNER_REQUIRED",
+			"A top-up of 10 USD or more is necessary to connect a domain",
+			HttpStatus.FORBIDDEN,
+		);
+	}
+}
+
+/** 403 on an external attach when the user already holds `limit` connected external domains (MAX_EXTERNAL_DOMAINS_PER_USER). */
+export class ExternalDomainLimitReachedError extends DomainHttpError {
+	constructor(limit: number) {
+		super(
+			"EXTERNAL_DOMAIN_LIMIT_REACHED",
+			`At most ${limit} connected domains per account`,
+			HttpStatus.FORBIDDEN,
+		);
+	}
+}
+
 export class DomainRateLimitExceededError extends DomainHttpError {
 	constructor(message = "Too many domain requests; try again later") {
 		super("DOMAIN_RATE_LIMITED", message, HttpStatus.TOO_MANY_REQUESTS);

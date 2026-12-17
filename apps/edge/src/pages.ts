@@ -92,6 +92,15 @@ export function suspendedPage(): string {
 	);
 }
 
+function escapeHtml(value: string): string {
+	return value
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
+}
+
 /**
  * Page of a suspended V2 app. The router answers 451 for an `abuse_` or
  * `legal_` code and 410 for the rest. The code shows so support can match it.
@@ -99,10 +108,12 @@ export function suspendedPage(): string {
 export function suspendedAppPage(
 	reasonCode: SuspendedReasonCode | undefined,
 ): string {
+	// Security: escape the KV value before HTML interpolation in case KV holds markup.
+	const safeReasonCode = escapeHtml(reasonCode ?? "not given");
 	return shell(
 		"App suspended",
 		"This app is suspended",
-		`The app at this address has been suspended and can’t be viewed. Reason code: ${reasonCode ?? "not given"}.`,
+		`The app at this address has been suspended and can’t be viewed. Reason code: ${safeReasonCode}.`,
 	);
 }
 

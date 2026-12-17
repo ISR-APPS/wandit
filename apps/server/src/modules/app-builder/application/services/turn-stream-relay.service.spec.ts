@@ -6,6 +6,7 @@ import {
 	type TurnStreamEvent,
 	turnDataPartSchema,
 } from "@wandit/contracts";
+import { env } from "@wandit/env/server";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,8 +22,9 @@ import { FakeTurnEventStream } from "../../infrastructure/trigger/fake-turn-even
 import type { RateLimitStore } from "../../presentation/http/guards/redis-rate-limit.guard";
 import { TurnStreamRelayService } from "./turn-stream-relay.service";
 
-beforeEach(() => vi.stubEnv("NODE_ENV", "development"));
-afterEach(() => vi.unstubAllEnvs());
+const originalNodeEnv = env.NODE_ENV;
+beforeEach(() => Object.assign(env, { NODE_ENV: "development" }));
+afterEach(() => Object.assign(env, { NODE_ENV: originalNodeEnv }));
 
 function fakeReply(options: { stallFirstWrite?: boolean } = {}) {
 	const chunks: string[] = [];
@@ -68,8 +70,8 @@ function fakeRequest(userId = "user-1") {
 
 function turnRow(overrides: Partial<BuilderTurnRow> = {}): BuilderTurnRow {
 	// SAFETY: the relay reads only `id`, `status`, `outputCommitSha`,
-	// `runner`, and `triggerRunId` off the row; the other columns are never
-	// touched.
+	// `runner`, `triggerRunId`, and the failure columns off the row; the
+	// failure columns are null-safe when absent.
 	return {
 		id: "turn-1",
 		outputCommitSha: null,
@@ -125,6 +127,7 @@ function setup(
 	const rateLimit: RateLimitStore = {
 		hit: vi.fn(async () => ({ count: 1, ttlMs: 60_000 })),
 		release: vi.fn(async () => undefined),
+		reserve: async () => true,
 	};
 	const relay = new TurnStreamRelayService(
 		reader ?? new FakeTurnEventStream(),
@@ -139,7 +142,7 @@ function setup(
 
 describe("TurnStreamRelayService.relay", () => {
 	it("removes upstream metadata and failure details from replayed network frames", async () => {
-		vi.stubEnv("NODE_ENV", "production");
+		Object.assign(env, { NODE_ENV: "production" });
 		const stream = new FakeTurnEventStream();
 		await stream.write("run-1", {
 			type: "part",
@@ -147,6 +150,7 @@ describe("TurnStreamRelayService.relay", () => {
 				type: "text-delta",
 				id: "text-1",
 				delta: "Your app is ready.",
+				harnessMetadata: { harness: "claude_code" },
 				providerMetadata: { private: { model: "private/model" } },
 			},
 		});
@@ -155,6 +159,7 @@ describe("TurnStreamRelayService.relay", () => {
 			data: {
 				code: "harness_error",
 				message: "private/model is unavailable",
+				providerLabel: "Anthropic",
 				retryable: true,
 			},
 		});
@@ -182,6 +187,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { chunks, reply } = fakeReply();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: "run-1",
@@ -189,6 +195,8 @@ describe("TurnStreamRelayService.relay", () => {
 		});
 
 		expect(chunks.join("")).not.toContain("private/model");
+		expect(chunks.join("")).not.toContain("claude_code");
+		expect(chunks.join("")).not.toContain("Anthropic");
 		expect(parsedFrames(chunks)).toContainEqual({
 			type: "text-delta",
 			id: "text-1",
@@ -216,13 +224,7 @@ describe("TurnStreamRelayService.relay", () => {
 			type: "status",
 		});
 		await stream.write("run-1", {
-			data: {
-				cacheReadTokens: 0,
-				cacheWriteTokens: 0,
-				credits: 3,
-				inputTokens: 1,
-				outputTokens: 2,
-			},
+			data: { credits: 3 },
 			type: "usage",
 		});
 		await stream.write("run-1", {
@@ -238,6 +240,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const onDone = vi.fn();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			onDone,
 			reply,
 			request: fakeRequest(),
@@ -262,13 +265,7 @@ describe("TurnStreamRelayService.relay", () => {
 				type: "data-turn-status",
 			},
 			{
-				data: {
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 3,
-					inputTokens: 1,
-					outputTokens: 2,
-				},
+				data: { credits: 3 },
 				id: "turn-usage",
 				type: "data-turn-usage",
 			},
@@ -315,13 +312,7 @@ describe("TurnStreamRelayService.relay", () => {
 				type: "data-turn-status",
 			},
 			{
-				data: {
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 3,
-					inputTokens: 1,
-					outputTokens: 2,
-				},
+				data: { credits: 3 },
 				id: "turn-usage",
 				type: "data-turn-usage",
 			},
@@ -359,6 +350,7 @@ describe("TurnStreamRelayService.relay", () => {
 		};
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			first,
 			reply,
 			request: fakeRequest(),
@@ -370,6 +362,81 @@ describe("TurnStreamRelayService.relay", () => {
 			data: first,
 			id: "turn-created",
 			type: "data-turn-created",
+		});
+	});
+
+	it.each([
+		true,
+		false,
+	])("sends the done receipt only to a reader who may see the payer spend (%s)", async (canReadPayerBalance) => {
+		const receipt = { credits: 30, modelId: "model-1" };
+		const stream = new FakeTurnEventStream();
+		await stream.write("run-1", {
+			data: { receipt, status: "succeeded" },
+			type: "done",
+		});
+		const { relay } = setup(stream);
+		const { chunks, reply } = fakeReply();
+		const onDone = vi.fn();
+
+		await relay.relay({
+			canReadPayerBalance,
+			onDone,
+			reply,
+			request: fakeRequest(),
+			triggerRunId: "run-1",
+			turnId: "turn-1",
+		});
+
+		const { modelId: _modelId, ...publicReceipt } = receipt;
+		expect(parsedFrames(chunks)).toEqual([
+			{
+				data: canReadPayerBalance
+					? { receipt: publicReceipt, status: "succeeded" }
+					: { status: "succeeded" },
+				id: "turn-done",
+				type: "data-turn-done",
+			},
+			"[DONE]",
+		]);
+		// The promotion callback still gets the full event.
+		expect(onDone).toHaveBeenCalledWith({ receipt, status: "succeeded" });
+	});
+
+	it("strips providerLabel from relayed data-turn-error frames", async () => {
+		const stream = new FakeTurnEventStream();
+		await stream.write("run-1", {
+			data: {
+				code: "provider_error",
+				message: "Provider failed",
+				providerLabel: "Anthropic",
+				retryable: true,
+			},
+			type: "error",
+		});
+		await stream.write("run-1", {
+			data: { status: "failed" },
+			type: "done",
+		});
+		const { relay } = setup(stream);
+		const { chunks, reply } = fakeReply();
+
+		await relay.relay({
+			canReadPayerBalance: false,
+			reply,
+			request: fakeRequest(),
+			triggerRunId: "run-1",
+			turnId: "turn-1",
+		});
+
+		expect(parsedFrames(chunks)[0]).toEqual({
+			data: {
+				code: "provider_error",
+				message: "Provider failed",
+				retryable: true,
+			},
+			id: "turn-error",
+			type: "data-turn-error",
 		});
 	});
 
@@ -404,6 +471,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { chunks, reply } = fakeReply();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: "run-1",
@@ -451,6 +519,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const onDone = vi.fn();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			onDone,
 			reply,
 			request: fakeRequest(),
@@ -470,6 +539,55 @@ describe("TurnStreamRelayService.relay", () => {
 		expect(onDone).toHaveBeenCalledWith(done);
 	});
 
+	// Fails on the old code: the row end wrote only `data-turn-done`, so the
+	// web showed no error card and no Retry.
+	it("writes the error frames before `data-turn-done` when the read ends on a failed row", async () => {
+		const reader: TurnEventReader = {
+			read: () =>
+				(async function* () {
+					yield ev("0", {
+						data: { phase: "running" },
+						type: "status",
+					});
+				})(),
+		};
+		const turns = fakeTurns(() =>
+			turnRow({
+				error: "Something went wrong on our side.",
+				failureCode: "harness_error",
+				failureKind: "internal",
+				spec: { mode: "security_scan" },
+				status: "failed",
+			}),
+		);
+		const { relay } = setup(reader, turns);
+		const { chunks, reply } = fakeReply();
+
+		await relay.relay({
+			canReadPayerBalance: false,
+			reply,
+			request: fakeRequest(),
+			triggerRunId: "run-1",
+			turnId: "turn-1",
+		});
+
+		expect(parsedFrames(chunks).slice(1)).toEqual([
+			{
+				data: {
+					code: "harness_error",
+					message: "Something went wrong on our side.",
+					mode: "security_scan",
+					retryable: true,
+				},
+				id: "turn-error",
+				type: "data-turn-error",
+			},
+			{ errorText: "Something went wrong on our side.", type: "error" },
+			{ data: { status: "failed" }, id: "turn-done", type: "data-turn-done" },
+			"[DONE]",
+		]);
+	});
+
 	it("ends with error frames and [DONE] when the row vanishes after a quiet read", async () => {
 		const reader: TurnEventReader = {
 			read: () =>
@@ -486,6 +604,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const onDone = vi.fn();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			onDone,
 			reply,
 			request: fakeRequest(),
@@ -533,6 +652,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { chunks, reply } = fakeReply();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: null,
@@ -580,6 +700,7 @@ describe("TurnStreamRelayService.relay", () => {
 			const { chunks, reply } = fakeReply();
 
 			const done = relay.relay({
+				canReadPayerBalance: false,
 				reply,
 				request: fakeRequest(),
 				triggerRunId: null,
@@ -614,6 +735,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { reply } = fakeReply();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			releaseSlot: false,
 			reply,
 			request: fakeRequest(),
@@ -638,6 +760,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { chunks, raw, reply } = fakeReply();
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: "run-9",
@@ -663,6 +786,7 @@ describe("TurnStreamRelayService.relay", () => {
 		const { chunks, raw, reply } = fakeReply({ stallFirstWrite: true });
 
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: "run-1",
@@ -685,6 +809,7 @@ describe("TurnStreamRelayService.relay", () => {
 			const { chunks, reply } = fakeReply();
 
 			const done = relay.relay({
+				canReadPayerBalance: false,
 				reply,
 				request: fakeRequest(),
 				triggerRunId: "run-1",
@@ -732,6 +857,7 @@ describe("TurnStreamRelayService.relay", () => {
 
 		leave(raw);
 		await relay.relay({
+			canReadPayerBalance: false,
 			reply,
 			request: fakeRequest(),
 			triggerRunId: "run-1",

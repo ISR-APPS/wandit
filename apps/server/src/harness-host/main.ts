@@ -37,6 +37,8 @@ const RUN_MARK_TTL_MS = 90_000;
 const DRAIN_POLL_MS = 1_000;
 // Railway sends SIGKILL at drainMs. The margin lets the log and the close run first.
 const DRAIN_MARGIN_MS = 5_000;
+// 5 s before the drain deadline to abort remaining turns and let cleanup settle.
+const SHUTDOWN_ABORT_SETTLE_MS = 5_000;
 // 60 s between idle checks of the kept sessions; the idle window is 20 min.
 const IDLE_CHECK_INTERVAL_MS = 60_000;
 // Same grace as the task's onCancel: a run stuck in an await the abort
@@ -44,6 +46,9 @@ const IDLE_CHECK_INTERVAL_MS = 60_000;
 const CANCEL_RUN_SETTLE_GRACE_MS = 15_000;
 // Postgres connections for all host turns; each turn holds one for short reads.
 const POOL_SIZE = 10;
+// 5 s command cap and 3 retries keep Redis hiccups from hanging sweeps or shutdown.
+const REDIS_COMMAND_TIMEOUT_MS = 5_000;
+const REDIS_MAX_RETRIES_PER_REQUEST = 3;
 
 const logger = console;
 
@@ -64,7 +69,16 @@ const resources = await createBuilderTurnDeps(logger, {
 	harness,
 	poolSize: POOL_SIZE,
 });
-const redis = new Redis(createRedisConnectionOptions(env.REDIS_URL));
+const redis = new Redis(
+	createRedisConnectionOptions(env.REDIS_URL, {
+		commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
+		maxRetriesPerRequest: REDIS_MAX_RETRIES_PER_REQUEST,
+	}),
+);
+redis.on("error", (error: unknown) => {
+	// Log transient Redis socket errors instead of letting an unhandled error event crash the host.
+	logger.error("harness-host.redis-error", error);
+});
 
 /**
  * Redis key that exists while a host instance runs the turn. The recovery
@@ -95,12 +109,19 @@ const runner = new HostTurnRunner(async (input, signal) => {
 	const writer = new RedisTurnEventWriter(redis);
 	// The run does not delete its mark at the end: a duplicate start on
 	// another instance must not remove the mark of the run that owns the row.
+	let marking = false;
 	const markRun = async () => {
+		if (marking) {
+			return;
+		}
+		marking = true;
 		try {
 			await redis.set(runMarkKey(input.turnId), runId, "PX", RUN_MARK_TTL_MS);
 		} catch (error) {
 			// The next refresh tries again; the mark outlives two failures.
 			logger.warn("harness-host.run-mark-failed", input.turnId, error);
+		} finally {
+			marking = false;
 		}
 	};
 	// The mark exists before the run claims the row, so no sweep sees the
@@ -140,10 +161,16 @@ const recoveryDeps = {
 	logger,
 	metering: resources.deps.metering,
 	promoteNext: resources.deps.promoteNext,
+	proxyRows: resources.deps.proxyRows,
 	turns: resources.turns,
 };
 let queuedSeen: ReadonlySet<string> = new Set();
+let sweeping = false;
 const sweep = async () => {
+	if (sweeping) {
+		return;
+	}
+	sweeping = true;
 	try {
 		queuedSeen = await recoverHostTurns(
 			recoveryDeps,
@@ -153,13 +180,34 @@ const sweep = async () => {
 	} catch (error) {
 		// The next sweep tries again; a dead turn waits one more interval.
 		logger.error("harness-host.recovery-failed", error);
+	} finally {
+		sweeping = false;
+	}
+};
+let droppingIdle = false;
+const dropIdle = async () => {
+	if (droppingIdle) {
+		return;
+	}
+	droppingIdle = true;
+	try {
+		await harness.dropIdleKept();
+	} catch (error) {
+		// A failed idle close never crashes the host; the next tick retries.
+		logger.warn("harness-host.idle-drop-failed", error);
+	} finally {
+		droppingIdle = false;
 	}
 };
 await sweep();
-setInterval(() => void sweep(), RECOVERY_INTERVAL_MS);
-setInterval(() => void harness.dropIdleKept(), IDLE_CHECK_INTERVAL_MS);
+const recoveryTimer = setInterval(() => void sweep(), RECOVERY_INTERVAL_MS);
+const idleTimer = setInterval(() => void dropIdle(), IDLE_CHECK_INTERVAL_MS);
 
-const server = createHarnessHostServer(secret, runner, logger);
+// Flips to true immediately on SIGTERM/SIGINT so /health returns 503.
+let isDraining = false;
+const server = createHarnessHostServer(secret, runner, logger, {
+	isDraining: () => isDraining,
+});
 server.listen(port, () => {
 	logger.info(`harness-host listening on ${port}`);
 });
@@ -169,22 +217,44 @@ server.listen(port, () => {
 const drainMs = (env.RAILWAY_DEPLOYMENT_DRAINING_SECONDS ?? 0) * 1000;
 
 /**
- * Stops the host on SIGTERM or SIGINT. It takes no new turns, lets the live
- * turns finish until 5 s before Railway's SIGKILL, then closes and exits.
+ * Stops the host on SIGTERM or SIGINT. It marks draining immediately, lets
+ * live turns finish while time remains, aborts any remaining turns and clears
+ * their Redis run marks before the deadline, then closes resources and exits.
  */
 const shutdown = async () => {
+	clearInterval(recoveryTimer);
+	clearInterval(idleTimer);
 	// The API sends the next turns to the new instance or to Trigger.dev.
 	server.close();
+	// The deadline starts before the close, so the close time counts inside the drain window.
 	const deadline = Date.now() + Math.max(0, drainMs - DRAIN_MARGIN_MS);
+	const abortAt = Math.max(Date.now(), deadline - SHUTDOWN_ABORT_SETTLE_MS);
+	// The new instance attaches to the same bridges. A kept socket here would
+	// take their event stream back on its reconnect.
+	await harness.closeKeptSessions();
 	logger.info("harness-host.draining", {
 		drainMs,
 		liveTurns: runner.liveTurnIds().size,
 	});
-	while (runner.liveTurnIds().size > 0 && Date.now() < deadline) {
+	while (runner.liveTurnIds().size > 0 && Date.now() < abortAt) {
 		await delay(DRAIN_POLL_MS);
 	}
-	// A turn still live dies with the process. Its run mark expires, and the
-	// recovery of the next instance ends it.
+	// Abort turns that did not finish in time and clear their run marks so
+	// another instance can recover any unfinalized row without waiting for TTL.
+	const remainingIds = [...runner.liveTurnIds()];
+	if (remainingIds.length > 0) {
+		runner.cancelAll();
+		while (runner.liveTurnIds().size > 0 && Date.now() < deadline) {
+			await delay(DRAIN_POLL_MS);
+		}
+		await Promise.allSettled(
+			remainingIds.map((turnId) =>
+				redis.del(runMarkKey(turnId)).catch((error: unknown) => {
+					logger.warn("harness-host.run-mark-clear-failed", turnId, error);
+				}),
+			),
+		);
+	}
 	logger.info("harness-host.drained", {
 		liveTurnIds: [...runner.liveTurnIds()],
 	});
@@ -192,16 +262,19 @@ const shutdown = async () => {
 		// The process exits next anyway; the log keeps the reason.
 		logger.error("harness-host.close-failed", error);
 	});
+	await redis.quit().catch((error: unknown) => {
+		logger.error("harness-host.redis-quit-failed", error);
+		redis.disconnect();
+	});
 	process.exit(0);
 };
 // `process.on`, not `once`: a second SIGTERM (for example from a pnpm parent)
 // must not kill a draining host. The flag starts the drain one time only.
-let isShuttingDown = false;
 const onStopSignal = () => {
-	if (isShuttingDown) {
+	if (isDraining) {
 		return;
 	}
-	isShuttingDown = true;
+	isDraining = true;
 	void shutdown();
 };
 process.on("SIGINT", onStopSignal);

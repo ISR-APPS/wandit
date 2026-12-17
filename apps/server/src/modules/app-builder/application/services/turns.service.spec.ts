@@ -9,19 +9,23 @@ import {
 	NotFoundException,
 	ServiceUnavailableException,
 } from "@nestjs/common";
-import type { BillingPlanId } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-	SubscriptionRow,
-	SubscriptionsRepository,
-} from "../../../billing/infrastructure/persistence/subscriptions.repository";
+import type { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import type { CreditsService } from "../../../credits/application/services/credits.service";
 import type { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import type { MeteringService } from "../../../metering/application/services/metering.service";
 import type { AiUsageEvent } from "../../../metering/domain/metering";
-import type { ProjectScope } from "../../../projects/domain/project-scope";
-import type { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
+import { DEFAULT_USD_MICROS_PER_CREDIT } from "../../../metering/domain/model-pricing";
+import {
+	type ProjectScope,
+	projectScopeFrom,
+} from "../../../projects/domain/project-scope";
+import type {
+	ProjectQueryRow,
+	ProjectsRepository,
+} from "../../../projects/infrastructure/persistence/projects.repository";
 import { BuilderTurnActiveError } from "../../domain/errors/builder-turn-active.error";
 import type {
 	TurnRunHandle,
@@ -33,6 +37,10 @@ import type {
 	BuilderTurnRow,
 	BuilderTurnsRepository,
 } from "../../infrastructure/persistence/builder-turns.repository";
+import type {
+	LlmProxyRequestsRepository,
+	LlmProxyTurnSum,
+} from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import type { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import { FakeLlmSpendCounters } from "../../infrastructure/redis/fake-llm-spend-counters";
 import { FakeTurnLock } from "../../infrastructure/redis/fake-turn-lock";
@@ -41,7 +49,7 @@ import type { AuditEventsService } from "./audit-events.service";
 import type { BackendsService } from "./backends.service";
 import { TurnsService } from "./turns.service";
 
-const SCOPE: ProjectScope = { kind: "personal", userId: "user-1" };
+const SCOPE: ProjectScope = projectScopeFrom(undefined, "user-1");
 // A TEST-NET-3 address (RFC 5737): it never names a real client.
 const IP = "203.0.113.7";
 // A real price-table id: the estimate math prices the model, so a made-up
@@ -69,38 +77,13 @@ afterEach(() => {
 	).GENERATION_BILLING_MODE = INITIAL_GENERATION_BILLING_MODE;
 });
 
-function subscriptionRow(plan: BillingPlanId): SubscriptionRow {
-	const now = new Date("2026-09-16T00:00:00.000Z");
-	return {
-		cancelAtPeriodEnd: false,
-		createdAt: now,
-		currentPeriodEnd: now,
-		currentPeriodStart: now,
-		id: "sub_1",
-		interval: "year",
-		organizationId: null,
-		pendingAppliedBy: null,
-		pendingInterval: null,
-		pendingPlan: null,
-		pendingTierCredits: null,
-		plan,
-		priceLookupKey: "business_1000_year",
-		provider: "stripe",
-		providerSubscriptionId: "sub_stripe_1",
-		renewalReminderPeriodEnd: null,
-		status: "active",
-		tierCredits: 1_000,
-		updatedAt: now,
-		userId: "user-1",
-	};
-}
-
 function turnRow(overrides: Partial<BuilderTurnRow> = {}): BuilderTurnRow {
 	return {
 		cacheReadTokens: null,
 		cacheWriteTokens: null,
 		chatId: "chat-1",
 		completedAt: null,
+		computeUsdMicros: null,
 		createdAt: new Date(0),
 		credits: null,
 		error: null,
@@ -148,6 +131,7 @@ function usageEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		id: "event-1",
 		idempotencyKey: "builder-turn:turn-1",
 		inputTokens: null,
+		liveSpendCredits: null,
 		messageId: null,
 		model: null,
 		nextReconcileAttemptAt: null,
@@ -155,6 +139,7 @@ function usageEvent(overrides: Partial<AiUsageEvent> = {}): AiUsageEvent {
 		organizationId: null,
 		outputTokens: null,
 		parentEventId: null,
+		payerUserId: null,
 		pricingSnapshot: null,
 		projectId: "project-1",
 		provider: null,
@@ -175,6 +160,8 @@ function setup(
 		V2_DEFAULT_MODEL: DEFAULT_MODEL,
 		V2_HARNESS: "claude-code",
 	},
+	// `product_settings.v2DisabledModels`: the models ops turned off.
+	v2DisabledModels: string[] = [],
 ) {
 	const turns = {
 		create: vi.fn(
@@ -194,7 +181,16 @@ function setup(
 		findActiveForProject: vi.fn<BuilderTurnsRepository["findActiveForProject"]>(
 			async () => null,
 		),
+		findBusyChatId: vi.fn<BuilderTurnsRepository["findBusyChatId"]>(
+			async () => null,
+		),
 		findById: vi.fn<BuilderTurnsRepository["findById"]>(async () => null),
+		findLockedModelByChat: vi.fn<
+			BuilderTurnsRepository["findLockedModelByChat"]
+		>(async () => null),
+		findByRequestKey: vi.fn<BuilderTurnsRepository["findByRequestKey"]>(
+			async () => null,
+		),
 		findOldestWaiting: vi.fn<BuilderTurnsRepository["findOldestWaiting"]>(
 			async () => null,
 		),
@@ -203,6 +199,9 @@ function setup(
 		),
 		promoteOldestWaiting: vi.fn<BuilderTurnsRepository["promoteOldestWaiting"]>(
 			async () => null,
+		),
+		recordUsage: vi.fn<BuilderTurnsRepository["recordUsage"]>(
+			async () => undefined,
 		),
 		setTriggerRunId: vi.fn(async () => undefined),
 		transition: vi.fn<BuilderTurnsRepository["transition"]>(async () => true),
@@ -228,6 +227,12 @@ function setup(
 		),
 	};
 	const projects = {
+		// Only the clone tag check reads the project row, and only its framework.
+		findByIdForScope: vi.fn(
+			async (): Promise<Pick<ProjectQueryRow, "framework"> | null> => ({
+				framework: "web-app",
+			}),
+		),
 		findEngineByIdForScope: vi.fn<ProjectsRepository["findEngineByIdForScope"]>(
 			async () => "v2_app",
 		),
@@ -245,20 +250,19 @@ function setup(
 		monthlySpendCredits: vi.fn<MeteringService["monthlySpendCredits"]>(
 			async () => 0,
 		),
+		reconciliationUsdMicrosPerCredit: vi.fn<
+			MeteringService["reconciliationUsdMicrosPerCredit"]
+		>(() => DEFAULT_USD_MICROS_PER_CREDIT),
 		refund: vi.fn(async () => undefined),
 		reserveWithReplay: vi.fn(async () => ({
 			event: { id: "event-1", status: "reserved" },
 			replay: "none" as const,
 			replayed: false as const,
 		})),
+		settle: vi.fn(async () => undefined),
 	};
 	const caps = {
 		findByProjectId: vi.fn<ProjectCostCapsRepository["findByProjectId"]>(
-			async () => null,
-		),
-	};
-	const subscriptions = {
-		findActiveByOwner: vi.fn<SubscriptionsRepository["findActiveByOwner"]>(
 			async () => null,
 		),
 	};
@@ -282,6 +286,35 @@ function setup(
 			async () => null,
 		),
 	};
+	const credits = {
+		getSettledBalance: vi.fn<CreditsService["getSettledBalance"]>(async () => ({
+			balance: 5_000,
+			plan: 5_000,
+			promo: 0,
+			settledBalance: 5_000,
+			settledPlan: 5_000,
+			settledPromo: 0,
+			settledTopup: 0,
+			starterPassRequired: false,
+			topup: 0,
+		})),
+	};
+	const paidOwners = {
+		isPaidOwner: vi.fn<PaidOwnerRepository["isPaidOwner"]>(async () => true),
+	};
+	const proxyRows = {
+		sumByTurn: vi.fn<LlmProxyRequestsRepository["sumByTurn"]>(
+			async (): Promise<LlmProxyTurnSum> => ({
+				byModel: [],
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+				unpricedGatewayRows: 0,
+				usdMicros: 0,
+			}),
+		),
+	};
 
 	const service = new TurnsService(
 		turns as unknown as BuilderTurnsRepository,
@@ -295,9 +328,13 @@ function setup(
 		v2Env,
 		counters,
 		caps,
-		subscriptions,
 		audit,
 		backends,
+		credits,
+		{ findBranch: vi.fn(async () => null) },
+		{ get: async () => ({ v2DisabledModels }) },
+		paidOwners,
+		proxyRows,
 	);
 
 	return {
@@ -308,11 +345,12 @@ function setup(
 		counters,
 		lock,
 		metering,
+		paidOwners,
 		projects,
+		proxyRows,
 		service,
 		sessions,
 		starter,
-		subscriptions,
 		turnEvents,
 		turns,
 	};
@@ -325,7 +363,7 @@ describe("TurnsService.create", () => {
 		"production",
 		"test",
 		"development",
-	])("keeps the configured model private in create and estimate responses (%s)", async (nodeEnv) => {
+	])("omits modelId from create and estimate responses (%s)", async (nodeEnv) => {
 		vi.stubEnv("NODE_ENV", nodeEnv);
 		const { service } = setup();
 
@@ -334,9 +372,8 @@ describe("TurnsService.create", () => {
 
 		for (const response of [created, estimated]) {
 			expect(response.estimate?.credits).toBeGreaterThan(0);
-			expect(response.estimate?.modelId).toBe(
-				nodeEnv === "development" ? DEFAULT_MODEL : "wandit",
-			);
+			expect(JSON.stringify(response)).not.toContain(DEFAULT_MODEL);
+			expect("modelId" in (response.estimate ?? {})).toBe(false);
 		}
 	});
 
@@ -347,6 +384,20 @@ describe("TurnsService.create", () => {
 		await expect(service.create(SCOPE, "project-1", BODY)).rejects.toThrow(
 			NotFoundException,
 		);
+		expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
+	});
+
+	it("rejects a clone tag on a project that is not a web app, before the hold", async () => {
+		const { metering, projects, service, turns } = setup();
+		projects.findByIdForScope.mockResolvedValue({ framework: "mobile-app" });
+
+		await expect(
+			service.create(SCOPE, "project-1", {
+				...BODY,
+				action: { kind: "clone_site", url: "https://example.com/" },
+			}),
+		).rejects.toThrow(BadRequestException);
 		expect(metering.reserveWithReplay).not.toHaveBeenCalled();
 		expect(turns.create).not.toHaveBeenCalled();
 	});
@@ -422,7 +473,7 @@ describe("TurnsService.create", () => {
 		// No settled turns yet: the fixed 14-credit default hold applies.
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
-			{ actorUserId: "user-1" },
+			{ actorIsLimitExempt: true, actorUserId: "user-1" },
 			expect.objectContaining({
 				credits: 1_400,
 				idempotencyKey: expect.stringMatching(/^builder-turn:/),
@@ -444,13 +495,13 @@ describe("TurnsService.create", () => {
 			estimate: {
 				basis: "fixed",
 				credits: 14,
-				modelId: DEFAULT_MODEL,
 				multiplier: 1,
 			},
 			runId: "run-1",
 			status: "queued",
 			streamUrl: "/api/v2/projects/project-1/turns/active/stream",
 		});
+		expect(result.estimate).not.toHaveProperty("modelId");
 		expect(result).not.toHaveProperty("queued");
 	});
 
@@ -490,13 +541,12 @@ describe("TurnsService.create", () => {
 		);
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
-			{ actorUserId: "user-1" },
+			{ actorIsLimitExempt: true, actorUserId: "user-1" },
 			expect.objectContaining({ credits: 2_300 }),
 		);
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 23,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
@@ -509,13 +559,12 @@ describe("TurnsService.create", () => {
 
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
-			{ actorUserId: "user-1" },
+			{ actorIsLimitExempt: true, actorUserId: "user-1" },
 			expect.objectContaining({ credits: 500 }),
 		);
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 5,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
@@ -525,6 +574,8 @@ describe("TurnsService.create", () => {
 		caps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: null,
 			perTurnCapCredits: 5_000,
+			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		});
 		metering.medianSettledCredits.mockResolvedValue(9_000);
 
@@ -532,25 +583,26 @@ describe("TurnsService.create", () => {
 
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
-			{ actorUserId: "user-1" },
+			{ actorIsLimitExempt: true, actorUserId: "user-1" },
 			expect.objectContaining({ credits: 5_000 }),
 		);
 		expect(result.estimate).toEqual({
 			basis: "history",
 			credits: 50,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
 
-	it("denies a picked model outside the plan allow-list before the hold", async () => {
+	it.each([
+		"x/unpriced",
+		"anthropic/claude-opus-5.5",
+	])("denies raw or unknown picked model %s before the hold", async (pickedModel) => {
 		const { metering, service, turns } = setup();
-		// The default starter plan may only run the default and haiku.
 
 		const failure = await service
 			.create(SCOPE, "project-1", {
 				...BODY,
-				model: "anthropic/claude-opus-5",
+				model: pickedModel,
 			})
 			.catch((error: unknown) => error);
 
@@ -564,31 +616,186 @@ describe("TurnsService.create", () => {
 		expect(turns.create).not.toHaveBeenCalled();
 	});
 
-	it("runs a plan-allowed model pick and stores it on the row", async () => {
-		const { metering, service, subscriptions, turns } = setup();
-		subscriptions.findActiveByOwner.mockResolvedValue(
-			subscriptionRow("business"),
-		);
+	it.each([
+		{
+			case: "a locked chat refuses another tier",
+			locked: "anthropic/claude-opus-5",
+			picked: "high",
+			refusal: "V2_MODEL_LOCKED",
+			runsOn: null,
+		},
+		{
+			case: "a locked chat runs a send with no model on its lock",
+			locked: "anthropic/claude-opus-5",
+			picked: undefined,
+			refusal: null,
+			runsOn: "anthropic/claude-opus-5",
+		},
+		{
+			case: "a locked chat keeps its retired model when the client echoes legacy",
+			locked: "anthropic/claude-opus-5",
+			picked: "legacy",
+			refusal: null,
+			runsOn: "anthropic/claude-opus-5",
+		},
+		{
+			case: "a locked model with no price row refuses",
+			locked: "x/retired",
+			picked: undefined,
+			refusal: "V2_MODEL_RETIRED",
+			runsOn: null,
+		},
+		{
+			case: "a locked chat refuses a Fast key",
+			locked: "anthropic/claude-opus-5.5",
+			picked: "nuclear-fast",
+			refusal: "V2_MODEL_DENIED",
+			runsOn: null,
+		},
+		{
+			case: "a chat locked on a retired Fast model refuses",
+			locked: "anthropic/claude-opus-5.5-fast",
+			picked: undefined,
+			refusal: "V2_MODEL_RETIRED",
+			runsOn: null,
+		},
+	])("model lock: $case", async ({ locked, picked, refusal, runsOn }) => {
+		const { metering, service, turns } = setup();
+		turns.findLockedModelByChat.mockResolvedValue(locked);
+
+		const result = await service
+			.create(SCOPE, "project-1", {
+				...BODY,
+				...(picked === undefined ? {} : { model: picked }),
+			})
+			.catch((error: unknown) => error);
+
+		if (refusal !== null) {
+			expect(result).toBeInstanceOf(HttpException);
+			// SAFETY: toBeInstanceOf above proves the error type; getResponse
+			// carries the { code, message } body passed to the constructor.
+			expect((result as HttpException).getResponse()).toMatchObject({
+				code: refusal,
+			});
+			expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+			expect(turns.create).not.toHaveBeenCalled();
+		} else {
+			expect(turns.create).toHaveBeenCalledWith(
+				expect.objectContaining({ model: runsOn }),
+			);
+		}
+	});
+
+	// Product rule (founder, 2026-11-22): a payer that is not a paid owner runs only the standard models.
+	// The deploy default DEFAULT_MODEL is a premium model.
+	it.each([
+		{
+			case: "a premium pick refuses",
+			locked: null,
+			picked: "nuclear",
+			refusal: "V2_MODEL_NEEDS_TOPUP",
+			runsOn: null,
+		},
+		{
+			case: "a send with no model runs the standard model, not the premium default",
+			locked: null,
+			picked: undefined,
+			refusal: null,
+			runsOn: "deepseek/deepseek-v4.1-flash-1214",
+		},
+		{
+			case: "a chat locked on a premium model refuses a send with no model",
+			locked: "anthropic/claude-opus-5.5",
+			picked: undefined,
+			refusal: "V2_MODEL_NEEDS_TOPUP",
+			runsOn: null,
+		},
+	])("standard models only: $case", async ({
+		locked,
+		picked,
+		refusal,
+		runsOn,
+	}) => {
+		const { metering, paidOwners, service, turns } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+		turns.findLockedModelByChat.mockResolvedValue(locked);
+
+		const result = await service
+			.create(SCOPE, "project-1", {
+				...BODY,
+				...(picked === undefined ? {} : { model: picked }),
+			})
+			.catch((error: unknown) => error);
+
+		if (refusal !== null) {
+			expect(result).toBeInstanceOf(ForbiddenException);
+			// SAFETY: toBeInstanceOf above proves the error type; getResponse
+			// carries the { code, message } body passed to the constructor.
+			expect((result as ForbiddenException).getResponse()).toMatchObject({
+				code: refusal,
+			});
+			expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+			expect(turns.create).not.toHaveBeenCalled();
+		} else {
+			expect(metering.reserveWithReplay).toHaveBeenCalledWith(
+				"agent_session",
+				expect.anything(),
+				expect.objectContaining({ model: runsOn }),
+			);
+			expect(turns.create).toHaveBeenCalledWith(
+				expect.objectContaining({ model: runsOn }),
+			);
+		}
+	});
+
+	it.each([
+		["a picked tier", "nuclear", null, "anthropic/claude-opus-5.5"],
+		["the deploy default", undefined, null, DEFAULT_MODEL],
+		[
+			"the chat lock",
+			undefined,
+			"anthropic/claude-opus-5",
+			"anthropic/claude-opus-5",
+		],
+	])("denies %s that ops turned off before the hold", async (_label, model, locked, disabled) => {
+		const { metering, service, turns } = setup(undefined, [disabled]);
+		turns.findLockedModelByChat.mockResolvedValue(locked);
+
+		const failure = await service
+			.create(SCOPE, "project-1", { ...BODY, model })
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(BadRequestException);
+		// SAFETY: toBeInstanceOf above proves the error type; getResponse
+		// carries the { code, message } body passed to the constructor.
+		expect((failure as BadRequestException).getResponse()).toMatchObject({
+			code: "V2_MODEL_DENIED",
+		});
+		expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
+	});
+
+	it("resolves a picked opaque tier and stores its real model on the row", async () => {
+		const { metering, service, turns } = setup();
 
 		const result = await service.create(SCOPE, "project-1", {
 			...BODY,
-			model: "anthropic/claude-opus-5",
+			model: "nuclear",
 		});
 
 		expect(metering.reserveWithReplay).toHaveBeenCalledWith(
 			"agent_session",
-			{ actorUserId: "user-1" },
-			expect.objectContaining({ model: "anthropic/claude-opus-5" }),
+			{ actorIsLimitExempt: true, actorUserId: "user-1" },
+			expect.objectContaining({ model: "anthropic/claude-opus-5.5" }),
 		);
 		expect(turns.create).toHaveBeenCalledWith(
-			expect.objectContaining({ model: "anthropic/claude-opus-5" }),
+			expect.objectContaining({ model: "anthropic/claude-opus-5.5" }),
 		);
-		// Opus 5 outputs $25/MTok over Sonnet 5's $10/MTok: multiplier 2.5.
+		// Opus 5.5 outputs $20/MTok over Sonnet 5's $10/MTok: multiplier 2.
 		expect(result.estimate).toEqual({
 			basis: "fixed",
 			credits: 14,
-			modelId: "anthropic/claude-opus-5",
-			multiplier: 2.5,
+			multiplier: 2,
 		});
 	});
 
@@ -620,6 +827,8 @@ describe("TurnsService.create", () => {
 		caps.findByProjectId.mockResolvedValue({
 			monthlyCapCredits: 4_000,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 		});
 		metering.monthlySpendCredits.mockResolvedValue(4_500);
 
@@ -675,7 +884,6 @@ describe("TurnsService.create", () => {
 		expect(result.estimate).toEqual({
 			basis: "fixed",
 			credits: 14,
-			modelId: DEFAULT_MODEL,
 			multiplier: 1,
 		});
 	});
@@ -692,16 +900,74 @@ describe("TurnsService.create", () => {
 			"trigger down",
 		);
 
-		expect(turns.fail).toHaveBeenCalledWith(
+		expect(turns.transition).toHaveBeenCalledWith(
 			expect.any(String),
+			["queued", "waiting"],
+			"failed",
 			expect.objectContaining({ failureCode: "create_failed" }),
 		);
 		expect(metering.refund).not.toHaveBeenCalled();
 	});
 
-	it("parks the turn as waiting behind an active one", async () => {
+	// Product rule: one conversation at a time uses the project. A message of
+	// another conversation must not park. The approval row proves the order:
+	// the refusal comes before the approval gate, which answers another code.
+	it.each([
+		{ find: "findActiveForProject", status: "running" },
+		{ find: "findWaitingForUser", status: "waiting_for_approval" },
+	] as const)("refuses another conversation while a $status turn holds the project, with no hold", async ({
+		find,
+		status,
+	}) => {
+		const { metering, service, turns } = setup();
+		turns.findBusyChatId.mockResolvedValue("chat-a");
+		turns[find].mockResolvedValue(turnRow({ chatId: "chat-a", status }));
+
+		const failure = await service
+			.create(SCOPE, "project-1", BODY)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(ConflictException);
+		// SAFETY: toBeInstanceOf above proves the error type.
+		expect((failure as ConflictException).getResponse()).toMatchObject({
+			code: "BUILDER_OTHER_CHAT_BUSY",
+			details: { chatId: "chat-a" },
+		});
+		expect(metering.reserveWithReplay).not.toHaveBeenCalled();
+		expect(turns.create).not.toHaveBeenCalled();
+	});
+
+	it("refuses the loser of two conversations that submit together and refunds its hold", async () => {
+		const { lock, metering, service, turns } = setup();
+		// The first check saw a free project. Then the other conversation wrote its row.
+		turns.findActiveForProject.mockResolvedValue(
+			turnRow({ chatId: "chat-a", status: "queued" }),
+		);
+
+		const failure = await service
+			.create(SCOPE, "project-1", BODY)
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(ConflictException);
+		// SAFETY: toBeInstanceOf above proves the error type.
+		expect((failure as ConflictException).getResponse()).toMatchObject({
+			code: "BUILDER_OTHER_CHAT_BUSY",
+			details: { chatId: "chat-a" },
+		});
+		expect(metering.refund).toHaveBeenCalledWith(
+			"event-1",
+			"builder_turn_create_failed",
+		);
+		expect(turns.create).not.toHaveBeenCalled();
+		expect(await lock.holder("project-1")).toBeNull();
+	});
+
+	it("parks a turn of the same conversation as waiting behind its active one", async () => {
 		const { service, starter, turns } = setup();
-		turns.findActiveForProject.mockResolvedValue(turnRow());
+		turns.findBusyChatId.mockResolvedValue(BODY.chatId);
+		turns.findActiveForProject.mockResolvedValue(
+			turnRow({ chatId: BODY.chatId }),
+		);
 
 		const result = await service.create(SCOPE, "project-1", BODY);
 
@@ -716,7 +982,9 @@ describe("TurnsService.create", () => {
 		const { lock, service, starter, turns } = setup();
 		// The slot is free but an earlier promote left a row parked: the new
 		// submit must queue behind it, and the promote unwedges that row.
-		turns.findOldestWaiting.mockResolvedValue(turnRow({ status: "waiting" }));
+		turns.findOldestWaiting.mockResolvedValue(
+			turnRow({ chatId: BODY.chatId, status: "waiting" }),
+		);
 		turns.promoteOldestWaiting.mockResolvedValue(
 			turnRow({ id: "turn-0", status: "queued" }),
 		);
@@ -781,7 +1049,11 @@ describe("TurnsService.create", () => {
 
 	it("adopts the replayed row and refunds the fresh hold", async () => {
 		const { metering, service, turns } = setup();
-		const existing = turnRow({ id: "turn-old", status: "running" });
+		const existing = turnRow({
+			id: "turn-old",
+			spec: { attachments: [], composer: null, message: BODY.message },
+			status: "running",
+		});
 		turns.create.mockResolvedValue({ replayed: true, turn: existing });
 
 		const result = await service.create(SCOPE, "project-1", BODY);
@@ -793,7 +1065,67 @@ describe("TurnsService.create", () => {
 		);
 	});
 
-	it("marks the row failed, frees the lock, and refunds when start fails", async () => {
+	it("answers the first turn when an MCP send_prompt retry repeats its key after the turn paused", async () => {
+		const { metering, service, turns } = setup();
+		// The rows of builder_turns by their unique (chat_id, request_key) pair.
+		const rowsByKey = new Map<string, BuilderTurnRow>();
+		turns.create.mockImplementation(async (input) => {
+			const turn = turnRow({
+				chatId: input.chatId,
+				id: input.id,
+				requestKey: input.requestKey,
+				spec: input.spec,
+				status: input.status,
+			});
+			rowsByKey.set(`${input.chatId}:${input.requestKey}`, turn);
+			return { replayed: false, turn };
+		});
+		turns.findByRequestKey.mockImplementation(
+			async (chatId, requestKey) =>
+				rowsByKey.get(`${chatId}:${requestKey}`) ?? null,
+		);
+		const options = { ip: IP, requestKey: "mcp:client-1:user-1:key-1" };
+
+		const first = await service.create(SCOPE, "project-1", BODY, options);
+		// The first turn pauses on an approval card: a new submit without `approval` gets 409.
+		turns.findWaitingForUser.mockResolvedValue(
+			turnRow({ id: first.turnId, status: "waiting_for_approval" }),
+		);
+		const retry = await service.create(SCOPE, "project-1", BODY, options);
+
+		expect(retry.turnId).toBe(first.turnId);
+		// The replay takes no second credit hold.
+		expect(metering.reserveWithReplay).toHaveBeenCalledTimes(1);
+	});
+
+	// An MCP agent writes its own requestKey. A reused key must not drop the new prompt silently.
+	it.each([
+		["the early replay", "early"],
+		["the late replay of two parallel submits", "late"],
+	] as const)("answers REQUEST_KEY_REUSED when %s holds another message", async (_label, replayPath) => {
+		const { service, turns } = setup();
+		const replayed = turnRow({
+			id: "turn-old",
+			spec: { attachments: [], composer: null, message: "another prompt" },
+			status: "running",
+		});
+		if (replayPath === "early") {
+			turns.findByRequestKey.mockResolvedValue(replayed);
+		} else {
+			turns.create.mockResolvedValue({ replayed: true, turn: replayed });
+		}
+
+		await expect(
+			service.create(SCOPE, "project-1", BODY, {
+				ip: IP,
+				requestKey: "mcp:client-1:user-1:key-1",
+			}),
+		).rejects.toMatchObject({ response: { code: "REQUEST_KEY_REUSED" } });
+		// This call made no row, so the refusal marks no row failed.
+		expect(turns.transition).not.toHaveBeenCalled();
+	});
+
+	it("marks the row failed via narrow CAS, frees the lock, and refunds when start fails", async () => {
 		const { lock, metering, service, starter, turns } = setup();
 		starter.start.mockRejectedValue(new Error("trigger down"));
 
@@ -801,8 +1133,10 @@ describe("TurnsService.create", () => {
 			"trigger down",
 		);
 
-		expect(turns.fail).toHaveBeenCalledWith(
+		expect(turns.transition).toHaveBeenCalledWith(
 			expect.any(String),
+			["queued", "waiting"],
+			"failed",
 			expect.objectContaining({ failureCode: "create_failed" }),
 		);
 		expect(await lock.holder("project-1")).toBeNull();
@@ -810,6 +1144,27 @@ describe("TurnsService.create", () => {
 			"event-1",
 			"builder_turn_create_failed",
 		);
+	});
+
+	it("refuses to overwrite a running turn, free its lock, or refund its hold when create fails after dispatch", async () => {
+		const { lock, metering, service, turns } = setup();
+		// Worker already claimed the row into `running` before `setTriggerRunId` threw.
+		turns.setTriggerRunId.mockRejectedValue(new Error("db timeout"));
+		turns.transition.mockResolvedValue(false);
+
+		await expect(service.create(SCOPE, "project-1", BODY)).rejects.toThrow(
+			"db timeout",
+		);
+
+		expect(turns.transition).toHaveBeenCalledWith(
+			expect.any(String),
+			["queued", "waiting"],
+			"failed",
+			expect.objectContaining({ failureCode: "create_failed" }),
+		);
+		expect(await lock.holder("project-1")).not.toBeNull();
+		expect(metering.refund).not.toHaveBeenCalled();
+		expect(turns.promoteOldestWaiting).not.toHaveBeenCalled();
 	});
 
 	it("lets a BuilderTurnActiveError from the unique index pass through", async () => {
@@ -820,7 +1175,7 @@ describe("TurnsService.create", () => {
 			BuilderTurnActiveError,
 		);
 		// No row landed: only the refund runs, nothing is marked failed.
-		expect(turns.fail).not.toHaveBeenCalled();
+		expect(turns.transition).not.toHaveBeenCalled();
 		expect(metering.refund).toHaveBeenCalledWith(
 			"event-1",
 			"builder_turn_create_failed",
@@ -1002,6 +1357,15 @@ describe("TurnsService.create", () => {
 		);
 		errorLog.mockRestore();
 	});
+
+	it("provisions a missing or failed backend for a non-paid owner after the credit hold", async () => {
+		const { backends, paidOwners, service } = setup();
+		paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await service.create(SCOPE, "project-1", BODY);
+
+		expect(backends.provisionBackend).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("TurnsService.cancel", () => {
@@ -1155,6 +1519,64 @@ describe("TurnsService.cancel", () => {
 		expect(result.status).toBe("canceled");
 	});
 
+	it("settles real LLM spend instead of refunding when a force-canceled turn spent tokens", async () => {
+		const { metering, proxyRows, service, turnEvents, turns } = setup();
+		const row = turnRow({
+			model: DEFAULT_MODEL,
+			status: "running",
+			triggerRunId: "run-1",
+		});
+		turns.findById.mockImplementation(async () => row);
+		turns.transition.mockImplementation(async (_id, _from, to) => {
+			row.status = to;
+			return true;
+		});
+		metering.findByIdempotencyKey.mockResolvedValue(usageEvent());
+		proxyRows.sumByTurn.mockResolvedValue({
+			byModel: [
+				{
+					cacheReadTokens: 0,
+					cacheWriteTokens: 0,
+					inputTokens: 1_000,
+					model: DEFAULT_MODEL,
+					outputTokens: 500,
+					usdMicros: 35_000,
+				},
+			],
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			inputTokens: 1_000,
+			outputTokens: 500,
+			unpricedGatewayRows: 0,
+			usdMicros: 35_000,
+		});
+		turnEvents.close("run-1");
+
+		const result = await service.cancel(SCOPE, "project-1", "turn-1", IP);
+
+		expect(result.status).toBe("canceled");
+		// 35,000 micros / 35,000 micros per credit = 100 centi-credits.
+		expect(metering.settle).toHaveBeenCalledWith(
+			"event-1",
+			expect.objectContaining({
+				costUsdMicros: 35_000,
+				finalCredits: 100,
+				model: DEFAULT_MODEL,
+				pricing: "direct",
+			}),
+		);
+		expect(turns.recordUsage).toHaveBeenCalledWith("turn-1", {
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			credits: 100,
+			harness: "claude_code",
+			inputTokens: 1_000,
+			model: DEFAULT_MODEL,
+			outputTokens: 500,
+		});
+		expect(metering.refund).not.toHaveBeenCalled();
+	});
+
 	it("revokes the run's proxy token when the cancelled turn had a run", async () => {
 		const { counters, service, starter, turnEvents, turns } = setup();
 		turns.findById.mockResolvedValue(
@@ -1299,14 +1721,24 @@ describe("TurnsService.findActiveTurn / assertStreamAccess", () => {
 });
 
 describe("TurnsService.handleTurnEnded", () => {
-	it("releases the lock and promotes when the row is terminal", async () => {
-		const { lock, service, turns } = setup();
+	it("does not release the worker's project lock or promote while the worker still holds it", async () => {
+		const { lock, service, starter, turns } = setup();
 		turns.findById.mockResolvedValue(turnRow({ status: "succeeded" }));
 		await lock.acquire("project-1", "turn-1", 60_000);
 
 		await service.handleTurnEnded("project-1", "turn-1");
 
-		expect(await lock.holder("project-1")).toBeNull();
+		expect(await lock.holder("project-1")).toBe("turn-1");
+		expect(turns.promoteOldestWaiting).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
+	});
+
+	it("promotes the next waiting turn when the row is terminal and the lock is already free", async () => {
+		const { service, turns } = setup();
+		turns.findById.mockResolvedValue(turnRow({ status: "succeeded" }));
+
+		await service.handleTurnEnded("project-1", "turn-1");
+
 		expect(turns.promoteOldestWaiting).toHaveBeenCalledWith("project-1");
 	});
 

@@ -3,12 +3,22 @@ import {
 	NotFoundException,
 	ServiceUnavailableException,
 } from "@nestjs/common";
-import type { PublishGateFinding } from "@wandit/contracts";
+import {
+	DEFAULT_APP_WORKER_LIMITS,
+	type PublishGateFinding,
+} from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SettledCreditBalance } from "../../../credits/application/services/credits.service";
+import { userOwner } from "../../../credits/domain/credit-owner";
 import { InsufficientCreditsError } from "../../../credits/domain/errors/insufficient-credits.error";
-import type { ProjectScope } from "../../../projects/domain/project-scope";
+import {
+	type ProjectScope,
+	projectScopeFrom,
+} from "../../../projects/domain/project-scope";
+import {
+	SlugReservedError,
+	SlugTakenError,
+} from "../../../sites/domain/errors/site.errors";
 import type {
 	AppBranchHead,
 	ScopedAppProject,
@@ -27,15 +37,18 @@ const PROJECT_ID = "0f3a9c1b-4e7d-4a2b-9c3d-1e2f3a4b5c6d";
 const BUILD_ID = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
 const SOURCE_BUILD_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const REQUEST_KEY = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
-const SCOPE: ProjectScope = { kind: "personal", userId: "user-1" };
+const SCOPE: ProjectScope = projectScopeFrom(undefined, "user-1");
 // A member of an org workspace who did not create the project ("user-1").
-// The owner checks read only `userId`.
+// The owner checks read only `actorUserId`.
 const OTHER_MEMBER: ProjectScope = {
 	actorIsLimitExempt: false,
+	actorRoles: ["member"],
 	kind: "org",
 	organizationId: "org-1",
-	userId: "user-2",
+	actorUserId: "user-2",
 };
+// The owner of team "org-1" who did not create the project ("user-1").
+const TEAM_OWNER: ProjectScope = { ...OTHER_MEMBER, actorRoles: ["owner"] };
 const HEAD_SHA = "b".repeat(40);
 const IP = "203.0.113.9";
 const ROLLBACK_BODY = { deploymentId: "deployment-1", requestKey: REQUEST_KEY };
@@ -80,7 +93,7 @@ const R2_KEYS = [
 	"R2_BUCKET",
 ] as const;
 const INITIAL_ENV = new Map(
-	[...R2_KEYS, "ALLOW_PUBLISH_WITHOUT_KV"].map((key) => [
+	[...R2_KEYS, "ALLOW_PUBLISH_WITHOUT_KV", "SITES_SLUG_SUFFIX"].map((key) => [
 		key,
 		Reflect.get(env, key),
 	]),
@@ -93,6 +106,7 @@ beforeEach(() => {
 	// deleteProperty, not `= false`: on process.env the assignment would
 	// coerce to the truthy string "false".
 	Reflect.deleteProperty(env, "ALLOW_PUBLISH_WITHOUT_KV");
+	Reflect.deleteProperty(env, "SITES_SLUG_SUFFIX");
 });
 
 afterEach(() => {
@@ -119,9 +133,11 @@ function buildRow(overrides: Partial<AppBuildRow> = {}): AppBuildRow {
 		id: BUILD_ID,
 		organizationId: null,
 		projectId: PROJECT_ID,
+		requestedSlug: null,
 		requestKey: REQUEST_KEY,
 		sourceBuildId: null,
 		status: "queued",
+		storedBytes: null,
 		triggerRunId: null,
 		updatedAt: new Date("2026-10-01T10:00:00.000Z"),
 		userId: "user-1",
@@ -165,27 +181,13 @@ function deploymentRow(
 	};
 }
 
-// A settled balance snapshot in centi-credits; only the two totals matter here.
-function balance(settledBalance: number): SettledCreditBalance {
-	return {
-		balance: settledBalance,
-		plan: 0,
-		promo: 0,
-		settledBalance,
-		settledPlan: 0,
-		settledPromo: 0,
-		settledTopup: settledBalance,
-		topup: settledBalance,
-	};
-}
-
 function setup() {
 	const order: string[] = [];
 	const publish = {
 		failStaleLive: vi.fn(async (_projectId: string, _olderThan: Date) => 0),
 		findById: vi.fn(
 			async (_id: string): Promise<AppBuildRow | null> =>
-				buildRow({ id: SOURCE_BUILD_ID, status: "published" }),
+				buildRow({ id: SOURCE_BUILD_ID, status: "published", storedBytes: 64 }),
 		),
 		findByRequestKey: vi.fn(
 			async (_projectId: string, _key: string): Promise<AppBuildRow | null> =>
@@ -214,6 +216,7 @@ function setup() {
 				row: buildRow({
 					commitSha: input.commitSha,
 					gateOverride: input.gateOverride,
+					requestedSlug: input.requestedSlug,
 					sourceBuildId: input.sourceBuildId,
 				}),
 			}),
@@ -228,9 +231,26 @@ function setup() {
 		transition: vi.fn(async () =>
 			buildRow({ errorCode: "start_failed", status: "failed" }),
 		),
+		updateActiveDeploymentSlug: vi.fn(
+			async (input: {
+				expectedId: string;
+				expectedSlug: string;
+				projectId: string;
+				requireNoLiveBuild?: boolean;
+				slug: string;
+			}): Promise<AppDeploymentRow | null> =>
+				deploymentRow({
+					id: input.expectedId,
+					slug: input.slug,
+					status: "active",
+				}),
+		),
 	};
 	const deployments = {
 		healStalePending: vi.fn(async (_projectId: string) => undefined),
+		isSlugTakenByOther: vi.fn(
+			async (_slug: string, _projectId: string) => false,
+		),
 		unpublishActive: vi.fn(async (_projectId: string) => {
 			order.push("unpublish-row");
 			return null;
@@ -245,6 +265,7 @@ function setup() {
 				engine: "v2_app",
 				framework: "web-app",
 				id: PROJECT_ID,
+				name: "My app",
 				organizationId: null,
 				templateVersion: "web-app@1.0.0",
 				userId: "user-1",
@@ -252,13 +273,18 @@ function setup() {
 		),
 	};
 	const credits = {
-		getSettledBalance: vi.fn(async () => balance(500)),
+		assertPayerCanSpend: vi.fn(async (): Promise<void> => undefined),
 	};
 	const routing = {
 		deleteHostPointer: vi.fn(async (_host: string) => {
 			order.push("pointer");
 		}),
 		isKvConfigured: vi.fn(() => true),
+		putHostPointer: vi.fn(
+			async (_host: string, _pointer: Record<string, unknown>) => {
+				order.push("put-pointer");
+			},
+		),
 	};
 	const starter = { start: vi.fn(async () => ({ runId: "run-1" })) };
 	const audit = {
@@ -275,6 +301,9 @@ function setup() {
 			return "deleted" as const;
 		}),
 	};
+	const paidOwners = {
+		isPaidOwner: vi.fn(async () => true),
+	};
 	const service = new PublishService(
 		publish,
 		deployments,
@@ -285,6 +314,7 @@ function setup() {
 		audit,
 		authUrlSync,
 		workers,
+		paidOwners,
 	);
 	return {
 		appCommits,
@@ -293,6 +323,7 @@ function setup() {
 		credits,
 		deployments,
 		order,
+		paidOwners,
 		publish,
 		routing,
 		service,
@@ -315,6 +346,7 @@ describe("PublishService.publishHead", () => {
 			gateOverride: false,
 			organizationId: null,
 			projectId: PROJECT_ID,
+			requestedSlug: null,
 			requestKey: REQUEST_KEY,
 			sourceBuildId: null,
 			userId: "user-1",
@@ -353,6 +385,7 @@ describe("PublishService.publishHead", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await expect(
@@ -386,19 +419,29 @@ describe("PublishService.publishHead", () => {
 		).resolves.toMatchObject({ status: "queued" });
 	});
 
-	it("answers 402 on a negative settled balance and publishes on zero", async () => {
-		const { credits, publish, service } = setup();
-		credits.getSettledBalance.mockResolvedValueOnce(balance(-120));
+	// An app that goes live at 0 credits hosts for free until the next hourly run.
+	it("answers 402 and writes nothing when the payer cannot spend", async () => {
+		const { credits, publish, service, starter } = setup();
+		credits.assertPayerCanSpend.mockRejectedValue(
+			new InsufficientCreditsError(1, 0, 0, {
+				isActor: true,
+				kind: "user",
+				organizationId: null,
+			}),
+		);
 
 		await expect(
 			service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
 		).rejects.toBeInstanceOf(InsufficientCreditsError);
-		expect(publish.insertQueued).not.toHaveBeenCalled();
 
-		credits.getSettledBalance.mockResolvedValueOnce(balance(0));
-		await expect(
-			service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
-		).resolves.toMatchObject({ status: "queued" });
+		// The web app opens its billing window only for a required amount above 0.
+		expect(credits.assertPayerCanSpend).toHaveBeenCalledWith(
+			userOwner("user-1"),
+			"user-1",
+			1,
+		);
+		expect(publish.insertQueued).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
 	});
 
 	it("answers 409 PUBLISH_NO_VERSION without a saved head", async () => {
@@ -437,6 +480,56 @@ describe("PublishService.publishHead", () => {
 
 		expect(build.status).toBe("building");
 		expect(starter.start).not.toHaveBeenCalled();
+	});
+
+	// An MCP agent writes its own requestKey and can reuse it after a new version.
+	it.each([
+		["the earlier build of the key", "early"],
+		["the row of a parallel call with the same key", "parallel"],
+	] as const)("answers REQUEST_KEY_REUSED when %s has another commit than the head", async (_label, replayPath) => {
+		const { publish, service } = setup();
+		const otherVersionBuild = buildRow({
+			commitSha: "c".repeat(40),
+			status: "building",
+		});
+		if (replayPath === "early") {
+			publish.findByRequestKey.mockResolvedValue(otherVersionBuild);
+		} else {
+			publish.insertQueued.mockResolvedValueOnce({
+				kind: "request_exists",
+				row: otherVersionBuild,
+			});
+		}
+
+		await expect(
+			service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
+		).rejects.toMatchObject({ response: { code: "REQUEST_KEY_REUSED" } });
+	});
+
+	it.each([
+		["the earlier build of the key", "early"],
+		["the row of a parallel call with the same key", "parallel"],
+	] as const)("answers REQUEST_KEY_REUSED when %s has another requestedSlug", async (_label, replayPath) => {
+		const { publish, service } = setup();
+		const otherSlugBuild = buildRow({
+			requestedSlug: "first-slug",
+			status: "building",
+		});
+		if (replayPath === "early") {
+			publish.findByRequestKey.mockResolvedValue(otherSlugBuild);
+		} else {
+			publish.insertQueued.mockResolvedValueOnce({
+				kind: "request_exists",
+				row: otherSlugBuild,
+			});
+		}
+
+		await expect(
+			service.publishHead(SCOPE, PROJECT_ID, {
+				requestKey: REQUEST_KEY,
+				slug: "second-slug",
+			}),
+		).rejects.toMatchObject({ response: { code: "REQUEST_KEY_REUSED" } });
 	});
 
 	it("answers the queued build when the run id write fails", async () => {
@@ -492,6 +585,7 @@ describe("PublishService.publishHead", () => {
 					: {
 							...project,
 							id: PROJECT_ID,
+							name: "My app",
 							organizationId: null,
 							templateVersion: null,
 							userId: "user-1",
@@ -532,6 +626,43 @@ describe("PublishService.publishHead", () => {
 		});
 		expect(publish.insertQueued).not.toHaveBeenCalled();
 		expect(starter.start).not.toHaveBeenCalled();
+	});
+
+	it("stores requestedSlug when a valid slug is given and rejects reserved, blocked, or taken slugs", async () => {
+		const { deployments, publish, service } = setup();
+
+		await service.publishHead(SCOPE, PROJECT_ID, {
+			requestKey: REQUEST_KEY,
+			slug: "my-custom-app",
+		});
+		expect(publish.insertQueued).toHaveBeenCalledWith(
+			expect.objectContaining({ requestedSlug: "my-custom-app" }),
+		);
+
+		await expect(
+			service.publishHead(SCOPE, PROJECT_ID, {
+				requestKey: REQUEST_KEY,
+				slug: "admin",
+			}),
+		).rejects.toBeInstanceOf(SlugReservedError);
+
+		await expect(
+			service.publishHead(SCOPE, PROJECT_ID, {
+				requestKey: REQUEST_KEY,
+				slug: "paypal-login",
+			}),
+		).rejects.toMatchObject({
+			response: { code: "SLUG_BLOCKED" },
+			status: 422,
+		});
+
+		deployments.isSlugTakenByOther.mockResolvedValueOnce(true);
+		await expect(
+			service.publishHead(SCOPE, PROJECT_ID, {
+				requestKey: REQUEST_KEY,
+				slug: "taken-app",
+			}),
+		).rejects.toBeInstanceOf(SlugTakenError);
 	});
 });
 
@@ -583,6 +714,51 @@ describe("PublishService on a suspended project", () => {
 	});
 });
 
+describe("PublishService for a non-paid owner", () => {
+	// Starter-only owners cannot publish, roll back, or override a live app.
+	it.each([
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.publishHead(SCOPE, PROJECT_ID, { requestKey: REQUEST_KEY }),
+			route: "publishHead",
+		},
+		{
+			call: ({ service }: ReturnType<typeof setup>) =>
+				service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP),
+			route: "rollback",
+		},
+		{
+			call: ({ publish, service }: ReturnType<typeof setup>) => {
+				const blocked = buildRow({
+					gateFindings: [RLS_FINDING],
+					status: "blocked",
+				});
+				publish.findById.mockResolvedValue(blocked);
+				publish.findLatest.mockResolvedValue(blocked);
+				return service.overrideGate(SCOPE, PROJECT_ID, OVERRIDE_BODY, IP);
+			},
+			route: "overrideGate",
+		},
+	])("answers 403 PAID_OWNER_REQUIRED on $route and starts nothing", async ({
+		call,
+	}) => {
+		const fakes = setup();
+		fakes.paidOwners.isPaidOwner.mockResolvedValue(false);
+
+		await expect(call(fakes)).rejects.toMatchObject({
+			response: { code: "PAID_OWNER_REQUIRED" },
+			status: 403,
+		});
+		expect(fakes.paidOwners.isPaidOwner).toHaveBeenCalledWith({
+			type: "user",
+			userId: "user-1",
+		});
+		expect(fakes.audit.record).not.toHaveBeenCalled();
+		expect(fakes.publish.insertQueued).not.toHaveBeenCalled();
+		expect(fakes.starter.start).not.toHaveBeenCalled();
+	});
+});
+
 describe("PublishService.rollback", () => {
 	it("queues the stored output of the target build with its commit", async () => {
 		const { publish, service } = setup();
@@ -599,15 +775,34 @@ describe("PublishService.rollback", () => {
 
 	it("uploads the first stored output on a rollback of a rollback", async () => {
 		const { publish, service } = setup();
-		publish.findById.mockResolvedValue(
-			buildRow({ id: SOURCE_BUILD_ID, sourceBuildId: "first-build" }),
-		);
+		publish.findById
+			.mockResolvedValueOnce(
+				buildRow({ id: SOURCE_BUILD_ID, sourceBuildId: "first-build" }),
+			)
+			.mockResolvedValueOnce(buildRow({ id: "first-build", storedBytes: 64 }));
 
 		await service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP);
 
 		expect(publish.insertQueued).toHaveBeenCalledWith(
 			expect.objectContaining({ sourceBuildId: "first-build" }),
 		);
+	});
+
+	// The prune of the publish task deletes the output and sets stored_bytes to null.
+	it("answers 409 when the prune deleted the stored output", async () => {
+		const { publish, service } = setup();
+		publish.findById.mockResolvedValue(
+			buildRow({
+				id: SOURCE_BUILD_ID,
+				status: "published",
+				storedBytes: null,
+			}),
+		);
+
+		await expect(
+			service.rollback(SCOPE, PROJECT_ID, ROLLBACK_BODY, IP),
+		).rejects.toMatchObject({ response: { code: "PUBLISH_ROLLBACK_INVALID" } });
+		expect(publish.insertQueued).not.toHaveBeenCalled();
 	});
 
 	it("answers 404 when the build of the row belongs to another project", async () => {
@@ -700,6 +895,7 @@ describe("PublishService.unpublish", () => {
 			base.audit,
 			base.authUrlSync,
 			null,
+			base.paidOwners,
 		);
 
 		await service.unpublish(SCOPE, PROJECT_ID, IP);
@@ -830,6 +1026,7 @@ describe("PublishService.overrideGate", () => {
 		const blocked = buildRow({
 			commitSha: "c".repeat(40),
 			gateFindings: [RLS_FINDING],
+			requestedSlug: "my-custom-app",
 			status: "blocked",
 		});
 		publish.findById.mockResolvedValue(blocked);
@@ -844,11 +1041,12 @@ describe("PublishService.overrideGate", () => {
 
 		await service.overrideGate(SCOPE, PROJECT_ID, OVERRIDE_BODY, IP);
 
-		// The task builds the blocked commit, not the head of `main`.
+		// The task builds the blocked commit and keeps the user's chosen slug.
 		expect(publish.insertQueued).toHaveBeenCalledWith(
 			expect.objectContaining({
 				commitSha: "c".repeat(40),
 				gateOverride: true,
+				requestedSlug: "my-custom-app",
 				sourceBuildId: null,
 			}),
 		);
@@ -862,6 +1060,25 @@ describe("PublishService.overrideGate", () => {
 		);
 		// The override stays on record even when the start fails after it.
 		expect(order).toEqual(["audit", "start"]);
+	});
+
+	it("rejects overrideGate when the blocked build's requestedSlug was taken while blocked", async () => {
+		const { audit, deployments, publish, service, starter } = setup();
+		const blocked = buildRow({
+			gateFindings: [RLS_FINDING],
+			requestedSlug: "taken-now",
+			status: "blocked",
+		});
+		publish.findById.mockResolvedValue(blocked);
+		publish.findLatest.mockResolvedValue(blocked);
+		deployments.isSlugTakenByOther.mockResolvedValue(true);
+
+		await expect(
+			service.overrideGate(SCOPE, PROJECT_ID, OVERRIDE_BODY, IP),
+		).rejects.toBeInstanceOf(SlugTakenError);
+		expect(audit.record).not.toHaveBeenCalled();
+		expect(publish.insertQueued).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
 	});
 });
 
@@ -884,6 +1101,8 @@ describe("PublishService.status", () => {
 		});
 		expect(status.latestBuild?.status).toBe("published");
 		expect(status.history).toHaveLength(1);
+		expect(status.sitesDomain).toBe(env.SITES_DOMAIN);
+		expect(status.suggestedSlug).toBe("booking-app");
 		expect(publish.listDeployments).toHaveBeenCalledWith(PROJECT_ID, 20);
 	});
 
@@ -920,6 +1139,14 @@ describe("PublishService.status", () => {
 			latest: buildRow({ gateFindings: [RLS_FINDING], status: "blocked" }),
 			project: projectRow(),
 			scope: OTHER_MEMBER,
+		},
+		// Design 2.2: the team owner holds the role `owner` on every team project.
+		{
+			allowed: true,
+			label: "a team owner who did not create the project",
+			latest: buildRow({ gateFindings: [RLS_FINDING], status: "blocked" }),
+			project: projectRow({ organizationId: "org-1" }),
+			scope: TEAM_OWNER,
 		},
 		{
 			allowed: false,
@@ -966,5 +1193,280 @@ describe("PublishService.status", () => {
 		const status = await service.status(scope, PROJECT_ID);
 
 		expect(status.gateOverrideAllowed).toBe(allowed);
+	});
+});
+
+describe("PublishService.slugAvailability", () => {
+	it.each([
+		{
+			expected: { available: false, reason: "reserved", slug: "admin" },
+			label: "a reserved label",
+			slug: "admin",
+			taken: false,
+		},
+		{
+			expected: { available: false, reason: "reserved", slug: "my-app-stg" },
+			label: "a -stg slug outside staging",
+			slug: "my-app-stg",
+			taken: false,
+		},
+		{
+			expected: { available: false, reason: "blocked", slug: "paypal-check" },
+			label: "a phishing term",
+			slug: "paypal-check",
+			taken: false,
+		},
+		{
+			expected: { available: false, reason: "taken", slug: "taken-app" },
+			label: "a slug used by another project",
+			slug: "taken-app",
+			taken: true,
+		},
+		{
+			expected: { available: true, reason: null, slug: "my-shop" },
+			label: "a free valid slug",
+			slug: "my-shop",
+			taken: false,
+		},
+	])("answers $expected.reason for $label", async ({
+		expected,
+		slug,
+		taken,
+	}) => {
+		const { deployments, service } = setup();
+		deployments.isSlugTakenByOther.mockResolvedValue(taken);
+
+		expect(await service.slugAvailability(SCOPE, PROJECT_ID, slug)).toEqual(
+			expected,
+		);
+	});
+
+	it("on staging rejects reserved base with -stg and checks suffixed slug for availability", async () => {
+		Reflect.set(env, "SITES_SLUG_SUFFIX", "-stg");
+		const { deployments, service } = setup();
+
+		expect(
+			await service.slugAvailability(SCOPE, PROJECT_ID, "admin-stg"),
+		).toEqual({ available: false, reason: "reserved", slug: "admin-stg" });
+
+		expect(
+			await service.slugAvailability(SCOPE, PROJECT_ID, "my-shop"),
+		).toEqual({ available: true, reason: null, slug: "my-shop" });
+		expect(deployments.isSlugTakenByOther).toHaveBeenCalledWith(
+			"my-shop-stg",
+			PROJECT_ID,
+		);
+	});
+});
+
+describe("PublishService.updateSlug", () => {
+	it("rejects when not live, when a build runs, when suspended, or when not a paid owner with non-negative balance", async () => {
+		const notLive = setup();
+		await expect(
+			notLive.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "PUBLISH_NOT_LIVE" },
+			status: 409,
+		});
+
+		const busy = setup();
+		busy.publish.findLive.mockResolvedValue(buildRow({ status: "building" }));
+		await expect(
+			busy.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "PUBLISH_ACTIVE" },
+			status: 409,
+		});
+
+		const suspended = setup();
+		suspended.publish.findProject.mockResolvedValue(
+			projectRow({
+				suspendedAt: new Date("2026-10-02T09:00:00.000Z"),
+				suspendedReasonCode: "abuse_phishing",
+			}),
+		);
+		await expect(
+			suspended.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "PROJECT_SUSPENDED" },
+			status: 403,
+		});
+
+		const unpaid = setup();
+		unpaid.paidOwners.isPaidOwner.mockResolvedValue(false);
+		await expect(
+			unpaid.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "PAID_OWNER_REQUIRED" },
+			status: 403,
+		});
+
+		const negative = setup();
+		negative.credits.assertPayerCanSpend.mockRejectedValue(
+			new InsufficientCreditsError(1, 0, 0, {
+				isActor: true,
+				kind: "user",
+				organizationId: null,
+			}),
+		);
+		await expect(
+			negative.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toBeInstanceOf(InsufficientCreditsError);
+	});
+
+	it("rejects reserved, blocked, and taken slugs before updating Postgres", async () => {
+		const { deployments, publish, service } = setup();
+		publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+
+		await expect(
+			service.updateSlug(SCOPE, PROJECT_ID, { slug: "www" }, IP),
+		).rejects.toBeInstanceOf(SlugReservedError);
+		await expect(
+			service.updateSlug(SCOPE, PROJECT_ID, { slug: "paypal-pay" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "SLUG_BLOCKED" },
+			status: 422,
+		});
+		deployments.isSlugTakenByOther.mockResolvedValueOnce(true);
+		await expect(
+			service.updateSlug(SCOPE, PROJECT_ID, { slug: "other-app" }, IP),
+		).rejects.toBeInstanceOf(SlugTakenError);
+		expect(publish.updateActiveDeploymentSlug).not.toHaveBeenCalled();
+	});
+
+	it("renames the live slug with CAS, swaps KV pointers, records audit, and syncs auth URLs", async () => {
+		const { audit, authUrlSync, publish, routing, service } = setup();
+		publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+
+		await service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP);
+
+		expect(publish.updateActiveDeploymentSlug).toHaveBeenCalledWith({
+			expectedId: "deployment-1",
+			expectedSlug: "old-slug",
+			projectId: PROJECT_ID,
+			slug: "new-slug",
+		});
+		expect(routing.putHostPointer).toHaveBeenCalledWith(
+			`new-slug.${env.SITES_DOMAIN}`,
+			{
+				kind: "app",
+				limits: DEFAULT_APP_WORKER_LIMITS,
+				projectId: PROJECT_ID,
+				slug: "new-slug",
+				source: "slug",
+			},
+		);
+		expect(routing.deleteHostPointer).toHaveBeenCalledWith(
+			`old-slug.${env.SITES_DOMAIN}`,
+		);
+		expect(audit.record).toHaveBeenCalledWith(
+			expect.objectContaining({
+				action: "publish.slug_changed",
+				actorUserId: "user-1",
+				ip: IP,
+				metadata: { from: "old-slug", to: "new-slug" },
+				targetId: "deployment-1",
+				targetType: "deployment",
+			}),
+		);
+		expect(authUrlSync.onProjectDomainsChanged).toHaveBeenCalledExactlyOnceWith(
+			PROJECT_ID,
+		);
+	});
+
+	it("rewrites the new host pointer as suspended when staff suspend during the rename", async () => {
+		const { publish, routing, service } = setup();
+		publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+		publish.findProject
+			.mockResolvedValueOnce(projectRow())
+			.mockResolvedValueOnce(
+				projectRow({
+					suspendedAt: new Date("2026-10-02T09:00:00.000Z"),
+					suspendedReasonCode: "abuse_phishing",
+				}),
+			);
+
+		await service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP);
+
+		expect(routing.putHostPointer).toHaveBeenLastCalledWith(
+			`new-slug.${env.SITES_DOMAIN}`,
+			{
+				kind: "app",
+				limits: DEFAULT_APP_WORKER_LIMITS,
+				projectId: PROJECT_ID,
+				reasonCode: "abuse_phishing",
+				slug: "new-slug",
+				source: "slug",
+				status: "suspended",
+			},
+		);
+	});
+
+	it("reports CAS conflict as PUBLISH_ACTIVE or VERSION_CONFLICT when the guarded update matches no row", async () => {
+		const raceBuild = setup();
+		raceBuild.publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+		raceBuild.publish.updateActiveDeploymentSlug.mockResolvedValueOnce(null);
+		raceBuild.publish.findLive
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce(buildRow({ status: "queued" }));
+		await expect(
+			raceBuild.service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toMatchObject({
+			response: { code: "PUBLISH_ACTIVE" },
+			status: 409,
+		});
+
+		const raceRename = setup();
+		raceRename.publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+		raceRename.publish.updateActiveDeploymentSlug.mockResolvedValueOnce(null);
+		await expect(
+			raceRename.service.updateSlug(
+				SCOPE,
+				PROJECT_ID,
+				{ slug: "new-slug" },
+				IP,
+			),
+		).rejects.toMatchObject({
+			response: { code: "VERSION_CONFLICT" },
+			status: 409,
+		});
+	});
+
+	it("reverts the DB slug with CAS when writing the new KV pointer fails", async () => {
+		const { audit, publish, routing, service } = setup();
+		publish.findLiveDeployment.mockResolvedValue(
+			deploymentRow({ slug: "old-slug", status: "active" }),
+		);
+		routing.putHostPointer.mockRejectedValue(new Error("kv down"));
+
+		await expect(
+			service.updateSlug(SCOPE, PROJECT_ID, { slug: "new-slug" }, IP),
+		).rejects.toThrow("kv down");
+
+		expect(publish.updateActiveDeploymentSlug).toHaveBeenNthCalledWith(1, {
+			expectedId: "deployment-1",
+			expectedSlug: "old-slug",
+			projectId: PROJECT_ID,
+			slug: "new-slug",
+		});
+		expect(publish.updateActiveDeploymentSlug).toHaveBeenNthCalledWith(2, {
+			expectedId: "deployment-1",
+			expectedSlug: "new-slug",
+			projectId: PROJECT_ID,
+			requireNoLiveBuild: false,
+			slug: "old-slug",
+		});
+		expect(routing.deleteHostPointer).not.toHaveBeenCalled();
+		expect(audit.record).not.toHaveBeenCalled();
 	});
 });

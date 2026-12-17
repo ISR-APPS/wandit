@@ -19,14 +19,23 @@ class AdminController {}
 
 class WebController {}
 
-function contextFor(controller: new () => object): ExecutionContext {
+function contextFor(
+	controller: new () => object,
+	requestOverrides: {
+		method?: string;
+		routeOptions?: { url?: string };
+		url?: string;
+	} = {},
+): ExecutionContext {
 	return {
 		getClass: () => controller,
 		getHandler: () => contextFor,
 		switchToHttp: () => ({
 			getRequest: () => ({
 				headers: { cookie: COEXISTING_COOKIES },
-				method: "GET",
+				method: requestOverrides.method ?? "GET",
+				routeOptions: requestOverrides.routeOptions,
+				url: requestOverrides.url,
 			}),
 		}),
 	} as unknown as ExecutionContext;
@@ -116,5 +125,51 @@ describe("AuthGuard session surfaces", () => {
 			userActivityRecord.mock.invocationCallOrder[0] ??
 				Number.POSITIVE_INFINITY,
 		);
+	});
+
+	it("throttles repeat last_seen_at writes for the same user within 5 minutes", async () => {
+		vi.useFakeTimers();
+		try {
+			const { dbExecute, guard, webGetSession } = setup();
+			webGetSession.mockResolvedValue({
+				session: { id: "session_1" },
+				user: { email: "user@example.com", id: "web-user" },
+			});
+
+			await guard.canActivate(
+				contextFor(WebController, { url: "/api/v2/projects/p1" }),
+			);
+			await guard.canActivate(
+				contextFor(WebController, { url: "/api/v2/projects/p1" }),
+			);
+			expect(dbExecute).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(5 * 60_000);
+			await guard.canActivate(
+				contextFor(WebController, { url: "/api/v2/projects/p1" }),
+			);
+			expect(dbExecute).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		"/api/v2/projects/p1/turns/active",
+		"/api/v2/projects/p1/turns/active?chatId=c1",
+		"/api/v2/projects/p1/preview-token",
+		"/api/v2/projects/p1/preview-token?client=phone",
+	])("skips last_seen_at updates on polling endpoint %s", async (url) => {
+		const { dbExecute, guard, webGetSession } = setup();
+		webGetSession.mockResolvedValue({
+			session: { id: "session_1" },
+			user: { email: "user@example.com", id: "web-user" },
+		});
+
+		await expect(
+			guard.canActivate(contextFor(WebController, { method: "GET", url })),
+		).resolves.toBe(true);
+
+		expect(dbExecute).not.toHaveBeenCalled();
 	});
 });

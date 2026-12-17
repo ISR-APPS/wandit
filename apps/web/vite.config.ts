@@ -1,6 +1,6 @@
 /**
  * Vite config of the web app: the dev port from apps/web/.env, Tailwind,
- * the router code split, the V2 builder build switch, and the Sentry source
+ * the router code split, the production build flag, and the Sentry source
  * map upload.
  */
 
@@ -12,14 +12,10 @@ import { defineConfig, loadEnv } from "vite";
 
 export default defineConfig(({ mode }) => ({
 	define: {
-		// Product rule: the V2 app builder is open on staging only. Vercel sets
-		// VERCEL_ENV at build time: "production" for wandit.dev, "preview" for
-		// staging and PR previews. Local builds have no value and keep V2.
-		// When false, the bundler drops the V2 code from the bundle.
-		// turbo.json lists VERCEL_ENV in tasks.build.env. Without that entry,
-		// turbo removes the value and its cache mixes the two builds.
-		__V2_BUILDER_IN_BUILD__: JSON.stringify(
-			process.env.VERCEL_ENV !== "production",
+		// Product rule: staging-only cost lines and token counts must not ship to production clients.
+		// turbo.json lists VERCEL_ENV in tasks.build.env so turbo keeps staging and production caches apart.
+		__IS_PRODUCTION_BUILD__: JSON.stringify(
+			process.env.VERCEL_ENV === "production",
 		),
 	},
 	server: {
@@ -34,6 +30,28 @@ export default defineConfig(({ mode }) => ({
 			: undefined,
 	},
 	build: {
+		// Separate large libraries from the two editor bundles. Each route keeps only the modules it already imports.
+		rolldownOptions: {
+			output: {
+				codeSplitting: {
+					// Keep small icon sets in their route to avoid extra requests.
+					minSize: 150_000,
+					groups: [
+						{
+							name: "icons",
+							test: "node_modules/@phosphor-icons/",
+							entriesAware: true,
+						},
+						{ name: "chat", test: "node_modules/ai/", entriesAware: true },
+						{
+							name: "tasks",
+							test: "node_modules/@trigger.dev/",
+							entriesAware: true,
+						},
+					],
+				},
+			},
+		},
 		// Maps exist only when the Sentry plugin below will upload-and-delete
 		// them; without a token they'd be left sitting in dist/ (source
 		// disclosure on any static host) — so don't emit them at all.

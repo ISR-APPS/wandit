@@ -129,7 +129,83 @@ export type MeteringReserveEstimate = {
 	 * V1 operations leave it null.
 	 */
 	projectId?: string | null;
+	/**
+	 * Monthly cap of the project for this operation, in cc. The reserve throws
+	 * ProjectSpendCapError when the spend since `sinceUtc` plus this hold is
+	 * above `capCredits`. It needs `projectId`. The app AI gateway sets it.
+	 */
+	projectSpendCap?: { capCredits: number; sinceUtc: Date } | null;
+	/**
+	 * Daily cap of the project for this operation, in cc. Checked inside the
+	 * same reserve transaction under the payer lock. Throws ProjectSpendCapError
+	 * with `window: "day"` when breached.
+	 */
+	projectDailySpendCap?: { capCredits: number; sinceUtc: Date } | null;
 	provider?: string | null;
+};
+
+/** Window of a breached project spend cap. */
+export type ProjectSpendCapWindow = "day" | "month";
+
+/**
+ * A reserve that takes the project above its daily or monthly cap for one operation.
+ * MeteringService.reserveWithReplay throws it after the debit, so the debit rolls back.
+ */
+export class ProjectSpendCapError extends Error {
+	constructor(
+		readonly projectId: string,
+		/** The cap of the project, in cc. */
+		readonly capCredits: number,
+		/** The spend of the operation since the cap start, without this hold, in cc. */
+		readonly spentCredits: number,
+		/** Which budget window blocked the reserve; defaults to "month". */
+		readonly window: ProjectSpendCapWindow = "month",
+	) {
+		super(
+			`Project ${projectId} spent ${spentCredits} of its ${capCredits} centi-credit ${window} cap`,
+		);
+		this.name = "ProjectSpendCapError";
+	}
+}
+
+/** Aggregated billed app AI gateway metrics returned to the AI panel. */
+export type AppAiUsageSummary = {
+	/** Billed credits since UTC midnight, in centi-credits. */
+	todayCredits: number;
+	/** Billed requests since UTC midnight. */
+	todayRequests: number;
+	/** Billed credits on the previous UTC day, in centi-credits. */
+	yesterdayCredits: number;
+	/** Billed credits since UTC month start, in centi-credits. */
+	monthCredits: number;
+	/** Billed requests since UTC month start. */
+	monthRequests: number;
+	/** All-time billed credits for this project, in centi-credits. */
+	allTimeCredits: number;
+	/** All-time billed requests for this project. */
+	allTimeRequests: number;
+	/** Most recent billed call timestamp; null when never used. */
+	lastUsedAt: Date | null;
+	/** Daily billed buckets within the requested history window, oldest first. */
+	dailyUsage: Array<{
+		/** UTC date (`YYYY-MM-DD`). */
+		date: string;
+		/** Billed credits on this day, in centi-credits. */
+		credits: number;
+		/** Billed requests on this day. */
+		requests: number;
+	}>;
+	/** Monthly billed usage grouped by model id, highest spend first. */
+	modelUsage: Array<{
+		/** Gateway model id from `ai_usage_events.model`. */
+		model: string;
+		/** Billed credits since UTC midnight, in centi-credits. */
+		todayCredits: number;
+		/** Billed credits since UTC month start, in centi-credits. */
+		monthCredits: number;
+		/** Billed requests since UTC month start. */
+		requests: number;
+	}>;
 };
 
 export type MeteringReserveReplay = Extract<
@@ -157,6 +233,8 @@ type CommonSettlement = {
 export type TokenMeteringSettlement = CommonSettlement & {
 	modelId: string;
 	pricing: "token";
+	/** Prompt tokens of ONE upstream call. It selects the price tier. Leave it out for a summed usage. */
+	promptTokens?: number;
 	usage: MeteredTokenUsage;
 };
 
@@ -221,6 +299,18 @@ export interface MeteringGateway {
 		id: string;
 		source: GenerationRefSource;
 	}): Promise<GatewayGenerationInfo>;
+}
+
+/**
+ * USD that one gateway generation cost us. For BYOK, total_cost holds only
+ * the gateway fee, and upstream_inference_cost holds the charge on our own
+ * provider key. The reconcile prices the customer charge from this value.
+ */
+export function gatewayGenerationCostUsd(info: GatewayGenerationInfo): number {
+	// LIMIT: the float sum can be 1 USD micro off per generation. Upgrade: add the two costs as decimals.
+	return info.isByok
+		? info.totalCost + info.upstreamInferenceCost
+		: info.totalCost;
 }
 
 export type PreparedMeteringSettlement = {

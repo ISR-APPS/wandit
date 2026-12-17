@@ -1,11 +1,15 @@
+/**
+ * Model prices for metering: the `model_prices` row first, then the seed
+ * file. Metering, the generation flows, and the app AI gateway call it for
+ * quotes. The hourly Trigger task calls `refreshFromGateway`.
+ */
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { env } from "@wandit/env/server";
 
 import modelPriceSeed from "../../data/model-prices.seed.json";
 import {
 	AI_GATEWAY_MODELS_URL,
 	DEFAULT_MODEL_PRICE_CACHE_TTL_MS,
-	dollarsStringToUsdMicros,
+	DEFAULT_USD_MICROS_PER_CREDIT,
 	gatewayModelToPersistedPrice,
 	type ImageUsageQuote,
 	type ImageVariantPrice,
@@ -19,11 +23,17 @@ import {
 	ModelPriceUnavailableError,
 	normalizeTokenUsage,
 	parseGatewayModelsResponse,
+	priceAtPromptSize,
 	pricingSnapshot,
+	speechEstimateUsdMicros,
+	speechUnitUsdMicros,
 	type TokenUsageQuote,
 	tokenUsageCostUsdMicros,
 	transcriptionEstimateUsdMicros,
 	usdMicrosToCentiCredits,
+	type VideoPriceTerms,
+	videoEstimateUsdMicros,
+	videoUnitUsdMicrosPerSecond,
 } from "../../domain/model-pricing";
 import {
 	type ModelPriceRow,
@@ -75,11 +85,16 @@ export class ModelPricingService {
 	private readonly fetchModels: NonNullable<ModelPricingOptions["fetch"]>;
 	private readonly now: () => Date;
 	private readonly seedByModelId: ReadonlyMap<string, ModelPrice>;
+	/** Micros per whole credit for new holds: the anchor constant, or the spec option. MeteringService reads it. */
 	readonly usdMicrosPerCredit: number;
 
 	constructor(
 		@Inject(ModelPricesRepository)
-		private readonly repository: ModelPricesRepository,
+		// Only these two methods, so a spec passes a fake without a cast.
+		private readonly repository: Pick<
+			ModelPricesRepository,
+			"findByModelId" | "upsertMany"
+		>,
 		@Optional()
 		@Inject(MODEL_PRICING_OPTIONS)
 		options: ModelPricingOptions = {},
@@ -92,11 +107,8 @@ export class ModelPricingService {
 
 		this.fetchModels = options.fetch ?? defaultFetchModels;
 		this.now = options.now ?? (() => new Date());
-		// The ?? repeats the env schema default because SKIP_ENV_VALIDATION
-		// (tests) bypasses zod defaults and leaves the value undefined.
 		this.usdMicrosPerCredit =
-			options.usdMicrosPerCredit ??
-			dollarsStringToUsdMicros(String(env.AI_USD_PER_CREDIT ?? 0.032));
+			options.usdMicrosPerCredit ?? DEFAULT_USD_MICROS_PER_CREDIT;
 		this.seedByModelId = buildSeedMap(options.seedResponse ?? modelPriceSeed);
 	}
 
@@ -131,13 +143,25 @@ export class ModelPricingService {
 		return price;
 	}
 
+	/**
+	 * Cost and credits of one token usage. Throws `ModelPriceUnavailableError`.
+	 * `promptTokens` is the prompt size of ONE upstream call. With it, the rates
+	 * come from the tier that this prompt reaches. Without it, the base rates bill.
+	 */
 	async quoteTokenUsage(
 		modelId: string,
 		usage: MeteredTokenUsage,
 		usdMicrosPerCredit = this.usdMicrosPerCredit,
+		promptTokens?: number,
 	): Promise<TokenUsageQuote> {
-		const price = await this.require(modelId);
 		const normalizedUsage = normalizeTokenUsage(usage);
+		const basePrice = await this.require(modelId);
+		// A usage can be the sum of many steps. Its token sum is not the size of
+		// one prompt, so only a caller with one call selects a tier.
+		const price =
+			promptTokens === undefined
+				? basePrice
+				: priceAtPromptSize(basePrice, promptTokens);
 		const costUsdMicros = tokenUsageCostUsdMicros(price, normalizedUsage);
 
 		return {
@@ -209,6 +233,60 @@ export class ModelPricingService {
 			price,
 			costUsdMicros,
 			price.transcriptionUsdMicrosPerSecond ?? 0,
+			usdMicrosPerCredit,
+		);
+	}
+
+	/**
+	 * Cost of one speech call. `unitUsdMicros` is the price of one input
+	 * character. Null when the model has no usable character rate.
+	 */
+	async quoteSpeechEstimate(
+		modelId: string,
+		characters: number,
+		usdMicrosPerCredit = this.usdMicrosPerCredit,
+	): Promise<MeasuredCostEstimate | null> {
+		const price = await this.get(modelId);
+		const unitUsdMicros = price ? speechUnitUsdMicros(price) : null;
+		const costUsdMicros = price
+			? speechEstimateUsdMicros(price, characters)
+			: null;
+
+		if (!price || unitUsdMicros === null || costUsdMicros === null) {
+			return null;
+		}
+
+		return this.measuredEstimate(
+			price,
+			costUsdMicros,
+			unitUsdMicros,
+			usdMicrosPerCredit,
+		);
+	}
+
+	/**
+	 * Cost of one video. `unitUsdMicros` is the price of one second. Null
+	 * when no single price row or token tier matches the terms.
+	 */
+	async quoteVideoEstimate(
+		modelId: string,
+		terms: VideoPriceTerms,
+		usdMicrosPerCredit = this.usdMicrosPerCredit,
+	): Promise<MeasuredCostEstimate | null> {
+		const price = await this.get(modelId);
+		const unitUsdMicros = price
+			? videoUnitUsdMicrosPerSecond(price, terms)
+			: null;
+		const costUsdMicros = price ? videoEstimateUsdMicros(price, terms) : null;
+
+		if (!price || unitUsdMicros === null || costUsdMicros === null) {
+			return null;
+		}
+
+		return this.measuredEstimate(
+			price,
+			costUsdMicros,
+			unitUsdMicros,
 			usdMicrosPerCredit,
 		);
 	}

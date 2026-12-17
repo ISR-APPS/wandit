@@ -1,20 +1,26 @@
 /**
  * Shared contract for the V2 builder harness lifecycle.
  * The `builder-turn` task parses stored harness state and the turn spec
- * with these schemas; the web reads the assistant message metadata type.
+ * with these schemas. The task writes the assistant message metadata with them.
  */
 import { z } from "zod";
 
 import { askUserKindSchema } from "../v1/ai-chat";
 import { fileRefSchema } from "../v1/attachments";
 import { composerMetadataSchema } from "../v1/chats";
-import { presentPlanHostToolInputSchema } from "./host-tools";
-import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
 import {
+	presentPlanHostToolInputSchema,
+	requestSecretItemSchema,
+} from "./host-tools";
+import { PREVIEW_TARGETS_MAX, previewTargetSchema } from "./preview";
+import { securityFixTargetSchema } from "./security-scan";
+import {
+	builderThinkingSchema,
+	builderTurnActionSchema,
 	builderTurnModeSchema,
 	turnApprovalAnswerSchema,
 	turnQuestionAnswerSchema,
-	turnUsageDataSchema,
+	turnSecretAnswerSchema,
 } from "./turns";
 
 /** The `builder_harness` db enum values, for JSON fields that carry one. */
@@ -58,6 +64,9 @@ export const harnessPendingInteractionSchema = z.discriminatedUnion("kind", [
 						recommended: z.boolean().optional(),
 					}),
 				),
+				// The theme question of `ask_user`. The task adds the 3 theme
+				// cards to `options`; the answer turn writes the picked theme.
+				theme: z.object({ business: z.string() }).optional(),
 			}),
 		),
 	}),
@@ -76,6 +85,15 @@ export const harnessPendingInteractionSchema = z.discriminatedUnion("kind", [
 		toolCallId: z.string().min(1),
 		// The plan, cut to the card limits by the harness adapter.
 		plan: presentPlanHostToolInputSchema,
+	}),
+	z.object({
+		kind: z.literal("secret_request"),
+		// Harness call id of the pending `request_secret` call.
+		toolCallId: z.string().min(1),
+		// Optional short heading; UI defaults to "Add secret" / "Update secret".
+		title: z.string().optional(),
+		// Validated, deduplicated secret entries cut to card limits.
+		secrets: z.array(requestSecretItemSchema).min(1).max(4),
 	}),
 ]);
 
@@ -137,17 +155,26 @@ export type HarnessResumeStatePayload = z.infer<
 
 /**
  * `messages.metadata` of a V2 turn assistant row. Written by
- * `insertTurnAssistantMessage`; the web parses the row with this later.
+ * `insertTurnAssistantMessage`. The admin conversation view reads `usage`.
+ * The history routes drop `usage`, because the browser gets no token counts.
  */
 export const turnAssistantMessageMetadataSchema = z.object({
-	usage: turnUsageDataSchema,
+	// The sums of the `llm_proxy_requests` rows of the turn.
+	usage: z.object({
+		inputTokens: z.int().nonnegative(),
+		outputTokens: z.int().nonnegative(),
+		cacheReadTokens: z.int().nonnegative(),
+		cacheWriteTokens: z.int().nonnegative(),
+		// Centi-credits (1 credit = 100 centi-credits).
+		credits: z.int().nonnegative(),
+	}),
 	model: z.string(),
 	harness: harnessKindSchema,
 	// code.storage commit the turn pushed; null when the commit step failed.
 	outputCommitSha: z.string().nullable(),
 });
 
-/** The `messages.metadata` value of a V2 assistant row, as the web parses it. */
+/** The `messages.metadata` value of a V2 assistant row, as the task writes it. */
 export type TurnAssistantMessageMetadata = z.infer<
 	typeof turnAssistantMessageMetadataSchema
 >;
@@ -166,11 +193,20 @@ export const builderTurnSpecSchema = z.object({
 	// The answers to the `data-question` cards. Specs saved before the
 	// answers existed have none; `message` then answers the cards.
 	answers: z.array(turnQuestionAnswerSchema).default([]),
+	// The answer to an open `data-secret-request` card (names only, never values).
+	secretAnswer: turnSecretAnswerSchema.optional(),
 	// The elements the user picked in the preview. Specs saved before
 	// targets existed have none.
 	targets: z.array(previewTargetSchema).max(PREVIEW_TARGETS_MAX).default([]),
 	// Plan Mode or a build. Specs saved before Plan Mode existed were builds.
 	mode: builderTurnModeSchema.default("build"),
+	// The thinking level that the run token carries to the LLM proxy. Specs
+	// saved before the control existed have none: `balanced`.
+	thinking: builderThinkingSchema.default("balanced"),
+	// The @-tag of the sources menu. Specs saved before the menu have none.
+	action: builderTurnActionSchema.optional(),
+	// Findings started from the Security panel Fix button. Absent on normal turns.
+	securityFix: securityFixTargetSchema.optional(),
 });
 
 /** Parsed `builder_turns.spec`; `message` may be empty when attachments carry the turn. */

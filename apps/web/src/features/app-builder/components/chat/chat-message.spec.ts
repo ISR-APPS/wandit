@@ -23,10 +23,12 @@ function renderMessage(
 		trayQuestionKey = null,
 		isDeveloperView = false,
 		onRetry,
+		isContinueRetry,
 	}: {
 		trayQuestionKey?: string | null;
 		isDeveloperView?: boolean;
 		onRetry?: () => void;
+		isContinueRetry?: boolean;
 	} = {},
 ) {
 	const onOpenActivity = vi.fn();
@@ -45,8 +47,10 @@ function renderMessage(
 				onOpenActivity,
 				onDecideApproval,
 				onBuildPlan: null,
+				onOpenSecurityReport: () => {},
 				trayQuestionKey,
 				onRetry,
+				isContinueRetry,
 			}),
 		),
 	};
@@ -309,29 +313,68 @@ describe("ChatMessageView", () => {
 		expect(onRetry).toHaveBeenCalledOnce();
 	});
 
-	it("renders the receipt line with credits, tokens, the cache, and the model label", () => {
+	it("renders the turn_limit sentence and Continue label when resuming saved progress", () => {
+		const onRetry = vi.fn();
+		renderMessage(
+			{
+				id: "a8b",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-error",
+						id: "e1b",
+						data: {
+							canContinue: true,
+							code: "turn_limit",
+							message: "Reached step limit",
+							retryable: true,
+						},
+					},
+				],
+			},
+			{ isContinueRetry: true, onRetry },
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert.textContent).toContain(
+			"This build reached the step limit. Your changes are saved. Click Continue to finish.",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(onRetry).toHaveBeenCalledOnce();
+	});
+
+	// Fails on the old code: the card showed the English server sentence in every locale.
+	it("renders the localized sentence of the error kind instead of the server text", () => {
 		renderMessage({
 			id: "a9",
 			role: "assistant",
 			parts: [
 				{
-					type: "data-receipt",
-					id: "r1",
+					type: "data-error",
+					id: "e2",
 					data: {
-						credits: 2,
-						modelId: "anthropic/claude-sonnet-5",
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 3000,
-						cacheWriteTokens: 200,
+						code: "harness_error",
+						kind: "invalid_request",
+						message: "Server sentence in English.",
+						providerLabel: "Anthropic",
+						retryable: false,
 					},
 				},
 			],
 		});
-		expect(
-			screen.getByText(
-				"2 credits · 1,500 tokens · cache: 3,000 read, 200 written · Claude Sonnet 5",
-			),
-		).toBeTruthy();
+		const alert = screen.getByRole("alert");
+		expect(alert.textContent).toContain(
+			"The AI provider did not accept this request.",
+		);
+		expect(alert.textContent).not.toContain("Anthropic");
+		expect(alert.textContent).not.toContain("Server sentence in English.");
+	});
+
+	it("renders the receipt line with credits only", () => {
+		renderMessage({
+			id: "a9",
+			role: "assistant",
+			parts: [{ type: "data-receipt", id: "r1", data: { credits: 2 } }],
+		});
+		expect(screen.getByText("2 credits")).toBeTruthy();
 	});
 });

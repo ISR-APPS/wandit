@@ -1,5 +1,12 @@
 # Credits & Usage (fake in MVP)
 
+> **Superseded by pricing v8 on 2026-11-12:** see [`pricing-v8-pay-as-you-go.md`](pricing-v8-pay-as-you-go.md). There are no plans now; this file stays as history.
+
+> **Spend rule (Starter pass, 2026-11-20):** when the admin switch `product_settings.starter_pass_required` is on,
+> a pool with no live `starter_passes` row cannot start new spend. The pool keeps its credits, but they stay locked.
+> The pool buys the pass for 1 USD by card, or by SlickPay in DZD (250 DZD at the default rate). See
+> [`pricing-v8-pay-as-you-go.md`](pricing-v8-pay-as-you-go.md) section 14.
+
 > **SUPERSEDED (billing v2):** this document describes the pre-v2 slice and no
 > longer matches the shipped system. Current truth:
 > `docs/features/billing.md` and `docs/features/pricing-v6-starter-plan.md`.
@@ -23,7 +30,7 @@ Usage metering with a real ledger but no payments yet: hardcoded signup grant, r
 
 ## Working model
 
-Payment-provider-agnostic by design: any future payment (Stripe subscription, top-up pack, CIB in DZD) is just a writer adding `grant`/`topup` rows. MVP constants (placeholders, config-level): signup grant **100**, landing-page generation **10**, chat-only message **1**. Consume is atomic: inside a transaction, take a per-user advisory lock, recompute balance, insert the negative row or fail — the generation job refunds (compensating `grant` row, meta-linked) if it errors after consuming. Publishing and lead collection never touch credits. Post-MVP expiry (`expire` rows re-granted per billing cycle) already fits the schema. Money reversals (Stripe refund/dispute, CIB reversal) claw purchased credits back with `revoke` rows meta-linked to the topup they reverse. **Slice 8 note:** burn order (plan before top-up) and cycle expiry need a nullable `bucket` (plan | topup) column on ledger rows — additive then; every earlier row is a free/plan grant.
+Payment-provider-agnostic by design: any future payment (Stripe subscription, top-up pack, CIB in DZD) is just a writer adding `grant`/`topup` rows. MVP constants (placeholders, config-level): signup grant **100**, landing-page generation **10**, chat-only message **1**. Consume is atomic: inside a transaction, take a per-user advisory lock, recompute balance, insert the negative row or fail — the generation job refunds (compensating `grant` row, meta-linked) if it errors after consuming. The publish action and lead collection cost no credits. A live V2 app is billed per UTC day by the `app-hosting` task (pricing v8 section 15). An app that is not live (suspended, unpublished, or deleted) still pays its requests and CPU time of a day with usage. It pays no fixed line. The usage of a purged project is a platform cost. Post-MVP expiry (`expire` rows re-granted per billing cycle) already fits the schema. Money reversals (Stripe refund/dispute, CIB reversal) claw purchased credits back with `revoke` rows meta-linked to the topup they reverse. **Slice 8 note:** burn order (plan before top-up) and cycle expiry need a nullable `bucket` (plan | topup) column on ledger rows — additive then; every earlier row is a free/plan grant.
 
 ## Does not own
 

@@ -1,3 +1,7 @@
+/**
+ * Builds the dependencies of the marketing asset runner for the `generate-marketing-asset` Trigger task.
+ * It wires Drizzle, R2, the marketing model call, the metering billing, and the paid-owner rule with no Nest container.
+ */
 import { and, type createDb, eq, sql } from "@wandit/db";
 import { marketingAssets } from "@wandit/db/schema/marketing-assets";
 import { projects } from "@wandit/db/schema/projects";
@@ -17,6 +21,8 @@ import {
 	classifyAiError,
 	renderAiErrorSentence,
 } from "../modules/ai-errors/domain";
+import { PaidOwnerRepository } from "../modules/billing/infrastructure/persistence/paid-owner.repository";
+import { subjectPayer } from "../modules/credits/domain/credit-owner";
 import { LifecycleEventsService } from "../modules/lifecycle-events/application/services/lifecycle-events.service";
 import { LifecycleEventsRepository } from "../modules/lifecycle-events/infrastructure/persistence/lifecycle-events.repository";
 import {
@@ -71,6 +77,7 @@ export function createMarketingAssetRuntime(
 ): MarketingAssetRuntime {
 	const billing = createBilling(db);
 	const persistence = createPersistence(db, analytics);
+	const paidOwners = new PaidOwnerRepository(db);
 
 	return {
 		runner: {
@@ -85,6 +92,8 @@ export function createMarketingAssetRuntime(
 						dateLabel: new Intl.DateTimeFormat("fr-FR", {
 							dateStyle: "long",
 						}).format(new Date()),
+						// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+						isPaidOwner: await paidOwners.isPaidOwner(subjectPayer(subject)),
 						name: asset.name,
 					},
 					// Metering identity comes from the queue-time subject: the acting

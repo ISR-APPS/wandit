@@ -67,6 +67,9 @@ function fakeMetering() {
 			async () => QUOTE,
 		),
 		refund: vi.fn<HostToolMetering["refund"]>(async () => CHILD_EVENT),
+		refundWithProviderCost: vi.fn<HostToolMetering["refundWithProviderCost"]>(
+			async () => CHILD_EVENT,
+		),
 		reserve: vi.fn<HostToolMetering["reserve"]>(async () => CHILD_EVENT),
 		settle: vi.fn<HostToolMetering["settle"]>(async () => CHILD_EVENT),
 		usdMicrosPerCredit: 32_000,
@@ -94,13 +97,17 @@ async function setup(options: {
 	const context: HostToolContext = {
 		actorUserId: "user-1",
 		chatId: "chat-1",
+		framework: "web-app",
 		holdEventId:
 			options.holdEventId === undefined ? "evt_parent_1" : options.holdEventId,
+		knownThemeFile: () => null,
 		mode: "build",
+		onThemeFileWritten: () => {},
 		organizationId: null,
 		projectId: "project-1",
 		sandbox,
 		subject: { actorUserId: "user-1", organizationId: null },
+		templateVersion: "web-app@1.0.0",
 		turnId: "turn-1",
 	};
 	const tool = createGenerateImageTool(
@@ -352,5 +359,44 @@ describe("createGenerateImageTool", () => {
 		await expect(
 			sandbox.readFile("/vercel/workspace/public/hero.png"),
 		).resolves.toEqual(Buffer.from("png-bytes"));
+	});
+
+	it("refunds the child hold and returns failed when writing to the sandbox throws", async () => {
+		const { calls, execute, sandbox } = await setup({});
+		sandbox.writeFiles = async () => {
+			throw new Error("sandbox disconnected");
+		};
+
+		const output = await execute(
+			{ aspect: "1:1", path: "public/hero.png", prompt: "a hero" },
+			OPTIONS,
+		);
+
+		expect(output).toMatchObject({ status: "failed" });
+		expect(calls.refund).toHaveBeenCalledWith(
+			"evt_child_1",
+			"builder_turn_image_failed",
+		);
+		expect(calls.settle).not.toHaveBeenCalled();
+	});
+
+	it("refunds the child hold and returns failed when generateImage throws unexpectedly", async () => {
+		const { calls, execute } = await setup({
+			generateImage: async () => {
+				throw new Error("socket hang up");
+			},
+		});
+
+		const output = await execute(
+			{ aspect: "1:1", path: "public/hero.png", prompt: "a hero" },
+			OPTIONS,
+		);
+
+		expect(output).toMatchObject({ status: "failed" });
+		expect(calls.refund).toHaveBeenCalledWith(
+			"evt_child_1",
+			"builder_turn_image_failed",
+		);
+		expect(calls.settle).not.toHaveBeenCalled();
 	});
 });

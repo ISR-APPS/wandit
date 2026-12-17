@@ -311,8 +311,7 @@ function createDomainCore(
 	options: ConfigurationRuntimeOptions,
 	apexZone?: ApexZoneStep,
 ) {
-	// No V2_BUILDER_ENABLED gate here: no other Trigger code reads the flag,
-	// and the step syncs only a `v2_app` project.
+	// Syncs auth URLs only when the project is a `v2_app`.
 	const projectDomainHook = new TriggerSyncBackendAuthUrlsTaskStarter();
 	const activation = new DomainActivationStep({
 		activateExternalDomain: (domainId, statuses) =>
@@ -341,6 +340,7 @@ function createDomainCore(
 	});
 	const verification = new CustomHostnameVerificationStep(
 		infrastructure.customHostnames,
+		infrastructure.domains,
 	);
 	const configuration = new DomainConfigurationRunner({
 		activation,
@@ -419,6 +419,8 @@ function createDomainInfrastructure(
 				transaction as PaymentOrderTransaction,
 			),
 		markOrderFulfilled: (orderId) => paymentOrders.markFulfilled(orderId),
+		recordPaidOrderReviewNote: (orderId, note) =>
+			paymentOrders.recordPaidOrderReviewNote(orderId, note),
 		reportError: (error, tags) => {
 			Sentry.captureException(error, { tags });
 		},

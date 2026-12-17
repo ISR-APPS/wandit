@@ -1,7 +1,7 @@
 /**
  * TanStack Query keys and options of the Android APK builds (WANDIT-194).
  * queryFn delegates to mobile-builds.services.ts and refreshes the credits
- * when a build ends. Read by the mobile body of publish-popover.tsx, by
+ * and the trophies when a build ends. Read by the mobile body of publish-popover.tsx, by
  * android-build-card.tsx, and by mobile-builds.mutations.ts.
  */
 
@@ -13,7 +13,9 @@ import {
 } from "@wandit/contracts";
 
 import { creditsKeys } from "@/features/credits";
+import { trophiesKeys } from "@/features/trophies";
 import type { apiClient } from "@/lib/api-client";
+import { hasEndedLiveBuild } from "../lib/helpers";
 import { appBuilderKeys } from "./app-builder.queries";
 import { listMobileBuilds } from "./mobile-builds.services";
 
@@ -64,18 +66,11 @@ export const mobileBuildsQuery = (
 		queryFn: async ({ client, queryKey }) => {
 			const cached = client.getQueryData<ListMobileBuildsResponse>(queryKey);
 			const list = await listMobileBuilds(projectId, MOBILE_BUILDS_LIMIT, get);
-			// A build end settles or refunds its held credits. No other surface
-			// refreshes the balance and the activity list then.
-			const liveIds = new Set(
-				cached?.items
-					.filter((build) => LIVE_STATUSES.has(build.status))
-					.map((build) => build.id),
-			);
-			const hasEndedBuild = list.items.some(
-				(build) => liveIds.has(build.id) && !LIVE_STATUSES.has(build.status),
-			);
-			if (hasEndedBuild) {
+			// No other surface refreshes the balance and the activity list when a build ends.
+			if (hasEndedLiveBuild(cached?.items, list.items, LIVE_STATUSES)) {
 				void client.invalidateQueries({ queryKey: creditsKeys.scope() });
+				// The action can unlock a trophy. The read stores it, and the toaster shows it.
+				void client.invalidateQueries({ queryKey: trophiesKeys.all });
 			}
 			return list;
 		},

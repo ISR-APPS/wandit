@@ -1,18 +1,12 @@
-import type { BillingPlanId } from "@wandit/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-	SubscriptionRow,
-	SubscriptionsRepository,
-} from "../../../billing/infrastructure/persistence/subscriptions.repository";
-import { BACKEND_DEFAULTS } from "../../domain/backend-lifecycle";
-import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import type { ProvisionBackendTaskStarter } from "../../domain/ports/provision-backend-task-starter";
 import type { V2EnvSource } from "../../infrastructure/env/v2-env";
 import type {
 	AppBackendRow,
 	AppBackendsRepository,
 } from "../../infrastructure/persistence/app-backends.repository";
+import type { TurnProjectRepository } from "../../infrastructure/persistence/turn-project.repository";
 import { BackendsService } from "./backends.service";
 
 const INPUT = {
@@ -40,36 +34,11 @@ function backendRow(overrides: Partial<AppBackendRow> = {}): AppBackendRow {
 	};
 }
 
-const NOW = new Date("2026-09-25T00:00:00.000Z");
-
-// Copy of the fixture in `resolve-billing-plan.spec.ts`: a spec must not
-// import from another spec file.
-function subscriptionRow(plan: BillingPlanId): SubscriptionRow {
-	return {
-		cancelAtPeriodEnd: false,
-		createdAt: NOW,
-		currentPeriodEnd: NOW,
-		currentPeriodStart: NOW,
-		id: "sub_1",
-		interval: "month",
-		organizationId: null,
-		pendingAppliedBy: null,
-		pendingInterval: null,
-		pendingPlan: null,
-		pendingTierCredits: null,
-		plan,
-		priceLookupKey: "pro_250_month",
-		provider: "stripe",
-		providerSubscriptionId: "sub_stripe_1",
-		renewalReminderPeriodEnd: null,
-		status: "active",
-		tierCredits: 250,
-		updatedAt: NOW,
-		userId: "user-1",
-	};
-}
-
-function setup(envOverrides: Partial<V2EnvSource> = {}) {
+function setup(
+	envOverrides: Partial<V2EnvSource> = {},
+	/** `projects.framework` of the project; a desktop app gets no backend. */
+	framework = "web-app",
+) {
 	// The payer's owned backends the locked write counts; a spec sets it.
 	const owned = { count: 0 };
 	// The stored row. The locked write reads and writes it one call at a
@@ -80,7 +49,7 @@ function setup(envOverrides: Partial<V2EnvSource> = {}) {
 			async () => store.row,
 		),
 		// Like the repository: a row that is not `error` answers `exists`;
-		// else the plan rule runs on the count, then the insert or the retry.
+		// else the check callback runs on the count, then the insert or the retry.
 		writeCreatingWithinLimit: vi.fn<
 			AppBackendsRepository["writeCreatingWithinLimit"]
 		>(async (input, _owner, check) => {
@@ -118,16 +87,29 @@ function setup(envOverrides: Partial<V2EnvSource> = {}) {
 		...envOverrides,
 	};
 
-	// Default: a Pro payer, so the first backend passes the D3 entitlement.
-	const subscriptions = {
-		findActiveByOwner: vi.fn<SubscriptionsRepository["findActiveByOwner"]>(
-			async () => subscriptionRow("pro"),
-		),
+	const projects = {
+		findForTurn: vi.fn<TurnProjectRepository["findForTurn"]>(async () => ({
+			engine: "v2_app",
+			framework,
+			languages: ["en"],
+			networkAllowedHosts: [],
+			organizationId: null,
+			starterTemplateId: null,
+			suspendedReasonCode: null,
+			templateVersion: "1.0.0",
+			userId: "user-1",
+		})),
 	};
 
-	const service = new BackendsService(backends, starter, v2Env, subscriptions);
+	const service = new BackendsService(backends, starter, v2Env, projects);
 
-	return { backends, owned, service, starter, store, subscriptions };
+	return {
+		backends,
+		owned,
+		service,
+		starter,
+		store,
+	};
 }
 
 describe("BackendsService.provisionBackend", () => {
@@ -143,6 +125,16 @@ describe("BackendsService.provisionBackend", () => {
 
 		expect(row).toBeNull();
 		expect(backends.findByProjectId).not.toHaveBeenCalled();
+		expect(backends.writeCreatingWithinLimit).not.toHaveBeenCalled();
+		expect(starter.start).not.toHaveBeenCalled();
+	});
+
+	it("answers null and writes nothing for a desktop project", async () => {
+		const { backends, service, starter } = setup({}, "desktop-app");
+
+		const row = await service.provisionBackend("project-1", INPUT);
+
+		expect(row).toBeNull();
 		expect(backends.writeCreatingWithinLimit).not.toHaveBeenCalled();
 		expect(starter.start).not.toHaveBeenCalled();
 	});
@@ -182,8 +174,9 @@ describe("BackendsService.provisionBackend", () => {
 		});
 	});
 
-	it("provisions when the owner is under the plan limit", async () => {
-		const { backends, service, starter } = setup();
+	it("provisions with no backend slot limit even when the payer already holds many backends", async () => {
+		const { backends, owned, service, starter } = setup();
+		owned.count = 100;
 
 		await service.provisionBackend("project-1", INPUT);
 
@@ -195,29 +188,8 @@ describe("BackendsService.provisionBackend", () => {
 		expect(starter.start).toHaveBeenCalledTimes(1);
 	});
 
-	it("refuses at the plan limit with BACKEND_LIMIT_REACHED and starts nothing", async () => {
-		const { owned, service, starter } = setup();
-		const limit = BACKEND_DEFAULTS.backendsPerPlan.pro;
-		owned.count = limit;
-
-		const failure = await service
-			.provisionBackend("project-1", INPUT)
-			.catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(BackendLimitReachedError);
-		// SAFETY: toBeInstanceOf above proves the type.
-		const refusal = failure as BackendLimitReachedError;
-		expect(refusal.getStatus()).toBe(403);
-		expect(refusal.getResponse()).toEqual({
-			code: "BACKEND_LIMIT_REACHED",
-			details: { limit, plan: "pro" },
-			message: `Backend limit reached: the pro plan allows ${limit}`,
-		});
-		expect(starter.start).not.toHaveBeenCalled();
-	});
-
-	it("counts and reads the plan of the org for an org project", async () => {
-		const { backends, service, subscriptions } = setup();
+	it("uses the org payer lock for an org project", async () => {
+		const { backends, service } = setup();
 
 		await service.provisionBackend("project-1", {
 			...INPUT,
@@ -225,10 +197,6 @@ describe("BackendsService.provisionBackend", () => {
 		});
 
 		expect(backends.writeCreatingWithinLimit.mock.calls[0]?.[1]).toEqual({
-			organizationId: "org-1",
-			type: "org",
-		});
-		expect(subscriptions.findActiveByOwner).toHaveBeenCalledWith({
 			organizationId: "org-1",
 			type: "org",
 		});

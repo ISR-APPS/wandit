@@ -10,11 +10,10 @@ import { HandshakeIcon } from "@phosphor-icons/react/Handshake";
 import { ImagesSquareIcon } from "@phosphor-icons/react/ImagesSquare";
 import { SquaresFourIcon } from "@phosphor-icons/react/SquaresFour";
 import { TrayIcon } from "@phosphor-icons/react/Tray";
+import { TrophyIcon } from "@phosphor-icons/react/Trophy";
+import { UsersThreeIcon } from "@phosphor-icons/react/UsersThree";
 
 import type { TranslationKey } from "@/lib/i18n";
-
-/** What an action link does. AppSidebar maps each value to a handler. */
-export type NavAction = "open-support-chat" | "send-feedback";
 
 type NavItemBase = {
 	titleKey: TranslationKey;
@@ -22,19 +21,23 @@ type NavItemBase = {
 	icon: Icon;
 };
 
+/** Every page that the sidebar links to. Each path needs a route file, so `<Link to>` type-checks. */
 export type NavRoutePath =
 	| "/dashboard"
 	| "/leads"
 	| "/assets"
 	| "/academy"
-	| "/affiliates";
+	| "/trophies"
+	| "/affiliates"
+	| "/workspace/people";
 
+/** One sidebar entry. AppSidebar picks the element from `type`: a `soon` entry is disabled and shows a badge. */
 export type NavItem = NavItemBase &
 	(
 		| { type: "route"; to: NavRoutePath }
 		| { type: "external"; href: string }
-		// In-app action rather than navigation (e.g. open the feedback dialog).
-		| { type: "action"; action: NavAction }
+		// Opens the feedback dialog over the current page. It does not navigate.
+		| { type: "feedback" }
 		| { type: "soon" }
 	);
 
@@ -68,6 +71,13 @@ export const NAV_GROUPS: NavGroup[] = [
 				to: "/assets",
 				icon: ImagesSquareIcon,
 			},
+			// AppSidebar hides it while the collaboration toggle hides People (useCollaborationGates).
+			{
+				type: "route",
+				titleKey: "workspaces.people.title",
+				to: "/workspace/people",
+				icon: UsersThreeIcon,
+			},
 			{
 				type: "soon",
 				titleKey: "projects.nav.analytics",
@@ -84,10 +94,16 @@ export const NAV_GROUPS: NavGroup[] = [
 				to: "/academy",
 				icon: GraduationCapIcon,
 			},
+			// Trophies belong to the user, so the link sits with the user-level resources, not with the workspace pages.
+			{
+				type: "route",
+				titleKey: "trophies.nav.title",
+				to: "/trophies",
+				icon: TrophyIcon,
+			},
 			// The dialog opens over the current page, so the report keeps the page URL and screenshot.
 			{
-				type: "action",
-				action: "send-feedback",
+				type: "feedback",
 				titleKey: "common.feedback.open",
 				icon: ChatCircleDotsIcon,
 			},

@@ -1,11 +1,13 @@
 /**
- * Schemas and input types of the Workers for Platforms (W4P) REST calls.
- * The server client `workers-for-platforms.client.ts` parses every answer
- * with them; its header lists the paths. The publish task (WANDIT-178)
- * builds `WorkerDeployInput`. The namespace API has no versions endpoints.
+ * Schemas and input types of the Workers for Platforms (W4P) REST calls,
+ * and of the GraphQL usage read of the user Workers.
+ * `workers-for-platforms.client.ts` and `workers-analytics.client.ts` parse
+ * every answer with them. The publish task (WANDIT-178) builds
+ * `WorkerDeployInput`. The app-hosting task stores `AppHostingReceipt`.
  */
 import { z } from "zod";
 
+import { isoDateSchema } from "../v1/shared/primitives";
 import type { AppWorkerLimits } from "./publish";
 
 /** One entry of `errors` in a Cloudflare answer. `code` is a Cloudflare number, for example 10007 for a missing script. */
@@ -81,13 +83,14 @@ export const workerScriptUploadResultSchema = z.object({
 	tags: z.array(z.string()).nullish(),
 });
 
-/** One item of `GET .../scripts`. `script.id` is the script name; Cloudflare answers null for no tags. */
+/**
+ * One item of `GET .../scripts`. The item is flat: `id` is the script name; Cloudflare answers null for no tags.
+ * The item has more keys (`etag`, `limits`, ...); the schema keeps only the keys the client reads.
+ */
 export const namespaceScriptSchema = z.object({
+	id: z.string(),
 	created_on: z.string(),
-	script: z.object({
-		id: z.string(),
-		tags: z.array(z.string()).nullish(),
-	}),
+	tags: z.array(z.string()).nullish(),
 });
 
 /**
@@ -161,3 +164,83 @@ export function appWorkerTags(
 		`customer:${workspaceId}`,
 	];
 }
+
+/**
+ * One row of `workersInvocationsAdaptive`: the usage of one user Worker in
+ * the query window. `requests` counts invocations; `cpuTimeUs` is CPU time
+ * in microseconds. The schema accepts a fraction; the client rounds each
+ * sum up to a whole unit.
+ */
+export const workerScriptUsageRowSchema = z.object({
+	dimensions: z.object({ scriptName: z.string().min(1) }),
+	sum: z.object({
+		requests: z.number().nonnegative(),
+		cpuTimeUs: z.number().nonnegative(),
+	}),
+});
+
+/**
+ * The answer of the Cloudflare GraphQL Analytics API to the usage query of
+ * `WorkersAnalyticsClient`. GraphQL answers 200 with `errors` on a failed
+ * query, and `data` is then null or absent.
+ */
+export const workersUsageResponseSchema = z.object({
+	data: z
+		.object({
+			viewer: z.object({
+				accounts: z.array(
+					z.object({
+						workersInvocationsAdaptive: z.array(workerScriptUsageRowSchema),
+					}),
+				),
+			}),
+		})
+		.nullish(),
+	errors: z.array(z.object({ message: z.string() })).nullish(),
+});
+
+// A count, a byte size, or an amount: always a whole number, never negative.
+const receiptAmountSchema = z.number().int().nonnegative();
+
+/**
+ * The raw receipt of one daily `app_hosting` debit. The app-hosting task
+ * writes it to `ai_provider_call_evidence.raw_receipt`; the admin parses
+ * it to compare the vendor cost with the credits charged.
+ */
+export const appHostingReceiptSchema = z.object({
+	/** The UTC day that the debit bills, `YYYY-MM-DD`. */
+	day: isoDateSchema,
+	/** The dispatch namespace of the usage, from `CLOUDFLARE_W4P_NAMESPACE`. */
+	namespace: z.string(),
+	/** The user Worker, `appWorkerName(projectId)`. Also the provider request id of the evidence row. */
+	scriptName: z.string(),
+	/** True when the app was live that day. Only a live app pays the script, storage, and hostname lines. */
+	isLive: z.boolean(),
+	/** Worker invocations of the day, from the GraphQL Analytics API. */
+	requests: receiptAmountSchema,
+	/** Worker CPU time of the day in microseconds, from the GraphQL Analytics API. */
+	cpuTimeUs: receiptAmountSchema,
+	/** Sum of `app_builds.stored_bytes` of the app, in bytes of R2 storage. */
+	storedBuildBytes: receiptAmountSchema,
+	/** Count of the Cloudflare custom hostnames attached to the app. */
+	customHostnames: receiptAmountSchema,
+	/** Cost of the requests, in USD micros (1 USD = 1_000_000). */
+	requestsUsdMicros: receiptAmountSchema,
+	/** Cost of the CPU time, in USD micros. */
+	cpuUsdMicros: receiptAmountSchema,
+	/** The daily part of the monthly script fee, in USD micros. */
+	scriptUsdMicros: receiptAmountSchema,
+	/** The daily R2 cost of the stored builds, in USD micros. */
+	storageUsdMicros: receiptAmountSchema,
+	/** The daily part of the monthly custom hostname fee, in USD micros. */
+	hostnamesUsdMicros: receiptAmountSchema,
+	/** Sum of the five cost lines: the vendor cost of the day, in USD micros. */
+	costUsdMicros: receiptAmountSchema,
+	/** Centi-credits debited (1 credit = 100 cc). At most the day ceiling of the task. */
+	credits: receiptAmountSchema,
+	/** Centi-credits before the day ceiling. Higher than `credits` only when the ceiling applied. */
+	uncappedCredits: receiptAmountSchema,
+});
+
+/** One parsed app-hosting receipt; the app-hosting task builds it, the admin reads it. */
+export type AppHostingReceipt = z.infer<typeof appHostingReceiptSchema>;

@@ -21,8 +21,11 @@ import {
 	LlmProxyService,
 } from "../../../application/services/llm-proxy.service";
 
-/** Writes the proxied answer onto a hijacked Fastify reply. */
-class FastifyProxyReply implements LlmProxyReply {
+/**
+ * Writes the proxied answer onto a hijacked Fastify reply. The LLM proxy
+ * and the app AI gateway controllers use it.
+ */
+export class FastifyProxyReply implements LlmProxyReply {
 	constructor(private readonly reply: FastifyReply) {}
 
 	writeHead(statusCode: number, headers: Record<string, string>): void {
@@ -54,6 +57,14 @@ class FastifyProxyReply implements LlmProxyReply {
 
 	end(): void {
 		this.reply.raw.end();
+	}
+
+	/**
+	 * Closes the socket without the end of the body. The app video content
+	 * route calls it when the download stops, so the app sees a failed read.
+	 */
+	destroy(): void {
+		this.reply.raw.destroy();
 	}
 }
 

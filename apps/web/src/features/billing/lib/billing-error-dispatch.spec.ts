@@ -114,6 +114,24 @@ describe("billing error dispatch", () => {
 		}
 	});
 
+	it.each([
+		{
+			payer: { kind: "org", isActor: false, organizationId: "org-1" },
+			expected: {
+				payer: { kind: "org", isActor: false, organizationId: "org-1" },
+			},
+		},
+		{ payer: { kind: "team", isActor: true }, expected: {} },
+	])("forwards only a valid payer: $payer.kind", ({ payer, expected }) => {
+		expect(
+			toUpgradeModalIntent({
+				code: "INSUFFICIENT_CREDITS",
+				statusCode: 402,
+				details: { ...details, payer },
+			}),
+		).toEqual({ code: "INSUFFICIENT_CREDITS", ...details, ...expected });
+	});
+
 	it("maps decimal member-limit details to the member-limit intent", () => {
 		const limitDetails = {
 			limitCredits: 100,
@@ -152,5 +170,30 @@ describe("billing error dispatch", () => {
 				details: { requiredCredits: 0, availableCredits: 7 },
 			}),
 		).toBeNull();
+	});
+
+	// A pool with credits but no Starter pass gets a 402 with a reason. The modal reads it to ask the owner.
+	const starterDetails = { requiredCredits: 3, availableCredits: 40 };
+	it.each([
+		{
+			reason: "starter_pass_required",
+			expected: {
+				code: "INSUFFICIENT_CREDITS",
+				...starterDetails,
+				reason: "starter_pass_required",
+			},
+		},
+		{
+			reason: "unknown_reason",
+			expected: { code: "INSUFFICIENT_CREDITS", ...starterDetails },
+		},
+	])("forwards only a known 402 reason ($reason)", ({ reason, expected }) => {
+		expect(
+			toUpgradeModalIntent({
+				code: "INSUFFICIENT_CREDITS",
+				statusCode: 402,
+				details: { ...starterDetails, reason },
+			}),
+		).toEqual(expected);
 	});
 });

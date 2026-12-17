@@ -35,6 +35,10 @@ export const createFeedbackRequestSchema = z.object({
 	pageUrl: z.string().max(2000),
 	// The workspace chat that was open, so admins can jump to the conversation.
 	chatId: uuidSchema.optional(),
+	// The assistant reply the user reported (`messages.id`), when sent from a reply.
+	messageId: z.string().trim().min(1).max(128).optional(),
+	// The V2 builder turn (`builder_turns.id`) of that reply, when known from the stream.
+	turnId: uuidSchema.optional(),
 	// PostHog session replay deep link, when replay is active.
 	replayUrl: z.string().max(2000).optional(),
 	// Most recent Sentry error captured in this tab, if any.

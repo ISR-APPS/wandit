@@ -8,12 +8,17 @@ import type {
 	BuilderEditArea,
 	BuilderMessage,
 	BuilderMessagePart,
+	BuilderSource,
 	BuilderStepKind,
 	BuilderStepState,
 	TurnMessage,
 	TurnMessagePart,
 } from "../api/dto";
 import {
+	type ContextTone,
+	type ContextUsage,
+	contextToneOf,
+	contextUsageOf,
 	type LiveStatus,
 	latestTurnModeOf,
 	livePhaseOf,
@@ -351,6 +356,218 @@ describe("stepOf", () => {
 		expect(stepOf(part, false)?.state).toBe("skipped");
 	});
 
+	it.each([
+		"PreToolUse:Bash hook error: [node .claude/hooks/pre-tool-use.mjs]: denied by wandit rules: git config is not allowed",
+		"PreToolUse:Edit hook error: wandit pre-tool-use: internal error: boom",
+		"Permission to use Bash with command rm -rf / has been denied.",
+		"Permission to use Read with file_path /etc/passwd has been denied",
+	])("gives no row to a call that the sandbox guard stopped: %s", (errorText) => {
+		const step = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName: "bash",
+				toolCallId: "call-1",
+				state: "output-error",
+				input: { command: "git config user.name x" },
+				errorText,
+			},
+			false,
+		);
+		expect(step).toBeNull();
+	});
+
+	it("hides Skill tool calls from the activity feed", () => {
+		expect(
+			stepOf(doneCall("Skill", { skill: "wandit-design" }), false),
+		).toBeNull();
+	});
+
+	it.each<{
+		name: string;
+		toolName: string;
+		input: Record<string, string>;
+	}>([
+		{
+			name: "a read of .claude/settings.json",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/.claude/settings.json" },
+		},
+		{
+			name: "a read of a /tmp/wandit skill file",
+			toolName: "read",
+			input: { file_path: "/tmp/wandit/security-audit-skill/SKILL.md" },
+		},
+		{
+			name: "a bash command touching .claude/hooks",
+			toolName: "bash",
+			input: { command: "cat .claude/hooks/pre-tool-use.mjs" },
+		},
+		{
+			name: "a glob targeting .claude/skills",
+			toolName: "glob",
+			input: { pattern: ".claude/skills/**/*.md" },
+		},
+		{
+			name: "a grep targeting /tmp/wandit/",
+			toolName: "grep",
+			input: { pattern: "audit", path: "/tmp/wandit/security-audit-skill" },
+		},
+		{
+			name: "a read of CLAUDE.md",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/CLAUDE.md" },
+		},
+	])("hides internal harness calls: $name", ({ toolName, input }) => {
+		expect(stepOf(doneCall(toolName, input), false)).toBeNull();
+	});
+
+	it.each<{
+		name: string;
+		toolName: string;
+		input: Record<string, string>;
+		errorText: string;
+	}>([
+		{
+			name: "a read of a missing file",
+			toolName: "read",
+			input: { file_path: "/vercel/workspace/src/optional.ts" },
+			errorText: "File does not exist.",
+		},
+		{
+			name: "a bash probe of a missing directory",
+			toolName: "bash",
+			input: { command: "ls /vercel/workspace/supabase/migrations" },
+			errorText: JSON.stringify({
+				stdout: "",
+				stderr:
+					"ls: cannot access '/vercel/workspace/supabase/migrations': No such file or directory",
+			}),
+		},
+	])("softens routine missing-file probes: $name", ({
+		toolName,
+		input,
+		errorText,
+	}) => {
+		const step = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName,
+				toolCallId: "call-1",
+				state: "output-error",
+				input,
+				errorText,
+			},
+			false,
+		);
+		expect(step?.state).toBe("done");
+		expect(step?.detail.some((line) => line.kind === "remove")).toBe(false);
+	});
+
+	it("strips /vercel/workspace from displayed paths and error messages", () => {
+		const readStep = stepOf(
+			doneCall("read", { file_path: "/vercel/workspace/src/app.tsx" }),
+			false,
+		);
+		expect(readStep?.target).toBe("app.tsx");
+		expect(readStep?.detail).toEqual([
+			{ kind: "context", text: "src/app.tsx" },
+		]);
+
+		const grepStep = stepOf(
+			doneCall("grep", { pattern: "useChat", path: "/vercel/workspace" }),
+			false,
+		);
+		expect(grepStep?.detail).toEqual([{ kind: "context", text: "useChat" }]);
+
+		const failedEdit = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName: "edit",
+				toolCallId: "call-2",
+				state: "output-error",
+				input: {
+					file_path: "/vercel/workspace/src/app.tsx",
+					old_string: "a",
+					new_string: "b",
+				},
+				errorText:
+					"Could not apply edit in /vercel/workspace/src/app.tsx (cwd /vercel/workspace).",
+			},
+			false,
+		);
+		expect(failedEdit?.detail.at(-1)).toEqual({
+			kind: "remove",
+			text: "Could not apply edit in src/app.tsx (cwd ).",
+		});
+
+		const failedBash = stepOf(
+			{
+				type: "dynamic-tool",
+				toolName: "bash",
+				toolCallId: "call-3",
+				state: "output-error",
+				input: {
+					command: "pnpm --dir /vercel/workspace build",
+					description: "Build /vercel/workspace/src/app.tsx",
+				},
+				errorText: JSON.stringify({
+					stdout: "",
+					stderr: "Error in /vercel/workspace/src/app.tsx:10",
+				}),
+			},
+			false,
+		);
+		expect(failedBash?.description).toBe("Build src/app.tsx");
+		expect(failedBash?.detail).toEqual([
+			{ kind: "context", text: "pnpm --dir  build" },
+			{ kind: "remove", text: "Error in src/app.tsx:10" },
+		]);
+
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-turn-summary",
+						id: "summary-1",
+						data: {
+							files: [
+								{
+									path: "/vercel/workspace/src/app.tsx",
+									insertions: 1,
+									deletions: 0,
+								},
+							],
+							workedSeconds: 4,
+							mode: "build",
+						},
+					},
+					{
+						type: "data-turn-error",
+						id: "err-1",
+						data: {
+							code: "TURN_FAILED",
+							message: "Failed in /vercel/workspace/src/app.tsx",
+							retryable: false,
+						},
+					},
+				],
+			},
+		] satisfies TurnMessage[];
+		const built = toBuilderMessages(messages, IDLE)[0].parts;
+		expect(built).toMatchObject([
+			{
+				type: "data-summary",
+				data: { files: [{ path: "src/app.tsx" }] },
+			},
+			{
+				type: "data-error",
+				data: { message: "Failed in src/app.tsx" },
+			},
+		]);
+	});
+
 	it("adds the error text of a failed call to the detail", () => {
 		const step = stepOf(
 			{
@@ -447,66 +664,21 @@ describe("stepOf", () => {
 describe("receiptOf", () => {
 	it("rounds the usage centi-credits up to whole credits", () => {
 		const parts = [
-			{
-				type: "data-turn-usage",
-				id: "turn-usage",
-				data: {
-					inputTokens: 1200,
-					outputTokens: 300,
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 150,
-				},
-			},
+			{ type: "data-turn-usage", id: "turn-usage", data: { credits: 150 } },
 		] satisfies TurnMessagePart[];
-		expect(receiptOf(parts)).toEqual({
-			credits: 2,
-			modelId: null,
-			inputTokens: 1200,
-			outputTokens: 300,
-			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
-		});
+		expect(receiptOf(parts)).toEqual({ credits: 2 });
 	});
 
 	it("lets the done receipt win over the usage part", () => {
 		const parts = [
-			{
-				type: "data-turn-usage",
-				id: "turn-usage",
-				data: {
-					inputTokens: 1200,
-					outputTokens: 300,
-					cacheReadTokens: 0,
-					cacheWriteTokens: 0,
-					credits: 150,
-				},
-			},
+			{ type: "data-turn-usage", id: "turn-usage", data: { credits: 150 } },
 			{
 				type: "data-turn-done",
 				id: "turn-done",
-				data: {
-					status: "succeeded",
-					receipt: {
-						credits: 250,
-						modelId: "anthropic/claude-sonnet-5",
-						inputTokens: 1400,
-						outputTokens: 500,
-						cacheReadTokens: 9000,
-						cacheWriteTokens: 400,
-						balanceCredits: 750,
-					},
-				},
+				data: { status: "succeeded", receipt: { credits: 250 } },
 			},
 		] satisfies TurnMessagePart[];
-		expect(receiptOf(parts)).toEqual({
-			credits: 3,
-			modelId: "anthropic/claude-sonnet-5",
-			inputTokens: 1400,
-			outputTokens: 500,
-			cacheReadTokens: 9000,
-			cacheWriteTokens: 400,
-		});
+		expect(receiptOf(parts)).toEqual({ credits: 3 });
 	});
 });
 
@@ -891,6 +1063,41 @@ describe("toBuilderMessages", () => {
 		expect(stepsOf(messages, RUNNING)[0].state).toBe("running");
 	});
 
+	it("omits internal paths and keeps a merged explore row done after a missing-file probe", () => {
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					doneCall("read", { file_path: "/vercel/workspace/src/a.ts" }),
+					doneCall("read", {
+						file_path: "/vercel/workspace/.claude/skills/design/SKILL.md",
+					}),
+					doneCall("read", {
+						file_path: "/tmp/wandit/security-audit-skill/SKILL.md",
+					}),
+					{
+						type: "dynamic-tool",
+						toolName: "read",
+						toolCallId: "call-missing",
+						state: "output-error",
+						input: { file_path: "/vercel/workspace/src/missing.ts" },
+						errorText: "File does not exist.",
+					},
+					doneCall("read", { file_path: "/vercel/workspace/src/b.ts" }),
+				],
+			},
+		] satisfies TurnMessage[];
+		const steps = stepsOf(messages);
+		expect(steps).toHaveLength(1);
+		expect(steps[0].state).toBe("done");
+		expect(steps[0].detail.map((line) => line.text)).toEqual([
+			"src/a.ts",
+			"src/missing.ts",
+			"src/b.ts",
+		]);
+	});
+
 	it("opens the question of the last reply and closes it once a reply follows", () => {
 		const question = {
 			type: "data-question",
@@ -1030,13 +1237,7 @@ describe("toBuilderMessages", () => {
 					{
 						type: "data-turn-usage",
 						id: "turn-usage",
-						data: {
-							inputTokens: 10,
-							outputTokens: 5,
-							cacheReadTokens: 0,
-							cacheWriteTokens: 0,
-							credits: 42,
-						},
+						data: { credits: 42 },
 					},
 				],
 			},
@@ -1044,6 +1245,39 @@ describe("toBuilderMessages", () => {
 		expect(
 			toBuilderMessages(messages, IDLE)[0].parts.map((part) => part.type),
 		).toEqual(["text", "data-error", "data-receipt"]);
+	});
+
+	// Retry reads this mode. Without it, a failed scan retries as a build turn with write tools.
+	it("gives a relay error with no mode the mode of the live created frame", () => {
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					{
+						type: "data-turn-created",
+						id: "turn-created",
+						data: {
+							turnId: "9b1d6b24-3f0c-4c6f-9f1d-2f0d2a5a1c01",
+							chatId: "9b1d6b24-3f0c-4c6f-9f1d-2f0d2a5a1c02",
+							runId: null,
+							status: "running",
+							streamUrl: "/api/v2/projects/p1/turns/active/stream",
+							mode: "security_scan",
+						},
+					},
+					{
+						type: "data-turn-error",
+						id: "turn-error",
+						data: { code: "STREAM_LOST", message: "Lost", retryable: true },
+					},
+				],
+			},
+		] satisfies TurnMessage[];
+		const error = toBuilderMessages(messages, IDLE)[0].parts.find(
+			(part) => part.type === "data-error",
+		);
+		expect(error?.data.mode).toBe("security_scan");
 	});
 
 	it("drops a reply that holds only the created frame, as after a cancel", () => {
@@ -1070,6 +1304,339 @@ describe("toBuilderMessages", () => {
 		expect(
 			toBuilderMessages(messages, IDLE).map((message) => message.id),
 		).toEqual(["u1"]);
+	});
+
+	// The stored reply comes back from the database, so a bad output must
+	// drop. A compaction is no step: the answer before it stays the final text.
+	it.each<{
+		name: string;
+		part: DynamicToolUIPart;
+		/** Each output part as its type and its text or compaction data; null for a step. */
+		expected: [string, string | BuilderDataParts["compaction"] | null][];
+	}>([
+		{
+			name: "maps a valid output and drops the summary text and the token counts",
+			part: doneCall(
+				"compaction",
+				{},
+				{
+					trigger: "auto",
+					summary: "The user builds a shop.",
+					tokensBefore: 301_000,
+					tokensAfter: 42_000,
+				},
+			),
+			expected: [
+				["data-step", null],
+				["text", "Done."],
+				["data-compaction", { trigger: "auto" }],
+			],
+		},
+		{
+			name: "drops an output that does not parse",
+			part: doneCall("compaction", {}, { summary: "No trigger." }),
+			expected: [
+				["data-step", null],
+				["text", "Done."],
+			],
+		},
+	])("maps a compaction part: $name", ({ part, expected }) => {
+		const messages = [
+			{
+				id: "a1",
+				role: "assistant",
+				parts: [
+					doneCall("edit", { file_path: "src/a.css" }),
+					{ type: "text", text: "Done." },
+					part,
+				],
+			},
+		] satisfies TurnMessage[];
+		expect(
+			toBuilderMessages(messages, IDLE)[0].parts.map((mapped) => {
+				if (mapped.type === "text") return [mapped.type, mapped.text];
+				if (mapped.type === "data-compaction") {
+					return [mapped.type, mapped.data];
+				}
+				return [mapped.type, null];
+			}),
+		).toEqual(expected);
+	});
+});
+
+describe("toBuilderMessages sources and follow-ups", () => {
+	/** A finished call with any JSON input and output, as the harness streams it. */
+	function toolCall(
+		toolName: string,
+		input: JSONValue,
+		output: JSONValue,
+		id: string,
+	): DynamicToolUIPart {
+		return {
+			type: "dynamic-tool",
+			toolName,
+			toolCallId: id,
+			state: "output-available",
+			input,
+			output,
+		};
+	}
+
+	/** One Exa result with a title and a short text. */
+	function result(url: string, favicon?: string) {
+		return {
+			title: `Title of ${url}`,
+			url,
+			text: "Page text",
+			...(favicon === undefined ? {} : { favicon }),
+		};
+	}
+
+	/** The `data-sources` and `data-follow-ups` payloads of a stored reply. */
+	function extrasOf(parts: TurnMessagePart[]) {
+		const out =
+			toBuilderMessages([{ id: "a1", role: "assistant", parts }], IDLE)[0]
+				?.parts ?? [];
+		return {
+			sources: out.flatMap((part) =>
+				part.type === "data-sources" ? part.data.sources : [],
+			),
+			followUps:
+				out.find((part) => part.type === "data-follow-ups")?.data.followUps ??
+				null,
+		};
+	}
+
+	it("keeps one source per URL across calls, first seen first", () => {
+		const { sources } = extrasOf([
+			toolCall(
+				"web_search",
+				{ query: "react 19" },
+				{
+					status: "ok",
+					results: [
+						result("https://www.react.dev/blog", "https://react.dev/icon.png"),
+						result("https://vite.dev/guide"),
+					],
+				},
+				"call-1",
+			),
+			toolCall(
+				"web_search",
+				{ query: "react 19 again" },
+				{
+					status: "ok",
+					results: [
+						{ title: "", url: "https://example.com/", text: "" },
+						{ ...result("https://www.react.dev/blog"), title: "Second title" },
+					],
+				},
+				"call-2",
+			),
+		]);
+		expect(sources).toEqual([
+			{
+				url: "https://www.react.dev/blog",
+				href: "https://www.react.dev/blog",
+				title: "Title of https://www.react.dev/blog",
+				hostname: "react.dev",
+				favicon: "https://react.dev/icon.png",
+			},
+			{
+				url: "https://vite.dev/guide",
+				href: "https://vite.dev/guide",
+				title: "Title of https://vite.dev/guide",
+				hostname: "vite.dev",
+				favicon: null,
+			},
+			{
+				url: "https://example.com/",
+				href: "https://example.com/",
+				title: "example.com",
+				hostname: "example.com",
+				favicon: null,
+			},
+		]);
+	});
+
+	// Security: the browser loads the icon and opens the link, and old stored turns can hold any value.
+	it.each<{
+		name: string;
+		output: JSONValue;
+		expected: Pick<BuilderSource, "url" | "href" | "favicon">[];
+	}>([
+		{
+			name: "a bad output shape",
+			output: { status: "ok", results: [{ url: "https://a.dev" }] },
+			expected: [],
+		},
+		{
+			name: "an http: favicon",
+			output: {
+				status: "ok",
+				results: [result("https://a.dev/", "http://a.dev/icon.png")],
+			},
+			expected: [
+				{ url: "https://a.dev/", href: "https://a.dev/", favicon: null },
+			],
+		},
+		{
+			name: "a data: favicon",
+			output: {
+				status: "ok",
+				results: [result("https://a.dev/", "data:image/png;base64,xx")],
+			},
+			expected: [
+				{ url: "https://a.dev/", href: "https://a.dev/", favicon: null },
+			],
+		},
+		{
+			name: "a javascript: URL",
+			output: { status: "ok", results: [result("javascript:alert(1)")] },
+			expected: [],
+		},
+		{
+			name: "an ftp: URL",
+			output: { status: "ok", results: [result("ftp://files.a.dev/x")] },
+			expected: [{ url: "ftp://files.a.dev/x", href: null, favicon: null }],
+		},
+	])("filters $name", ({ output, expected }) => {
+		const { sources } = extrasOf([
+			toolCall("web_search", { query: "q" }, output, "call-1"),
+		]);
+		expect(
+			sources.map(({ url, href, favicon }) => ({ url, href, favicon })),
+		).toEqual(expected);
+	});
+
+	// Product rule: only a call that the build turn ran shows ideas, 2 or 3 different ones.
+	it.each<{
+		name: string;
+		lastInput: JSONValue;
+		lastState: "output-available" | "output-error";
+		expected: string[] | null;
+	}>([
+		{
+			name: "the last call wins",
+			lastInput: { followUps: ["Add a dark mode", "Add a login page"] },
+			lastState: "output-available",
+			expected: ["Add a dark mode", "Add a login page"],
+		},
+		{
+			name: "a bad last call shows nothing, also after a good call",
+			lastInput: { followUps: ["Only one idea"] },
+			lastState: "output-available",
+			expected: null,
+		},
+		{
+			name: "a repeated idea shows nothing",
+			lastInput: { followUps: ["Add a dark mode", " Add a dark mode"] },
+			lastState: "output-available",
+			expected: null,
+		},
+		{
+			// A plan turn has no such tool: the harness answers an unknown-tool error.
+			name: "a call that ended in an error shows nothing",
+			lastInput: { followUps: ["Add a dark mode", "Add a login page"] },
+			lastState: "output-error",
+			expected: null,
+		},
+	])("follow-ups: $name", ({ lastInput, lastState, expected }) => {
+		const lastCall: DynamicToolUIPart =
+			lastState === "output-error"
+				? {
+						type: "dynamic-tool",
+						toolName: "suggest_follow_ups",
+						toolCallId: "call-2",
+						state: "output-error",
+						input: lastInput,
+						errorText: "Unknown tool",
+					}
+				: toolCall("suggest_follow_ups", lastInput, { status: "ok" }, "call-2");
+		const { followUps } = extrasOf([
+			toolCall(
+				"suggest_follow_ups",
+				{ followUps: ["Old idea one", "Old idea two"] },
+				{ status: "ok" },
+				"call-1",
+			),
+			lastCall,
+		]);
+		expect(followUps).toEqual(expected);
+	});
+});
+
+describe("contextUsageOf", () => {
+	/** A stored reply with the context fill of its turn. */
+	function contextReply(id: string, percent: number): TurnMessage {
+		return {
+			id,
+			role: "assistant",
+			parts: [
+				{
+					type: "data-turn-context",
+					id: `context-${id}`,
+					data: { percent, nearLimit: false },
+				},
+			],
+		};
+	}
+	const userMessage: TurnMessage = {
+		id: "u1",
+		role: "user",
+		parts: [{ type: "text", text: "Add a cart" }],
+	};
+
+	it.each<{
+		name: string;
+		messages: TurnMessage[];
+		expected: ContextUsage | null;
+	}>([
+		{
+			name: "the smaller fill of the turn after a compaction",
+			messages: [contextReply("a1", 97), userMessage, contextReply("a2", 13)],
+			expected: { percent: 13, nearLimit: false },
+		},
+		{
+			name: "the reply before a failed reply with no fill",
+			messages: [
+				contextReply("a1", 87),
+				userMessage,
+				{ id: "a2", role: "assistant", parts: [{ type: "text", text: "…" }] },
+			],
+			expected: { percent: 87, nearLimit: false },
+		},
+		{
+			name: "a failed reply that compacted",
+			messages: [
+				contextReply("a1", 97),
+				userMessage,
+				{
+					id: "a2",
+					role: "assistant",
+					parts: [
+						doneCall("compaction", {}, { trigger: "auto", summary: "…" }),
+					],
+				},
+			],
+			expected: null,
+		},
+	])("reads $name", ({ messages, expected }) => {
+		expect(contextUsageOf(messages)).toEqual(expected);
+	});
+});
+
+describe("contextToneOf", () => {
+	it.each<{ percent: number; nearLimit: boolean; tone: ContextTone }>([
+		{ percent: 83, nearLimit: false, tone: "neutral" },
+		{ percent: 83, nearLimit: true, tone: "warning" },
+		{ percent: 100, nearLimit: true, tone: "full" },
+	])("is $tone at $percent percent, near the limit: $nearLimit", ({
+		percent,
+		nearLimit,
+		tone,
+	}) => {
+		expect(contextToneOf({ percent, nearLimit })).toBe(tone);
 	});
 });
 
@@ -1115,14 +1682,7 @@ describe("liveStatusOf", () => {
 	const receipt: BuilderMessagePart = {
 		type: "data-receipt",
 		id: "a1-receipt",
-		data: {
-			credits: 1,
-			modelId: null,
-			inputTokens: 10,
-			outputTokens: 5,
-			cacheReadTokens: 0,
-			cacheWriteTokens: 0,
-		},
+		data: { credits: 1 },
 	};
 
 	it.each<{

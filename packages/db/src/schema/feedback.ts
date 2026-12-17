@@ -1,3 +1,8 @@
+/**
+ * Drizzle schema for user feedback reports and their admin activity log.
+ * `FeedbackRepository` reads and writes both tables through Postgres.
+ * References `user` for attribution and stores optional chat, message, and turn ids.
+ */
 import {
 	index,
 	integer,
@@ -54,6 +59,12 @@ export const feedback = pgTable(
 		// The workspace chat the user had open, when known. No FK on purpose:
 		// telemetry context must never make the feedback insert fail.
 		chatId: uuid("chat_id"),
+		// The reported assistant message (`messages.id`), when submitted from a reply.
+		// No FK on purpose: message cleanup must never block or erase feedback rows.
+		messageId: text("message_id"),
+		// The V2 builder turn (`builder_turns.id`) of the reported reply.
+		// Its dashless hex form is the Langfuse trace id. No FK on purpose.
+		turnId: uuid("turn_id"),
 		// Better Auth session record id (session.id, never session.token), captured
 		// server-side. No FK: session deletion must not erase attribution.
 		authSessionId: text("auth_session_id"),

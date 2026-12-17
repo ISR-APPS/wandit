@@ -1,10 +1,12 @@
 /**
  * Orchestration behind the turn API: create, the pre-send estimate, cancel,
- * stream access checks, and the end-of-turn promotion trigger.
+ * stream access checks, the poll answer of the builder page, and the
+ * end-of-turn promotion trigger.
  * Called by `turns.controller.ts`. It orders the side effects the issue
  * fixes: scope/engine checks first (404 before any credit moves), then the
- * model allow-list, the monthly cap, and the per-actor turn limit, then
- * the `agent_session` metering hold, then the session row, the project
+ * clone tag check, the chat model lock, the model check (price row, disabled list, the standard models of a
+ * payer that is not a paid owner), the monthly cap, the per-actor
+ * turn limit, then the `agent_session` metering hold, then the session row, the project
  * lock, the turn row, the user message, and the task handoff. Every
  * failure after the hold refunds it.
  * It writes the `turn.start` and `turn.cancel` audit rows through `AuditEventsService`,
@@ -27,23 +29,36 @@ import {
 	ServiceUnavailableException,
 } from "@nestjs/common";
 import {
-	allowedLlmModels,
+	type ActiveTurnStateResponse,
 	appBuilderRoutes,
 	builderTurnSpecSchema,
 	type CancelTurnResponse,
 	type CreateTurnRequest,
 	type CreateTurnResponse,
+	isActionAllowedInMode,
+	isStandardModel,
+	LEGACY_BUILDER_MODEL_KEY,
+	type ProductSettings,
+	STANDARD_MODEL_IDS,
 	type TurnEstimateResponse,
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import type { V2Harness } from "@wandit/env/v2-harness";
 import { getErrorMessage } from "@wandit/observability/error";
 
-import { resolveBillingPlan } from "../../../billing/application/services/resolve-billing-plan";
-import { SubscriptionsRepository } from "../../../billing/infrastructure/persistence/subscriptions.repository";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { CreditsService } from "../../../credits/application/services/credits.service";
+import {
+	creditPayerOf,
+	subjectPayer,
+} from "../../../credits/domain/credit-owner";
 import { ChatsRepository } from "../../../generation/infrastructure/persistence/chats.repository";
 import { MeteringService } from "../../../metering/application/services/metering.service";
-import { harnessModelMultiplier } from "../../../metering/domain/harness-price-table";
+import {
+	HARNESS_PRICE_TABLE_VERSION,
+	harnessModelMultiplier,
+} from "../../../metering/domain/harness-price-table";
+import { usdMicrosToCentiCredits } from "../../../metering/domain/model-pricing";
 import {
 	AGENT_SESSION_RESERVE_CEILING_CREDITS,
 	AGENT_SESSION_RESERVE_FLOOR_CREDITS,
@@ -52,11 +67,18 @@ import { assertWanditHostedAttachments } from "../../../projects/application/ser
 import {
 	meteringSubjectFrom,
 	type ProjectScope,
+	projectOwnerColumns,
 } from "../../../projects/domain/project-scope";
 import { ProjectsRepository } from "../../../projects/infrastructure/persistence/projects.repository";
+import { ProductSettingsService } from "../../../settings";
 import { BackendLimitReachedError } from "../../domain/errors/backend-limit-reached.error";
 import { BuilderApprovalPendingError } from "../../domain/errors/builder-approval-pending.error";
+import { BuilderOtherChatBusyError } from "../../domain/errors/builder-other-chat-busy.error";
 import { BUILDER_TURN_ACTIVE_ERROR_CODE } from "../../domain/errors/builder-turn-active.error";
+import {
+	llmModelPrice,
+	resolvePublicBuilderModelId,
+} from "../../domain/llm-model-prices";
 import type { HarnessKind } from "../../domain/ports/builder-harness";
 import {
 	TURN_EVENT_READER,
@@ -81,6 +103,7 @@ import {
 	WAKE_LOCK_HOLDER_PREFIX,
 } from "../../domain/turn-queue";
 import { V2_ENV, type V2EnvSource } from "../../infrastructure/env/v2-env";
+import { AppCommitsRepository } from "../../infrastructure/persistence/app-commits.repository";
 import {
 	type BuilderSessionRow,
 	BuilderSessionsRepository,
@@ -91,12 +114,14 @@ import {
 	BuilderTurnsRepository,
 	isUniqueViolation,
 } from "../../infrastructure/persistence/builder-turns.repository";
+import { LlmProxyRequestsRepository } from "../../infrastructure/persistence/llm-proxy-requests.repository";
 import { ProjectCostCapsRepository } from "../../infrastructure/persistence/project-cost-caps.repository";
 import {
 	type LlmSpendCounterStore,
 	LlmSpendCounters,
 } from "../../infrastructure/redis/llm-spend-counters";
 import { TURN_LOCK_TTL_MS } from "../../infrastructure/redis/redis-turn-lock";
+import { TEMPLATE_PROFILES } from "../../infrastructure/sandbox/template-profiles";
 import { AuditEventsService, type AuditRecord } from "./audit-events.service";
 import { BackendsService } from "./backends.service";
 import { LLM_PROXY_TOKEN_TTL_SECONDS } from "./llm-proxy-token.service";
@@ -144,7 +169,58 @@ export const HARNESS_BY_ENV: Record<V2Harness, HarnessKind> = {
 	opencode: "opencode",
 };
 
-/** Keeps billing models internal while the public turn routes return credit estimates and state. */
+/**
+ * The model a new turn runs on: the resolved opaque tier pick, else `defaultModel` (null when unset).
+ * `create` passes the chat lock there. With no lock, it passes STANDARD_MODEL_IDS[0]
+ * for a payer that is not a paid owner, else the deploy default.
+ * Throws 400 `V2_MODEL_DENIED` for any pick that is not an active opaque tier key,
+ * or for a pick or default in `product_settings.v2DisabledModels`.
+ * Throws 403 `V2_MODEL_NEEDS_TOPUP` when `isStandardModelsOnly` and the model is not a standard model.
+ * `create` and the V2 create-project route call it before any write.
+ */
+export function resolvePickableModel(
+	pickedModel: string | undefined,
+	defaultModel: string | null,
+	disabledModels: readonly string[],
+	/** True when the payer is not a paid owner, from `PaidOwnerRepository.isPaidOwner`. */
+	isStandardModelsOnly: boolean,
+): string | null {
+	let resolvedPick: string | undefined;
+	if (pickedModel !== undefined) {
+		// Security: clients send opaque tier keys (`standard`, `nuclear`, etc.), never raw provider ids.
+		const mapped = resolvePublicBuilderModelId(pickedModel);
+		if (mapped === null || llmModelPrice(mapped) === undefined) {
+			throw modelDeniedError();
+		}
+		resolvedPick = mapped;
+	}
+	const model = resolvedPick ?? defaultModel;
+	// Product rule: ops turn a model off in the admin app during a provider incident.
+	// The default is checked too, so a turn on a disabled default refuses before the hold.
+	if (model !== null && disabledModels.includes(model)) {
+		throw modelDeniedError();
+	}
+	// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+	if (isStandardModelsOnly && (model === null || !isStandardModel(model))) {
+		throw modelNeedsTopupError();
+	}
+	return model;
+}
+
+function modelDeniedError(): BadRequestException {
+	return new BadRequestException({
+		code: "V2_MODEL_DENIED",
+		message: "This model is not available",
+	});
+}
+
+function modelNeedsTopupError(): ForbiddenException {
+	return new ForbiddenException({
+		code: "V2_MODEL_NEEDS_TOPUP",
+		message: "Top up the wallet to use this model",
+	});
+}
+
 @Injectable()
 export class TurnsService {
 	private readonly logger = new Logger(TurnsService.name);
@@ -173,28 +249,49 @@ export class TurnsService {
 		private readonly counters: LlmSpendCounterStore,
 		@Inject(ProjectCostCapsRepository)
 		private readonly caps: Pick<ProjectCostCapsRepository, "findByProjectId">,
-		@Inject(SubscriptionsRepository)
-		private readonly subscriptions: Pick<
-			SubscriptionsRepository,
-			"findActiveByOwner"
-		>,
 		@Inject(AuditEventsService)
 		private readonly audit: Pick<AuditEventsService, "record">,
 		/** Starts a failed or missing backend again when a new message arrives. */
 		@Inject(BackendsService)
 		private readonly backends: Pick<BackendsService, "provisionBackend">,
+		/** The payer pool balance of the estimate answer. */
+		@Inject(CreditsService)
+		private readonly credits: Pick<CreditsService, "getSettledBalance">,
+		/** The `main` head of the poll answer. */
+		@Inject(AppCommitsRepository)
+		private readonly commits: Pick<AppCommitsRepository, "findBranch">,
+		/** `v2DisabledModels` of the create check. `get` caches the row 30 s. */
+		@Inject(ProductSettingsService)
+		private readonly settings: {
+			get(): Promise<Pick<ProductSettings, "v2DisabledModels">>;
+		},
+		/** The paid-owner rule of the create check: a payer that is not a paid owner runs only the standard models. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
+		/** Reads `llm_proxy_requests` spend on force-cancel so spent tokens settle instead of refunding. */
+		@Inject(LlmProxyRequestsRepository)
+		private readonly proxyRows: Pick<LlmProxyRequestsRepository, "sumByTurn">,
 	) {
 		this.promoter = new TurnPromoter(this.turns, this.lock, this.starter);
 	}
 
 	/**
-	 * `POST /v2/projects/:id/turns`. Reserves a credit hold, then either
-	 * queues the turn behind an active one (`waiting` row, `queued: true`)
-	 * or takes the project lock and starts `builder-turn` right away. A
-	 * lock held by a restore answers 409 BUILDER_TURN_ACTIVE. A project
+	 * `POST /v2/projects/:id/turns`. Reserves a credit hold. Then it queues
+	 * the turn behind an active one (`waiting` row, `queued: true`).
+	 * Otherwise it takes the project lock and starts `builder-turn` at once. A
+	 * lock held by a restore answers 409 BUILDER_TURN_ACTIVE. A project that
+	 * another conversation holds answers 409 BUILDER_OTHER_CHAT_BUSY. A project
 	 * whose last turn waits on an approval card answers 409
-	 * BUILDER_APPROVAL_PENDING until the body carries `approval`. A new
-	 * message also starts an `error` or missing backend row again.
+	 * BUILDER_APPROVAL_PENDING until the body carries `approval`. A clone tag
+	 * outside a build turn of a web project answers 400 V2_ACTION_NOT_ALLOWED. A chat
+	 * after its first turn keeps its model tier: another tier answers 409
+	 * V2_MODEL_LOCKED, a locked model with no price row 409 V2_MODEL_RETIRED.
+	 * A payer that is not a paid owner runs only the standard models: another model answers 403
+	 * V2_MODEL_NEEDS_TOPUP, and a send with no model and no lock runs
+	 * STANDARD_MODEL_IDS[0]. A new
+	 * message also starts an `error` or missing backend row again. With
+	 * `options.requestKey`, a retry answers the first turn before these gates.
+	 * A replay with another message answers 409 REQUEST_KEY_REUSED.
 	 */
 	async create(
 		scope: ProjectScope,
@@ -207,6 +304,12 @@ export class TurnsService {
 			ip?: string;
 			/** `Date.now()` ms when the HTTP request arrived; feeds `apiCreateMs` of the timing line. */
 			requestStartedAt?: number;
+			/**
+			 * Dedupe key of the row, unique per chat. The MCP `send_prompt` tool passes
+			 * `mcp:<clientId>:<userId>:<requestKey>`, so a retry returns the first turn before any gate.
+			 * Default: the new turn id.
+			 */
+			requestKey?: string;
 		} = {},
 	): Promise<CreateTurnResponse> {
 		const engine = await this.projects.findEngineByIdForScope(scope, projectId);
@@ -220,13 +323,35 @@ export class TurnsService {
 			throw new NotFoundException();
 		}
 
-		assertWanditHostedAttachments(scope.userId, body.attachments);
+		// Uploads live under the uploader's namespace: the actor, not the owner.
+		assertWanditHostedAttachments(scope.actorUserId, body.attachments);
 		// Security check: an answer file reaches the sandbox copy, so it
 		// passes the same owner check as an attachment.
 		assertWanditHostedAttachments(
-			scope.userId,
+			scope.actorUserId,
 			body.answers?.flatMap((answer) => answer.files),
 		);
+
+		// A retry of a keyed submit answers its first turn before the gates below. When the first turn
+		// waits on an approval card or hits a cap, a gate refuses the retry. The agent then loses its turn id.
+		// A replay takes no new credit hold. The late replay in `turns.create` covers two concurrent submits.
+		if (options.requestKey !== undefined) {
+			const replayed = await this.turns.findByRequestKey(
+				body.chatId,
+				options.requestKey,
+			);
+			if (replayed !== null && replayed.projectId === projectId) {
+				assertSameReplayedMessage(replayed, body.message);
+				return turnCreatedResponseOf(replayed, body.chatId, null);
+			}
+		}
+
+		// Product rule: one conversation at a time uses the project. The refusal
+		// comes before the credit hold, so no hold exists.
+		const busyChatId = await this.turns.findBusyChatId(projectId);
+		if (busyChatId !== null && busyChatId !== body.chatId) {
+			throw new BuilderOtherChatBusyError(busyChatId);
+		}
 
 		// A paused approval card must be answered before a new turn starts;
 		// a paused question is answered by `answers` or by the message text.
@@ -238,6 +363,15 @@ export class TurnsService {
 			throw new BuilderApprovalPendingError();
 		}
 
+		// The Plan toggle of the composer; a client without it builds.
+		// An approval or secret response answers a paused build call, so it always
+		// stays a build turn. A plan turn would drop that call as a mode switch.
+		const mode =
+			body.approval === undefined && body.secretAnswer === undefined
+				? (body.mode ?? "build")
+				: "build";
+		await this.assertActionAllowed(scope, projectId, body.action, mode);
+
 		const turnId = randomUUID();
 		// A pre-written first message (project create) keeps its id; every
 		// other turn mints a fresh row id here.
@@ -246,25 +380,59 @@ export class TurnsService {
 		const harness = HARNESS_BY_ENV[this.v2Env.V2_HARNESS];
 		const subject = meteringSubjectFrom(scope);
 
-		let model = defaultModel;
-		if (body.model !== undefined) {
-			// Without a deploy default the plan allow-list cannot be computed,
-			// so every pick is denied.
-			const allowed =
-				defaultModel === null
-					? []
-					: allowedLlmModels(
-							await resolveBillingPlan(this.subscriptions, subject),
-							defaultModel,
-						);
-			if (!allowed.includes(body.model)) {
-				throw new BadRequestException({
-					code: "V2_MODEL_DENIED",
-					message: "This plan may not run that model",
+		// Product rule: the first turn of a chat locks its model tier. A tier
+		// switch loses the prompt cache and can break the thinking signatures.
+		// The refusal comes before the credit hold.
+		// LIMIT: two first sends of one empty chat at the same instant both read
+		// no lock. The second parks and runs on its own model. Upgrade: read the
+		// lock again after the turn row insert, and fail and refund the loser.
+		const lockedModel = await this.turns.findLockedModelByChat(body.chatId);
+		// A locked chat with a retired model shows `legacy` in the UI; echoing it keeps `lockedModel`.
+		const pickedTierKey =
+			lockedModel !== null && body.model === LEGACY_BUILDER_MODEL_KEY
+				? undefined
+				: body.model;
+		let pickedRawModel: string | undefined;
+		if (pickedTierKey !== undefined) {
+			const mapped = resolvePublicBuilderModelId(pickedTierKey);
+			if (mapped === null) {
+				throw modelDeniedError();
+			}
+			pickedRawModel = mapped;
+		}
+		if (lockedModel !== null) {
+			if (pickedRawModel !== undefined && pickedRawModel !== lockedModel) {
+				throw new ConflictException({
+					code: "V2_MODEL_LOCKED",
+					message:
+						"This conversation keeps the model of its first message. Start a new conversation to use another model",
 				});
 			}
-			model = body.model;
+			// A lock without a price row answers V2_MODEL_RETIRED, not V2_MODEL_DENIED.
+			if (
+				(pickedRawModel === undefined || pickedRawModel === lockedModel) &&
+				llmModelPrice(lockedModel) === undefined
+			) {
+				throw new ConflictException({
+					code: "V2_MODEL_RETIRED",
+					message:
+						"The model of this conversation is no longer available. Start a new conversation",
+				});
+			}
 		}
+		const isPaidOwner = await this.paidOwners.isPaidOwner(
+			subjectPayer(subject),
+		);
+		const isStandardModelsOnly = !isPaidOwner;
+		// A send with no model (the MCP `send_prompt` tool) runs on the lock.
+		// With no lock, a payer that is not a paid owner never falls to a premium V2_DEFAULT_MODEL.
+		const model = resolvePickableModel(
+			pickedTierKey,
+			lockedModel ??
+				(isStandardModelsOnly ? STANDARD_MODEL_IDS[0] : defaultModel),
+			(await this.settings.get()).v2DisabledModels,
+			isStandardModelsOnly,
+		);
 
 		// The monthly cap refuses before the hold: the pool could pay, the
 		// cap could not — buying credits is not the fix.
@@ -285,10 +453,11 @@ export class TurnsService {
 
 		// A runaway client holding many open turns would drain the pool;
 		// three reserved sessions per actor is the hard stop.
+		// LIMIT: the cap counts per actor, so N editors of one pool run 3N turns. Upgrade: a cap per payer.
 		if (
 			(await this.metering.countReservedByActor(
 				"agent_session",
-				scope.userId,
+				scope.actorUserId,
 			)) >= MAX_ACTIVE_TURNS_PER_ACTOR
 		) {
 			throw new HttpException(
@@ -336,17 +505,34 @@ export class TurnsService {
 				harness,
 				model,
 			);
+			// A fix turn can pause on an approval or question card. Carry the fix target
+			// forward when the user approves or answers, never when the user denies approval.
+			const inheritedSecurityFix =
+				body.securityFix === undefined &&
+				waitingTurn !== null &&
+				body.approval?.approved !== false
+					? (() => {
+							const parsed = builderTurnSpecSchema
+								.pick({ securityFix: true })
+								.safeParse(waitingTurn.spec);
+							return parsed.success ? parsed.data.securityFix : undefined;
+						})()
+					: undefined;
+			const securityFix = body.securityFix ?? inheritedSecurityFix;
 			const spec: BuilderTurnSpec = {
+				action: body.action,
 				answers: body.answers ?? [],
 				approval: body.approval,
 				attachments: body.attachments ?? [],
 				composer: body.composer ?? null,
 				message: body.message,
-				// The Plan toggle of the composer; a client without it builds.
-				// An approval answers a paused build call, so it always stays a
-				// build turn. A plan turn would drop that call as a mode switch.
-				mode: body.approval === undefined ? (body.mode ?? "build") : "build",
+				mode,
+				...(body.secretAnswer === undefined
+					? {}
+					: { secretAnswer: body.secretAnswer }),
+				...(securityFix === undefined ? {} : { securityFix }),
 				targets: body.targets ?? [],
+				thinking: body.thinking ?? "balanced",
 			};
 
 			// The row check is the fast path; the lock is authoritative. The
@@ -356,6 +542,14 @@ export class TurnsService {
 			// queue. A new submit must park behind it, never jump the slot.
 			const oldestWaiting =
 				active === null ? await this.turns.findOldestWaiting(projectId) : null;
+			// Product rule: two conversations can pass the first check at the same
+			// time. The loser must not park behind the other conversation. The
+			// catch below refunds the hold. No row and no lock exist yet.
+			// One window stays: the other conversation holds the lock and has no row yet. This turn then parks and runs later, which is safe.
+			const blockingChatId = (active ?? oldestWaiting)?.chatId ?? null;
+			if (blockingChatId !== null && blockingChatId !== body.chatId) {
+				throw new BuilderOtherChatBusyError(blockingChatId);
+			}
 			const acquired =
 				active === null &&
 				oldestWaiting === null &&
@@ -388,13 +582,13 @@ export class TurnsService {
 				model,
 				organizationId: scope.kind === "org" ? scope.organizationId : null,
 				projectId,
-				requestKey: turnId,
+				requestKey: options.requestKey ?? turnId,
 				sessionId: session.id,
 				spec,
 				status,
-				userId: scope.userId,
+				// `builder_turns.user_id` holds the actor (workspaces-sharing.md 4).
+				userId: scope.actorUserId,
 			});
-			rowCreated = true;
 			// Whole ms: the task payload schema takes an integer, and Fastify
 			// counts the request time with decimals.
 			const apiCreateMs =
@@ -416,11 +610,15 @@ export class TurnsService {
 						"builder_turn_create_replayed",
 					);
 				}
+				// `rowCreated` stays false: this call made no row, so a refusal here marks no row failed.
+				assertSameReplayedMessage(created.turn, body.message);
 				return turnCreatedResponseOf(created.turn, body.chatId, estimate);
 			}
+			rowCreated = true;
 
 			if (options.existingMessageId === undefined) {
 				await this.chats.insertTurnUserMessage({
+					action: body.action,
 					attachments: body.attachments,
 					chatId: body.chatId,
 					composer: body.composer,
@@ -431,17 +629,16 @@ export class TurnsService {
 				});
 				// The Cloud tab "Try again" is behind a flag. So each new message also
 				// starts a failed or missing backend again. No wait: the turn starts now.
-				// LIMIT: a project the plan refuses runs the plan check on each message. Upgrade: skip a refused project.
+				// Product rule: backend slot limits are disabled; the reserve above already checked credits.
 				void this.backends
 					.provisionBackend(projectId, {
 						// The turn route reads no country; null picks the default region.
 						countryCode: null,
-						organizationId: scope.kind === "org" ? scope.organizationId : null,
-						userId: scope.userId,
+						// The payer decides the backend lock key: the project owner columns.
+						...projectOwnerColumns(scope),
 					})
 					.catch((error: unknown) => {
-						// A plan without a free backend slot is a product rule, not a
-						// failure: `BackendsService` already logged it.
+						// A refused backend is a product rule, not a failure: `BackendsService` already logged it.
 						if (!(error instanceof BackendLimitReachedError)) {
 							this.logger.error(
 								`Backend provisioning failed for project ${projectId}: ${getErrorMessage(error)}`,
@@ -461,7 +658,7 @@ export class TurnsService {
 			if (!acquired) {
 				await this.recordTurnAudit(
 					"turn.start",
-					scope.userId,
+					scope.actorUserId,
 					created.turn,
 					options.ip ?? null,
 					{ queued: true },
@@ -485,7 +682,7 @@ export class TurnsService {
 			}
 
 			const handle = await this.starter.start({
-				actorUserId: scope.userId,
+				actorUserId: scope.actorUserId,
 				apiCreateMs,
 				organizationId: scope.kind === "org" ? scope.organizationId : null,
 				projectId,
@@ -493,7 +690,7 @@ export class TurnsService {
 			});
 			await this.recordTurnAudit(
 				"turn.start",
-				scope.userId,
+				scope.actorUserId,
 				created.turn,
 				options.ip ?? null,
 				{ queued: false },
@@ -557,7 +754,7 @@ export class TurnsService {
 				"canceled",
 			);
 			if (moved) {
-				await this.recordTurnAudit("turn.cancel", scope.userId, turn, ip, {
+				await this.recordTurnAudit("turn.cancel", scope.actorUserId, turn, ip, {
 					fromStatus: turn.status,
 				});
 				if (
@@ -570,7 +767,7 @@ export class TurnsService {
 					// submit a cancelled tool result on the next turn.
 					await this.sessions.clearResumeState(turn.chatId);
 				}
-				await this.refundHold(scope, turn.id);
+				await this.closeCanceledHold(scope, turn);
 				return { status: "canceled", turnId: turn.id };
 			}
 			// Lost a race (a promotion landed between read and CAS): answer
@@ -602,7 +799,7 @@ export class TurnsService {
 		// writes it before the remote cancel can throw. A retry finds
 		// `cancelling` and writes no second row. `turn.end` holds the outcome.
 		if (turn.status !== "cancelling") {
-			await this.recordTurnAudit("turn.cancel", scope.userId, turn, ip, {
+			await this.recordTurnAudit("turn.cancel", scope.actorUserId, turn, ip, {
 				fromStatus: turn.status,
 			});
 		}
@@ -633,7 +830,10 @@ export class TurnsService {
 			await this.recordTurnAudit("turn.end", turn.userId, turn, null, {
 				status: "canceled",
 			});
-			await this.refundHold(scope, turn.id);
+			// Product rule: the run closes its hold before its wip commit. If the hold is
+			// still reserved here, sum `llm_proxy_requests` and settle real spend; refund
+			// only when zero tokens were spent and no unpriced gateway rows exist.
+			await this.closeCanceledHold(scope, turn);
 		}
 
 		await this.promoter
@@ -669,7 +869,8 @@ export class TurnsService {
 	 * `GET /v2/projects/:id/turns/estimate`. The hold that the next turn on
 	 * the deploy default model reserves: the same `estimateTurn` that
 	 * `create` runs, with no write. 404 for a project that is out of scope
-	 * or not V2.
+	 * or not V2. `payer` names the pool the turn spends, which can be
+	 * another user's pool (workspaces-sharing.md 4), so the composer locks on it.
 	 */
 	async estimate(
 		scope: ProjectScope,
@@ -686,7 +887,18 @@ export class TurnsService {
 			this.v2Env.V2_DEFAULT_MODEL ?? null,
 			caps?.perTurnCapCredits ?? null,
 		);
-		return { estimate: wholeCreditEstimateOf(estimate) };
+		const payer = subjectPayer(meteringSubjectFrom(scope));
+		const balance = await this.credits.getSettledBalance(payer);
+		return {
+			estimate: wholeCreditEstimateOf(estimate),
+			payer: {
+				isActor: creditPayerOf(payer, scope.actorUserId).isActor,
+				// The reserve admission refuses at a settled balance of 0 or less.
+				outOfCredits: balance.settledBalance <= 0,
+				// The reserve admission also refuses a pool with no Starter pass while the switch is on.
+				starterPassRequired: balance.starterPassRequired,
+			},
+		};
 	}
 
 	/** The project's currently active turn (for `turns/active/stream`). */
@@ -703,11 +915,31 @@ export class TurnsService {
 	}
 
 	/**
+	 * `GET /v2/projects/:id/turns/active`. The builder page polls it every 5 s
+	 * to show a turn or a commit of another client, such as the MCP tools.
+	 * `busyChatId` names the conversation that holds the project, so another
+	 * conversation can lock its composer before a send.
+	 * The same 404 as `findActiveTurn` comes before the head read.
+	 */
+	async activeTurnState(
+		scope: ProjectScope,
+		projectId: string,
+	): Promise<ActiveTurnStateResponse> {
+		const turn = await this.findActiveTurn(scope, projectId);
+		const branch = await this.commits.findBranch(projectId);
+		return {
+			activeTurnId: turn?.id ?? null,
+			busyChatId: await this.turns.findBusyChatId(projectId),
+			headSha: branch?.headSha ?? null,
+		};
+	}
+
+	/**
 	 * Called by the relay when a `done` event arrives: revokes the run's
-	 * proxy token, frees the project lock, and starts the next waiting
-	 * turn. The row must already read terminal — a `done` that races the
-	 * row write is covered by the task-end promote call, so this path just
-	 * skips.
+	 * proxy token and promotes the next waiting turn if the worker already
+	 * freed the project lock. Never releases the lock itself: the worker owns
+	 * lock release after sandbox cleanup finishes. The row must already read
+	 * terminal — a `done` that races the row write skips.
 	 */
 	async handleTurnEnded(projectId: string, turnId: string): Promise<void> {
 		const row = await this.turns.findById(turnId);
@@ -722,15 +954,20 @@ export class TurnsService {
 			await this.revokeRunToken(runIdOf(row.id, handle));
 		}
 
-		await this.promoter
-			.promoteNext(projectId, turnId)
-			.catch((error: unknown) => {
-				this.logger.warn(
-					`Turn promotion after done failed for ${projectId}: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
-				);
-			});
+		// Lock rule: the worker releases its project lock after cleanup finishes.
+		// Releasing it here lets the next turn race with sandbox cleanup.
+		try {
+			if ((await this.lock.holder(projectId)) === turnId) {
+				return;
+			}
+			await this.promoter.promoteNext(projectId);
+		} catch (error) {
+			this.logger.warn(
+				`Turn promotion after done failed for ${projectId}: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
 	}
 
 	/**
@@ -757,6 +994,36 @@ export class TurnsService {
 	}
 
 	/**
+	 * Refuses a clone tag with 400 V2_ACTION_NOT_ALLOWED before the credit hold.
+	 * `capture_site` exists only in a build turn of a `web-app` project
+	 * (`BuilderHostToolRegistry.build`), so a mobile or desktop clone cannot run.
+	 */
+	private async assertActionAllowed(
+		scope: ProjectScope,
+		projectId: string,
+		action: CreateTurnRequest["action"],
+		mode: BuilderTurnSpec["mode"],
+	): Promise<void> {
+		if (action?.kind !== "clone_site") {
+			return;
+		}
+		if (!isActionAllowedInMode(action, mode)) {
+			throw new BadRequestException({
+				code: "V2_ACTION_NOT_ALLOWED",
+				message: "Clone website needs a build turn",
+			});
+		}
+		const project = await this.projects.findByIdForScope(scope, projectId);
+		// The same check as the `siteClone` tool set of the host tool registry.
+		if (project?.framework !== TEMPLATE_PROFILES.web.framework) {
+			throw new BadRequestException({
+				code: "V2_ACTION_NOT_ALLOWED",
+				message: "Clone website needs a web project",
+			});
+		}
+	}
+
+	/**
 	 * Finds or creates the chat's `builder_sessions` row. A raced
 	 * double-create hits `builder_sessions_chatId_uq`; the loser adopts the
 	 * winner's row.
@@ -778,10 +1045,10 @@ export class TurnsService {
 				chatId,
 				harness,
 				model,
-				organizationId: scope.kind === "org" ? scope.organizationId : null,
 				projectId,
 				templateVersion: null,
-				userId: scope.userId,
+				// Owner columns: the session belongs to the project, not to the sender.
+				...projectOwnerColumns(scope),
 			});
 		} catch (error) {
 			if (!isUniqueViolation(error)) {
@@ -839,7 +1106,7 @@ export class TurnsService {
 				throw new ServiceUnavailableException(
 					{
 						code: "V2_MODEL_UNPRICED",
-						message: "The builder model has no price configuration",
+						message: "The selected model is not configured",
 					},
 					{ cause: error },
 				);
@@ -855,10 +1122,12 @@ export class TurnsService {
 
 	/**
 	 * Undoes a failed `create` in reverse order: mark a written row failed
-	 * (frees the active slot), release the lock, refund the hold, then let a
-	 * waiting turn try for the freed slot. No step may mask the real error.
-	 * `holdEventId` is null under GENERATION_BILLING_MODE=off: no reserve
-	 * exists, so the refund step is skipped.
+	 * only while it is still `queued` or `waiting`, release the lock, refund
+	 * the hold, then let a waiting turn try for the freed slot. If a worker
+	 * already claimed the row (`running` or terminal), skip lock release and
+	 * refund so the live run keeps its resources. No step may mask the real
+	 * error. `holdEventId` is null under GENERATION_BILLING_MODE=off: no
+	 * reserve exists, so the refund step is skipped.
 	 */
 	private async compensateFailedCreate(
 		projectId: string,
@@ -871,24 +1140,40 @@ export class TurnsService {
 		error: unknown,
 	): Promise<void> {
 		if (flags.rowCreated) {
-			await this.turns
-				.fail(turnId, {
-					error: error instanceof Error ? error.message : "Turn create failed",
-					failureCode: "create_failed",
-					failureKind: "internal",
-					failureProvider: null,
-					failureProviderMessage: null,
-					failureRequestId: null,
-					failureSource: "api",
-					sentryEventId: null,
-				})
-				.catch((failError: unknown) => {
-					this.logger.warn(
-						`Marking turn ${turnId} failed errored: ${
-							failError instanceof Error ? failError.message : String(failError)
-						}`,
-					);
-				});
+			// Narrow CAS: never kill a turn that a worker already claimed as `running`.
+			let failed = false;
+			try {
+				failed = await this.turns.transition(
+					turnId,
+					["queued", "waiting"],
+					"failed",
+					{
+						completedAt: new Date(),
+						error:
+							error instanceof Error ? error.message : "Turn create failed",
+						failureCode: "create_failed",
+						failureKind: "internal",
+						failureProvider: null,
+						failureProviderMessage: null,
+						failureRequestId: null,
+						failureSource: "api",
+						sentryEventId: null,
+					},
+				);
+			} catch (failError) {
+				this.logger.warn(
+					`Marking turn ${turnId} failed errored: ${
+						failError instanceof Error ? failError.message : String(failError)
+					}`,
+				);
+				return;
+			}
+			if (!failed) {
+				this.logger.warn(
+					`Turn ${turnId} already left queued/waiting; skipping create compensation`,
+				);
+				return;
+			}
 		}
 
 		const compensations: Array<Promise<unknown>> = [];
@@ -1002,10 +1287,17 @@ export class TurnsService {
 		}
 	}
 
-	/** Refunds the still-reserved create hold; a settled one stays paid. */
-	private async refundHold(scope: ProjectScope, turnId: string): Promise<void> {
+	/**
+	 * Closes the still-reserved create hold of a canceled turn; a settled hold
+	 * stays paid. Settles real LLM spend from `llm_proxy_requests` when tokens
+	 * were spent or unpriced gateway rows exist; refunds only on zero spend.
+	 */
+	private async closeCanceledHold(
+		scope: ProjectScope,
+		turn: Pick<BuilderTurnRow, "harness" | "id" | "model">,
+	): Promise<void> {
 		const event = await this.metering.findByIdempotencyKey(
-			`builder-turn:${turnId}`,
+			`builder-turn:${turn.id}`,
 			meteringSubjectFrom(scope),
 		);
 		if (event?.status !== "reserved") {
@@ -1013,12 +1305,68 @@ export class TurnsService {
 		}
 
 		try {
+			const rows = await this.proxyRows.sumByTurn(turn.id);
+			// Product rule: never refund tokens the provider already billed.
+			if (rows.usdMicros > 0 || rows.unpricedGatewayRows > 0) {
+				const usdMicrosPerCredit =
+					this.metering.reconciliationUsdMicrosPerCredit(event);
+				const credits =
+					rows.usdMicros === 0
+						? 0
+						: usdMicrosToCentiCredits(rows.usdMicros, usdMicrosPerCredit);
+				const modelId = turn.model ?? rows.byModel[0]?.model ?? null;
+				await this.metering.settle(event.id, {
+					costUsdMicros: rows.usdMicros,
+					finalCredits: credits,
+					model: modelId,
+					pricing: "direct",
+					pricingSnapshot: {
+						modelId,
+						source: "llm_proxy_rows",
+						table: HARNESS_PRICE_TABLE_VERSION,
+						usdMicrosPerCredit,
+					},
+					provider:
+						modelId === null
+							? null
+							: (llmModelPrice(modelId)?.provider ?? null),
+					rawUsage: rows.byModel,
+					usage: {
+						cacheReadTokens: rows.cacheReadTokens,
+						cacheWriteTokens: rows.cacheWriteTokens,
+						inputTokens: rows.inputTokens,
+						outputTokens: rows.outputTokens,
+					},
+				});
+				if (turn.harness !== null) {
+					await this.turns
+						.recordUsage(turn.id, {
+							cacheReadTokens: rows.cacheReadTokens,
+							cacheWriteTokens: rows.cacheWriteTokens,
+							credits,
+							harness: turn.harness,
+							inputTokens: rows.inputTokens,
+							model: modelId,
+							outputTokens: rows.outputTokens,
+						})
+						.catch((usageError: unknown) => {
+							this.logger.warn(
+								`Recording canceled turn usage failed for ${turn.id}: ${
+									usageError instanceof Error
+										? usageError.message
+										: String(usageError)
+								}`,
+							);
+						});
+				}
+				return;
+			}
 			await this.metering.refund(event.id, "builder_turn_canceled");
 		} catch (error) {
-			// The task may have settled the hold between the read and the
-			// refund: the turn did real work, so the charge stands.
+			// The task may have settled the hold between the read and this
+			// close: the turn did real work, so the charge stands.
 			this.logger.warn(
-				`Turn hold refund failed for ${turnId}: ${
+				`Turn hold close failed for ${turn.id}: ${
 					error instanceof Error ? error.message : String(error)
 				}`,
 			);
@@ -1048,6 +1396,39 @@ export class TurnsService {
 			projectId: turn.projectId,
 			targetId: turn.id,
 			targetType: "builder_turn",
+		});
+	}
+}
+
+/**
+ * Throws 409 REQUEST_KEY_REUSED when a replayed row holds another prompt than `message`.
+ * An MCP agent writes its own `requestKey` and can reuse one by mistake. The new prompt then must not drop silently.
+ * `create` and the MCP `create_project` replay call it.
+ */
+export function assertSameReplayedMessage(
+	replayed: BuilderTurnRow,
+	message: string,
+): void {
+	// jsonb returns unknown. A spec that does not parse cannot prove the same prompt, so it also refuses.
+	const spec = builderTurnSpecSchema
+		.pick({ message: true })
+		.safeParse(replayed.spec);
+	assertSameReplayedPrompt(spec.success ? spec.data.message : null, message);
+}
+
+/**
+ * The rule of `assertSameReplayedMessage` for a stored prompt text. Null (no stored prompt) also refuses.
+ * The MCP `create_project` replay calls it with the first chat message when no turn row exists.
+ */
+export function assertSameReplayedPrompt(
+	storedPrompt: string | null,
+	message: string,
+): void {
+	if (storedPrompt !== message) {
+		throw new ConflictException({
+			code: "REQUEST_KEY_REUSED",
+			message:
+				"This requestKey belongs to another prompt. Send the new prompt with a new requestKey",
 		});
 	}
 }
@@ -1084,7 +1465,7 @@ export function turnCreatedResponseOf(
 
 /**
  * The contract shape of a hold estimate, in whole credits. Null when no
- * model is configured: the contract needs a model name.
+ * model is configured. Never exposes the raw model id over the API.
  */
 function wholeCreditEstimateOf(
 	estimate: TurnEstimate,
@@ -1097,8 +1478,6 @@ function wholeCreditEstimateOf(
 		// The hold is in centi-credits (1 credit = 100 cc); the UI shows
 		// whole credits.
 		credits: Math.ceil(estimate.creditsCc / 100),
-		// Keep the required wire field compatible without exposing deployment configuration.
-		modelId: env.NODE_ENV === "development" ? estimate.modelId : "wandit",
 		multiplier: estimate.multiplier,
 	};
 }

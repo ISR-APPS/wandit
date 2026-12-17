@@ -8,7 +8,7 @@
 import { BadRequestException } from "@nestjs/common";
 import { env } from "@wandit/env/server";
 import { describe, expect, it } from "vitest";
-
+import { projectScopeFrom } from "../../../projects/domain/project-scope";
 import { CodeService } from "../../application/services/code.service";
 import type { SandboxCreateOptions } from "../../domain/ports/sandbox-provider";
 import { LoggingRepoRestorer } from "../git/logging-repo-restorer";
@@ -220,20 +220,30 @@ describe.skipIf(!RUN)("sandbox hardening integration", () => {
 				{ cwd: handle.workspaceDir },
 			);
 			expect(links.exitCode).toBe(0);
+			// No stored commit, so CodeService reads the sandbox and never code.storage.
+			const noStore = () => Promise.reject(new Error("no stored commit"));
 			const code = new CodeService(
 				{
+					findBranch: async () => null,
 					findScopedProject: async () => ({
 						engine: "v2_app",
 						framework: "web-app",
 						id: projectId,
+						name: "My app",
 						organizationId: null,
 						templateVersion: "web-app@1.0.0",
 						userId: "integration-user",
 					}),
 				},
 				{ findRunning: async () => handle },
+				{
+					downloadArchive: noStore,
+					listFilePaths: noStore,
+					readArchiveFiles: noStore,
+					readFile: noStore,
+				},
 			);
-			const scope = { kind: "personal", userId: "integration-user" } as const;
+			const scope = projectScopeFrom(undefined, "integration-user");
 			expect(await code.file(scope, projectId, "code-view-a.txt")).toEqual({
 				binary: false,
 				content: "hi\n",
@@ -245,8 +255,11 @@ describe.skipIf(!RUN)("sandbox hardening integration", () => {
 					BadRequestException,
 				);
 			}
-			const snapshot = await code.snapshot(scope, projectId);
-			const prefetched = snapshot.files.map((file) => file.path);
+			const answer = await code.snapshot(scope, projectId, undefined);
+			if (answer.kind !== "snapshot") {
+				throw new Error(`expected a snapshot, got ${answer.kind}`);
+			}
+			const prefetched = answer.snapshot.files.map((file) => file.path);
 			expect(prefetched).toContain("code-view-a.txt");
 			expect(prefetched).not.toContain("code-view-big.txt");
 			expect(prefetched).not.toContain("code-view-leak");

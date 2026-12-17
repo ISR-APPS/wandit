@@ -44,6 +44,17 @@ function rateLimited() {
 	});
 }
 
+function serviceUnavailable() {
+	return new ApiClientError({
+		code: "SERVICE_UNAVAILABLE",
+		message: "Preview sandbox unavailable",
+		path: `/api/v2/projects/${PROJECT_ID}/preview-token`,
+		requestId: "req-3",
+		statusCode: 503,
+		timestamp: NOW,
+	});
+}
+
 // Lets the pending mint promise resolve inside act while the clock stays fake.
 async function flushMints() {
 	await act(async () => {
@@ -340,5 +351,127 @@ describe("usePreviewToken", () => {
 			await vi.advanceTimersByTimeAsync(120_000);
 		});
 		expect(getPreviewToken).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		["503 Service Unavailable", serviceUnavailable],
+		["SANDBOX_NOT_RUNNING", sandboxNotRunning],
+	])("backs off exponentially and stops after 5 consecutive retries on %s, then resets on retry()", async (_, makeError) => {
+		const getPreviewToken = vi
+			.fn<PreviewTokenDeps["getPreviewToken"]>()
+			.mockRejectedValue(makeError());
+		const { result } = renderHook(() =>
+			usePreviewToken(PROJECT_ID, 0, { getPreviewToken }),
+		);
+
+		await flushMints();
+		expect(getPreviewToken).toHaveBeenCalledTimes(1);
+		expect(result.current.status).toBe("waking");
+
+		const expectedDelays = [2_000, 4_000, 8_000, 16_000, 30_000];
+		for (const [index, delay] of expectedDelays.entries()) {
+			// Nothing fires one millisecond before the scheduled backoff step.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(delay - 1);
+			});
+			expect(getPreviewToken).toHaveBeenCalledTimes(index + 1);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1);
+			});
+			expect(getPreviewToken).toHaveBeenCalledTimes(index + 2);
+		}
+
+		// After the 5th retry (6th total attempt), polling stops in the error state.
+		expect(result.current.status).toBe("error");
+		expect(result.current.errorText).toBe(
+			"Something went wrong. Please try again.",
+		);
+
+		// Long after the cap, no further mints run.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+		});
+		expect(getPreviewToken).toHaveBeenCalledTimes(6);
+
+		// Explicit retry() resets the budget and recovers once the sandbox answers.
+		getPreviewToken.mockResolvedValueOnce(tokenResponse("t-recovered"));
+		act(() => result.current.retry());
+		await flushMints();
+
+		expect(getPreviewToken).toHaveBeenCalledTimes(7);
+		expect(result.current.status).toBe("ready");
+		expect(result.current.previewUrl).toBe(
+			tokenResponse("t-recovered").previewUrl,
+		);
+	});
+
+	it("backs off and caps consecutive markNotRunning proxy 503 loops, resetting on reloadKey change", async () => {
+		const getPreviewToken = vi
+			.fn<PreviewTokenDeps["getPreviewToken"]>()
+			.mockResolvedValue(tokenResponse("t1"));
+		const { result, rerender } = renderHook(
+			({ reloadKey }) =>
+				usePreviewToken(PROJECT_ID, reloadKey, { getPreviewToken }),
+			{ initialProps: { reloadKey: 0 } },
+		);
+
+		await flushMints();
+		expect(getPreviewToken).toHaveBeenCalledTimes(1);
+
+		const expectedDelays = [2_000, 4_000, 8_000, 16_000, 30_000];
+		for (const [index, delay] of expectedDelays.entries()) {
+			act(() => result.current.markNotRunning());
+			expect(result.current.status).toBe("waking");
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(delay - 1);
+			});
+			expect(getPreviewToken).toHaveBeenCalledTimes(index + 1);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1);
+			});
+			expect(getPreviewToken).toHaveBeenCalledTimes(index + 2);
+			expect(result.current.status).toBe("ready");
+		}
+
+		// The 6th immediate not-running report exhausts the cap and stops polling.
+		act(() => result.current.markNotRunning());
+		expect(result.current.status).toBe("error");
+		expect(result.current.previewUrl).toBeNull();
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+		});
+		expect(getPreviewToken).toHaveBeenCalledTimes(6);
+
+		// A reloadKey bump (such as a new turn or manual reload) resets the cap.
+		rerender({ reloadKey: 1 });
+		await flushMints();
+		expect(getPreviewToken).toHaveBeenCalledTimes(7);
+		expect(result.current.status).toBe("ready");
+	});
+
+	it("caps consecutive 429 responses instead of retrying forever", async () => {
+		const getPreviewToken = vi
+			.fn<PreviewTokenDeps["getPreviewToken"]>()
+			.mockRejectedValue(rateLimited());
+		const { result } = renderHook(() =>
+			usePreviewToken(PROJECT_ID, 0, { getPreviewToken }),
+		);
+
+		await flushMints();
+		expect(getPreviewToken).toHaveBeenCalledTimes(1);
+
+		// 10 s, 10 s, 10 s, 16 s, 30 s = 76 s total across 5 capped retries.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+		});
+		expect(getPreviewToken).toHaveBeenCalledTimes(6);
+		expect(result.current.status).toBe("error");
+		expect(result.current.errorText).toBe(
+			"Too many requests. Please wait a moment and try again.",
+		);
 	});
 });

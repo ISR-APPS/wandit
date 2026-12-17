@@ -96,6 +96,19 @@ describe("buildNetworkPolicy strict", () => {
 		expect(built.policy.deniedRanges).toEqual([...SANDBOX_DENIED_RANGES]);
 	});
 
+	it("keeps Stripe, Resend, and OpenAI out of GLOBAL_ALLOWED_HOSTS unless approved per project", () => {
+		const defaultBuilt = buildNetworkPolicy(INPUT);
+		for (const host of ["api.stripe.com", "api.resend.com", "api.openai.com"]) {
+			expect(defaultBuilt.policy.allowedHosts).not.toContain(host);
+		}
+
+		const approvedBuilt = buildNetworkPolicy({
+			...INPUT,
+			projectHosts: ["api.stripe.com"],
+		});
+		expect(approvedBuilt.policy.allowedHosts).toContain("api.stripe.com");
+	});
+
 	it("moves invalid caller hosts to rejected with the original spelling", () => {
 		const built = buildNetworkPolicy({
 			...INPUT,

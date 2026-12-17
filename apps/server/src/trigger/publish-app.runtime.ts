@@ -6,12 +6,15 @@
  * the output in R2, and runs the publish gates. A rollback loads a stored
  * output. Both check the slug against the phishing rules, then upload
  * through the W4P client, write the KV pointers of the slug host and of the
- * custom domains, promote the `deployments` row, write an audit row, and
- * queue the sync of the backend login URLs.
+ * custom domains, and promote the `deployments` row. Next, they delete the
+ * stored outputs in R2 that no rollback target uses, write an audit row,
+ * and queue the sync of the backend login URLs. Last, they start the
+ * zero-credit pause when the payer ran out of credits during the publish.
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import {
+	APP_PUBLISH_HISTORY_LIMIT,
 	type AppBuildErrorCode,
 	appHostPointer,
 	appWorkerConfigSchema,
@@ -45,25 +48,29 @@ import {
 	type WorkersForPlatformsApi,
 	WorkersForPlatformsError,
 } from "../modules/app-builder/infrastructure/cloudflare/workers-for-platforms.client";
+import { SAFE_GIT_CONFIG_ARGS } from "../modules/app-builder/infrastructure/git/sandbox-git";
 import type {
 	AppBackendRow,
 	AppBackendsRepository,
 } from "../modules/app-builder/infrastructure/persistence/app-backends.repository";
 import type {
 	AppBuildRow,
-	AppDeploymentRow,
 	AppPublishRepository,
 	PublishProjectRow,
 } from "../modules/app-builder/infrastructure/persistence/app-publish.repository";
 import type { ProjectSecretsRepository } from "../modules/app-builder/infrastructure/persistence/project-secrets.repository";
 import type { TurnProjectRepository } from "../modules/app-builder/infrastructure/persistence/turn-project.repository";
 import { startSandboxWithoutTurn } from "../modules/app-builder/infrastructure/sandbox/sandbox-start";
+import { ownerFromIds } from "../modules/credits/domain/credit-owner";
+import type { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainProviderError } from "../modules/domains/domain/errors/domain.errors";
 import type { ProjectDomainHook } from "../modules/domains/domain/ports/project-domain-hook.port";
 import type { DomainRoutingService } from "../modules/domains/infrastructure/cloudflare/domain-routing.service";
 import { SlugTakenError } from "../modules/sites/domain/errors/site.errors";
 import {
 	pickFreeSlug,
+	resolveUsableRequestSlug,
+	type SlugSuffix,
 	slugifyProjectName,
 } from "../modules/sites/domain/slugify";
 import type { DeploymentsRepository } from "../modules/sites/infrastructure/persistence/deployments.repository";
@@ -89,6 +96,9 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 const READ_BATCH_SIZE = 16;
 // The tail of a failed command that goes into the row for support.
 const STDERR_TAIL_LENGTH = 400;
+// Caps V8 heap at 2 GiB so install and Vite build trigger GC before the 4 GiB
+// sandbox OOM killer fires alongside the preview dev server.
+const BUILD_NODE_OPTIONS = "--max-old-space-size=2048";
 
 /** Payload of one `publish-app` run, plus the Trigger run id. */
 export type PublishAppInput = {
@@ -105,11 +115,14 @@ export type PublishAppDeps = {
 	/** The `app_builds` row, the app deployment rows, and the project row. */
 	publish: Pick<
 		AppPublishRepository,
+		| "clearStoredBytes"
 		| "findById"
 		| "findLiveDeployment"
 		| "findProject"
 		| "insertPendingDeployment"
+		| "listPrunableStoredBuilds"
 		| "transition"
+		| "updateActiveDeploymentSlug"
 	>;
 	/** The V1 writes both kinds share: the slug check, promote, fail, and unpublish. */
 	deployments: Pick<
@@ -132,10 +145,12 @@ export type PublishAppDeps = {
 	>;
 	/** Reads the template and the approved egress hosts that the sandbox start needs. */
 	projects: Pick<TurnProjectRepository, "findForTurn">;
-	/** R2 reads and writes of the stored output. Null when R2 is not configured: the run fails `unconfigured`. */
+	/** R2 reads, writes, and deletes of the stored outputs. Null when R2 is not configured: the run fails `unconfigured`. */
 	storage: {
 		put: (key: string, bytes: Uint8Array) => Promise<void>;
 		get: (key: string) => Promise<Uint8Array | null>;
+		/** Succeeds also when the key does not exist. */
+		delete: (key: string) => Promise<void>;
 	} | null;
 	/** The W4P client. Null without the Cloudflare env values: the run fails `unconfigured`. */
 	workers: Pick<
@@ -148,7 +163,7 @@ export type PublishAppDeps = {
 	/** The KV pointer writer of the slug host and the custom domains. Null when KV is not configured and not allowed off: the run fails `unconfigured`. */
 	routing: Pick<
 		DomainRoutingService,
-		"putHostPointer" | "refreshProjectDomains"
+		"deleteHostPointer" | "putHostPointer" | "refreshProjectDomains"
 	> | null;
 	/** The checks of the build output, in order: the secret scan, then the backend gate. */
 	gates: PublishGate[];
@@ -156,8 +171,12 @@ export type PublishAppDeps = {
 	audit: Pick<AuditEventsService, "record">;
 	/** Queues the sync of the backend login URLs after the app goes live. */
 	authUrlSync: ProjectDomainHook;
+	/** Starts the pause run of a payer with no credits. It never throws. */
+	zeroCreditPause: Pick<ZeroCreditPauseDispatcher, "dispatchIfOutOfCredits">;
 	/** `env.SITES_DOMAIN`: the zone of the `{slug}.{domain}` host. */
 	sitesDomain: string;
+	/** `env.SITES_SLUG_SUFFIX`: `"-stg"` on staging. A first publish puts it at the end of the new slug. */
+	sitesSlugSuffix: SlugSuffix;
 	/** `Sentry.captureException` with the run tags. */
 	captureException: (
 		error: unknown,
@@ -241,12 +260,16 @@ export async function runPublishApp(
 			);
 		}
 
-		// The live slug stays; a first publish takes a slug of the name. Both
-		// a build and a rollback check it: a rollback can also take a new slug.
+		// Validate an explicit subdomain choice early so a reserved slug fails before building.
+		const requestedSlug = resolveBuildRequestedSlug(
+			row.requestedSlug,
+			deps.sitesSlugSuffix,
+		);
+		// Explicit slug wins; otherwise the live slug stays, or a first publish derives one from the name.
 		// A phishing name never passes, so the run stops before any build.
 		const live = await publish.findLiveDeployment(row.projectId);
 		const findings = phishingFindings(
-			live?.slug ?? slugifyProjectName(project.name),
+			requestedSlug ?? live?.slug ?? slugifyProjectName(project.name),
 		);
 		let output: StoredAppBuild | null = null;
 		if (findings.length === 0 && row.sourceBuildId === null) {
@@ -298,13 +321,16 @@ export async function runPublishApp(
 			});
 			return { errorCode: "gate_blocked", outcome: "blocked" };
 		}
+		// The hosting meter bills these bytes. A rollback stores no object, so
+		// it keeps null.
+		let storedBytes: number | null = null;
 		if (row.sourceBuildId === null) {
 			// The output goes to R2 before the upload, so every live deployment
 			// has a stored output that a rollback can upload again.
-			await storage.put(
-				publishedAppBuildKey(row.projectId, row.id),
-				gzipSync(JSON.stringify(output)),
-			);
+			// LIMIT: an output stored before a suspend or a lost row stays in R2, unbilled and unpruned, until the project is deleted. Upgrade: write stored_bytes at the put.
+			const stored = gzipSync(JSON.stringify(output));
+			await storage.put(publishedAppBuildKey(row.projectId, row.id), stored);
+			storedBytes = stored.byteLength;
 		}
 
 		// Security: staff can suspend the app during the build. A second read
@@ -319,13 +345,33 @@ export async function runPublishApp(
 			(await publish.transition(row.id, {
 				...stats,
 				gateFindings: findings,
+				storedBytes,
 				to: "uploading",
 			})) === null
 		) {
 			deps.logger.warn("publish-app.row-ended-before-upload", fields);
 			return SKIPPED;
 		}
-		await goLive(deps, { live, output, project, row, routing, workers });
+		await goLive(deps, {
+			output,
+			project,
+			requestedSlug,
+			row,
+			routing,
+			workers,
+		});
+		// Lock: the prune runs while this row holds the live index, so no
+		// rollback to a listed output can queue before its delete. The app is
+		// already live, so a prune error never fails the run. The next publish
+		// prunes the same outputs again.
+		try {
+			await pruneStoredBuilds(publish, storage, row.projectId);
+		} catch (error) {
+			deps.logger.warn("publish-app.prune-failed", {
+				...fields,
+				error: getErrorMessage(error),
+			});
+		}
 		if ((await publish.transition(row.id, { to: "published" })) === null) {
 			deps.logger.error("publish-app.row-ended-after-upload", fields);
 		}
@@ -360,6 +406,12 @@ export async function runPublishApp(
 			targetType: "app_build",
 		});
 		await syncAuthUrls(deps, row.projectId);
+		// The credits can run out during the build. The pause run of that debit saw no
+		// live app, so this app needs its own check.
+		await deps.zeroCreditPause.dispatchIfOutOfCredits(
+			ownerFromIds(project.userId, project.organizationId),
+			`publish:${row.id}`,
+		);
 		return { errorCode: null, outcome: "published" };
 	} catch (error) {
 		const errorCode = errorCodeOf(error);
@@ -411,11 +463,19 @@ async function buildInSandbox(
 	);
 	const buildDir = `${BUILD_ROOT}/${row.id}`;
 	try {
+		// Security: sandbox code can write `.git/config` and hooks; SAFE_GIT_CONFIG_ARGS disables them.
 		await mustExec(
 			sandbox,
 			"build_failed",
 			"git",
-			["worktree", "add", "--detach", buildDir, row.commitSha],
+			[
+				...SAFE_GIT_CONFIG_ARGS,
+				"worktree",
+				"add",
+				"--detach",
+				buildDir,
+				row.commitSha,
+			],
 			{ cwd: sandbox.workspaceDir, timeoutMs: COMMAND_TIMEOUT_MS },
 		);
 		await mustExec(
@@ -423,11 +483,15 @@ async function buildInSandbox(
 			"build_failed",
 			"pnpm",
 			["install", "--frozen-lockfile", "--prefer-offline"],
-			{ cwd: buildDir, timeoutMs: INSTALL_TIMEOUT_MS },
+			{
+				cwd: buildDir,
+				env: { NODE_OPTIONS: BUILD_NODE_OPTIONS },
+				timeoutMs: INSTALL_TIMEOUT_MS,
+			},
 		);
 		await mustExec(sandbox, "build_failed", "pnpm", ["run", "build"], {
 			cwd: buildDir,
-			env: buildEnv,
+			env: { ...buildEnv, NODE_OPTIONS: BUILD_NODE_OPTIONS },
 			timeoutMs: BUILD_TIMEOUT_MS,
 		});
 		return await readOutput(sandbox, `${buildDir}/dist`);
@@ -435,10 +499,14 @@ async function buildInSandbox(
 		// Best effort: a left folder costs disk only, and the next sandbox
 		// rebuild drops /tmp.
 		const removed = await sandbox
-			.exec("git", ["worktree", "remove", "--force", buildDir], {
-				cwd: sandbox.workspaceDir,
-				timeoutMs: COMMAND_TIMEOUT_MS,
-			})
+			.exec(
+				"git",
+				[...SAFE_GIT_CONFIG_ARGS, "worktree", "remove", "--force", buildDir],
+				{
+					cwd: sandbox.workspaceDir,
+					timeoutMs: COMMAND_TIMEOUT_MS,
+				},
+			)
 			.catch((error: unknown) => ({
 				exitCode: -1,
 				stderr: getErrorMessage(error),
@@ -748,6 +816,25 @@ async function syncAuthUrls(
 	}
 }
 
+// Deletes up to 100 R2 outputs that no rollback target uses and clears their
+// `stored_bytes`. The object goes first: a crash between the two steps
+// leaves a row that the next publish prunes again.
+// LIMIT: 20 rollback targets for every plan. Upgrade: a count per plan.
+async function pruneStoredBuilds(
+	publish: PublishAppDeps["publish"],
+	storage: NonNullable<PublishAppDeps["storage"]>,
+	projectId: string,
+): Promise<void> {
+	const buildIds = await publish.listPrunableStoredBuilds(
+		projectId,
+		APP_PUBLISH_HISTORY_LIMIT,
+	);
+	for (const buildId of buildIds) {
+		await storage.delete(publishedAppBuildKey(projectId, buildId));
+		await publish.clearStoredBytes(buildId);
+	}
+}
+
 async function loadStoredOutput(
 	storage: NonNullable<PublishAppDeps["storage"]>,
 	projectId: string,
@@ -768,6 +855,22 @@ async function loadStoredOutput(
 	);
 }
 
+// Validates an explicit requested slug against staging and reserved-label rules.
+function resolveBuildRequestedSlug(
+	requested: string | null,
+	suffix: SlugSuffix,
+): string | null {
+	if (requested === null) {
+		return null;
+	}
+	const publishSlug = resolveUsableRequestSlug(requested, suffix);
+	// Production refuses "-stg", and every environment refuses reserved labels and bases.
+	if (publishSlug === null) {
+		throw new PublishFailure("slug_taken", "Requested slug is reserved");
+	}
+	return publishSlug;
+}
+
 /**
  * Uploads the output, promotes the pending row, and points the slug at the
  * Worker. A failed upload leaves the previous Worker live: the PUT of the
@@ -776,24 +879,38 @@ async function loadStoredOutput(
 async function goLive(
 	deps: PublishAppDeps,
 	context: {
-		/** The active app deployment before this run, or null on a first publish. */
-		live: AppDeploymentRow | null;
 		output: StoredAppBuild;
 		project: PublishProjectRow;
+		/** Validated explicit slug from the build row, or null to keep live or derive one. */
+		requestedSlug: string | null;
 		row: AppBuildRow;
 		routing: NonNullable<PublishAppDeps["routing"]>;
 		workers: NonNullable<PublishAppDeps["workers"]>;
 	},
 ): Promise<void> {
-	const { live, output, project, routing, row, workers } = context;
+	const { output, project, requestedSlug, routing, row, workers } = context;
 	const projectId = row.projectId;
-	// The live slug stays; a first publish takes a free slug of the name
-	// with the V1 rules.
-	const slug =
-		live?.slug ??
-		(await pickFreeSlug(project.name, (candidate) =>
-			deps.deployments.isSlugTakenByOther(candidate, projectId),
-		));
+	// Re-read the active deployment after the build so a concurrent rename never leaves a stale slug.
+	const currentLive = await deps.publish.findLiveDeployment(projectId);
+	let slug: string;
+	if (requestedSlug !== null) {
+		// Re-check before upload because another project can claim the slug during the build.
+		if (await deps.deployments.isSlugTakenByOther(requestedSlug, projectId)) {
+			throw new SlugTakenError(requestedSlug);
+		}
+		slug = requestedSlug;
+	} else {
+		// The live slug stays; a first publish takes a free slug of the name
+		// with the V1 rules.
+		slug =
+			currentLive?.slug ??
+			(await pickFreeSlug(
+				project.name,
+				(candidate) =>
+					deps.deployments.isSlugTakenByOther(candidate, projectId),
+				deps.sitesSlugSuffix,
+			));
+	}
 	const pending = await deps.publish.insertPendingDeployment({
 		buildId: row.id,
 		commitSha: row.commitSha,
@@ -833,7 +950,7 @@ async function goLive(
 	} catch (error) {
 		// A first publish without an active row must not stay live: no
 		// unpublish could take it down. A re-publish keeps the new script.
-		if (deployed && live === null) {
+		if (deployed && currentLive === null) {
 			await deleteAppWorker(deps, workers, projectId);
 		}
 		// Best effort: a stale pending row turns `failed` on the next V1 heal.
@@ -861,10 +978,10 @@ async function goLive(
 			}),
 		);
 	} catch (error) {
-		// A re-publish keeps its slug, so the stored pointer already names
-		// this project and the new script serves. Only a first publish has
-		// no pointer: it ends the row and the Worker, so nothing stays half live.
-		if (live !== null) {
+		// A re-publish with the same slug keeps its stored pointer, so the
+		// new script serves. A first publish or a slug change has no pointer
+		// for the new host and must fail.
+		if (currentLive !== null && currentLive.slug === slug) {
 			deps.logger.error("publish-app.pointer-rewrite-failed", {
 				error: getErrorMessage(error),
 				host,
@@ -872,16 +989,48 @@ async function goLive(
 			});
 			return;
 		}
+		if (currentLive === null) {
+			try {
+				await deps.deployments.unpublishActive(projectId);
+			} catch (unpublishError) {
+				deps.logger.error("publish-app.take-down-row-failed", {
+					error: getErrorMessage(unpublishError),
+					projectId,
+				});
+			}
+			await deleteAppWorker(deps, workers, projectId);
+		} else {
+			// Best effort: restore the previous live slug because KV still serves it.
+			try {
+				await deps.publish.updateActiveDeploymentSlug({
+					expectedId: pending.id,
+					expectedSlug: slug,
+					projectId,
+					requireNoLiveBuild: false,
+					slug: currentLive.slug,
+				});
+			} catch (revertError) {
+				deps.logger.error("publish-app.slug-revert-failed", {
+					error: getErrorMessage(revertError),
+					projectId,
+					slug: currentLive.slug,
+				});
+			}
+		}
+		throw error;
+	}
+	// Best effort: remove the old slug pointer once the new host pointer is live.
+	if (currentLive !== null && currentLive.slug !== slug) {
+		const oldHost = `${currentLive.slug}.${deps.sitesDomain}`;
 		try {
-			await deps.deployments.unpublishActive(projectId);
-		} catch (unpublishError) {
-			deps.logger.error("publish-app.take-down-row-failed", {
-				error: getErrorMessage(unpublishError),
+			await routing.deleteHostPointer(oldHost);
+		} catch (error) {
+			deps.logger.warn("publish-app.old-pointer-delete-failed", {
+				error: getErrorMessage(error),
+				host: oldHost,
 				projectId,
 			});
 		}
-		await deleteAppWorker(deps, workers, projectId);
-		throw error;
 	}
 	await writeDomainPointers(deps, routing, projectId, null);
 	await keepSuspension(deps, routing, projectId, host, slug);

@@ -30,6 +30,11 @@ describe("deploy_function", () => {
 			},
 			{ content: "export const cors = {};", path: `${FUNCTION_DIR}/cors.ts` },
 		]);
+		fixture.provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: "regular file|38\nregular file|23\n",
+		});
 		const tool = createDeployFunctionTool(fixture.deps, fixture.context);
 
 		const output = await executeTool(tool, { slug: "hello-world" });
@@ -88,20 +93,59 @@ describe("deploy_function", () => {
 		expect(fixture.requests).toEqual([]);
 	});
 
-	it("answers failed above 5 MB and sends nothing", async () => {
+	it("answers failed above 5 MB before calling readFile and sends nothing", async () => {
 		const fixture = await createBackendToolFixture();
 		await fixture.sandbox.writeFiles([
 			{
-				content: new Uint8Array(5 * 1024 * 1024 + 1),
+				content: "export {};",
 				path: `${FUNCTION_DIR}/index.ts`,
 			},
 		]);
+		fixture.provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: `regular file|${5 * 1024 * 1024 + 1}\n`,
+		});
 		const tool = createDeployFunctionTool(fixture.deps, fixture.context);
 
 		expect(await executeTool(tool, { slug: "hello-world" })).toEqual({
 			reason: "The function files are larger than 5 MB",
 			status: "failed",
 		});
+		expect(
+			fixture.provider.calls.filter((call) => call.method === "readFile"),
+		).toEqual([]);
+		expect(fixture.requests).toEqual([]);
+	});
+
+	it.each([
+		["symbolic link", "symbolic link|20"],
+		["fifo", "fifo|0"],
+	])("rejects a %s before calling readFile and runs stat without -L", async (_label, statLine) => {
+		const fixture = await createBackendToolFixture();
+		await fixture.sandbox.writeFiles([
+			{ content: "export {};", path: `${FUNCTION_DIR}/index.ts` },
+			{ content: "export {};", path: `${FUNCTION_DIR}/link.ts` },
+		]);
+		fixture.provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: `regular file|10\n${statLine}\n`,
+		});
+		const tool = createDeployFunctionTool(fixture.deps, fixture.context);
+
+		expect(await executeTool(tool, { slug: "hello-world" })).toEqual({
+			reason:
+				"Only regular files are allowed in supabase/functions/hello-world/. Remove symlinks, subdirectories, or special files",
+			status: "failed",
+		});
+		const statCall = fixture.provider.calls.find(
+			(call) => call.method === "exec",
+		);
+		expect(statCall?.detail).not.toContain("-L");
+		expect(
+			fixture.provider.calls.filter((call) => call.method === "readFile"),
+		).toEqual([]);
 		expect(fixture.requests).toEqual([]);
 	});
 
@@ -113,6 +157,11 @@ describe("deploy_function", () => {
 				path: `${FUNCTION_DIR}/index.ts`,
 			},
 		]);
+		fixture.provider.respondTo("stat", {
+			exitCode: 0,
+			stderr: "",
+			stdout: "regular file|38\n",
+		});
 		// The Vercel read of a folder entry fails; the fake answers null.
 		fixture.sandbox.readFile = async () => null;
 		const tool = createDeployFunctionTool(fixture.deps, fixture.context);

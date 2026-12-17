@@ -9,8 +9,13 @@ import {
 } from "@wandit/contracts";
 import { env } from "@wandit/env/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectScope } from "../../../projects/domain/project-scope";
 import {
+	type ProjectScope,
+	projectScopeFrom,
+} from "../../../projects/domain/project-scope";
+import {
+	CustomDomainPaidOwnerRequiredError,
+	CustomHostnameMissingError,
 	DomainNotAvailableError,
 	DomainsUnavailableError,
 	ExternalDomainUnregisteredError,
@@ -34,6 +39,8 @@ import type {
 } from "../../infrastructure/dns/domain-registration-check.service";
 import {
 	canExternalAttachReplace,
+	canRelinkPurchasedDomain,
+	type DomainAttacher,
 	type DomainRow,
 	type DomainsRepository,
 } from "../../infrastructure/persistence/domains.repository";
@@ -46,7 +53,7 @@ vi.mock("@wandit/env/server", () => ({
 
 const userId = "user_1";
 const projectId = "11111111-1111-4111-8111-111111111111";
-const scope: ProjectScope = { kind: "personal", userId };
+const scope: ProjectScope = projectScopeFrom(undefined, userId);
 const zoneNameServers = ["art.ns.cloudflare.com", "savanna.ns.cloudflare.com"];
 const nameserverRecords = zoneNameServers.map((value) => ({
 	name: "@",
@@ -73,7 +80,7 @@ class FakeDomainsRepository {
 		inputScope: ProjectScope,
 		inputProjectId: string,
 	) {
-		if (!this.projects.has(`${inputScope.userId}:${inputProjectId}`)) {
+		if (!this.projects.has(`${inputScope.actorUserId}:${inputProjectId}`)) {
 			throw new Error("Project not found");
 		}
 	}
@@ -83,7 +90,14 @@ class FakeDomainsRepository {
 
 		return [...this.rows.values()].filter(
 			(row) =>
-				row.projectId === inputProjectId && row.userId === inputScope.userId,
+				row.projectId === inputProjectId &&
+				row.userId === inputScope.actorUserId,
+		);
+	}
+
+	async findByProjectId(inputProjectId: string) {
+		return [...this.rows.values()].filter(
+			(row) => row.projectId === inputProjectId,
 		);
 	}
 
@@ -98,7 +112,7 @@ class FakeDomainsRepository {
 	}
 
 	async getByIdForScope(id: string, inputScope: ProjectScope) {
-		return this.getByIdForUser(id, inputScope.userId);
+		return this.getByIdForUser(id, inputScope.actorUserId);
 	}
 
 	async createExternal(input: {
@@ -124,14 +138,48 @@ class FakeDomainsRepository {
 	}
 
 	async createExternalReplacingReleased(input: {
+		attacher: DomainAttacher;
 		name: string;
 		projectId: string;
 		tld: string;
 		userId: string;
 	}) {
-		this.deleteReplaceableNameOrThrow(input.name, input.userId);
+		this.deleteReplaceableNameOrThrow(input.name, input.attacher);
 
 		return this.createExternal(input);
+	}
+
+	async relinkPurchasedDomain(input: {
+		attacher: DomainAttacher;
+		name: string;
+		projectId: string;
+	}) {
+		const existing = [...this.rows.values()].find(
+			(row) => row.name === input.name,
+		);
+
+		// The fake has no soft-deleted projects and no org projects.
+		if (
+			!existing ||
+			!canRelinkPurchasedDomain(
+				{
+					...existing,
+					projectDeletedAt: null,
+					projectOrganizationId: null,
+				},
+				input.attacher,
+				input.projectId,
+			)
+		) {
+			return null;
+		}
+
+		return this.updateById(
+			existing.id,
+			existing.projectId === input.projectId
+				? { projectId: input.projectId }
+				: { isPrimary: false, projectId: input.projectId },
+		);
 	}
 
 	async deleteById(id: string) {
@@ -376,18 +424,18 @@ class FakeDomainsRepository {
 		return row;
 	}
 
-	private deleteReplaceableNameOrThrow(name: string, attachingUserId: string) {
+	private deleteReplaceableNameOrThrow(name: string, attacher: DomainAttacher) {
 		const existing = [...this.rows.values()].find((row) => row.name === name);
 
 		if (!existing) {
 			return;
 		}
 
-		// The fake has no soft-deleted projects.
+		// The fake has no soft-deleted projects and no org projects.
 		if (
 			!canExternalAttachReplace(
-				{ ...existing, projectDeletedAt: null },
-				attachingUserId,
+				{ ...existing, projectDeletedAt: null, projectOrganizationId: null },
+				attacher,
 			)
 		) {
 			throw new Error(`${name} already connected`);
@@ -500,12 +548,19 @@ class FakeCustomHostnameService {
 		sslStatus: "pending_validation",
 		status: "pending",
 	}));
-	readonly getCustomHostnameStatus = vi.fn(async () => ({
+	readonly getCustomHostnameStatus = vi.fn(async (_id: string) => ({
 		hostnameStatus: this.status,
 		id: "cf_1",
 		requiredRecords: this.requiredRecords,
 		sslStatus: this.status,
 		status: this.status,
+	}));
+	readonly createApexCustomHostname = vi.fn(async (_host: string) => ({
+		hostnameStatus: "pending",
+		id: "cf_apex_new",
+		requiredRecords: [],
+		sslStatus: "pending_validation",
+		status: "pending",
 	}));
 	readonly deleteCustomHostname = vi.fn(async () => undefined);
 }
@@ -590,7 +645,11 @@ function expectNoRegistrarMutation(provider: FakeProvider) {
 	expect(provider.lockCalls).toHaveLength(0);
 }
 
-function setup(projectDomainHook: ProjectDomainHook | null = null) {
+/** `isPaidOwner`: what the fake PaidOwnerRepository answers for every pool. */
+function setup(
+	projectDomainHook: ProjectDomainHook | null = null,
+	isPaidOwner = true,
+) {
 	vi.stubEnv("TRIGGER_SECRET_KEY", "tr_dev_test");
 	const repository = new FakeDomainsRepository();
 	const provider = new FakeProvider();
@@ -613,6 +672,7 @@ function setup(projectDomainHook: ProjectDomainHook | null = null) {
 		routing as unknown as DomainRoutingService,
 		logger,
 		dispatcher,
+		{ isPaidOwner: async () => isPaidOwner },
 		projectDomainHook,
 	);
 
@@ -632,6 +692,36 @@ function setup(projectDomainHook: ProjectDomainHook | null = null) {
 describe("DomainsService", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
+		// The env module is the mocked object above, so a staging case sets and resets it here.
+		Object.assign(env, { SITES_SLUG_SUFFIX: undefined });
+	});
+
+	it.each([
+		["search", (service: DomainsService) => service.search(userId, "shop")],
+		[
+			"attach",
+			(service: DomainsService) =>
+				service.attachExternal(scope, projectId, { name: "shop.com" }),
+		],
+		[
+			"purchase",
+			(service: DomainsService) =>
+				service.preparePurchase(scope, "shop.com", projectId),
+		],
+	])("refuses %s on staging before any row, registrar, or Cloudflare call", async (_label, run) => {
+		Object.assign(env, { SITES_SLUG_SUFFIX: "-stg" });
+		const { cloudflare, provider, registration, repository, service } = setup();
+
+		const error = await run(service).catch((caught: unknown) => caught);
+
+		expect(error).toMatchObject({
+			response: { code: "CUSTOM_DOMAINS_PRODUCTION_ONLY" },
+			status: 403,
+		});
+		expect(repository.rows.size).toBe(0);
+		expect(registration.check).not.toHaveBeenCalled();
+		expect(provider.checkAvailability).not.toHaveBeenCalled();
+		expect(cloudflare.findOrCreateCustomHostname).not.toHaveBeenCalled();
 	});
 
 	it("returns retail USD prices only for safely purchasable domains", async () => {
@@ -950,6 +1040,95 @@ describe("DomainsService", () => {
 		expect(cloudflare.findOrCreateCustomHostname).toHaveBeenCalledOnce();
 		expect(zones.findZoneByName).not.toHaveBeenCalled();
 		expect(zones.createZone).not.toHaveBeenCalled();
+	});
+
+	it("refuses an external attach of a free owner before the registration check, the row, and the hostname", async () => {
+		const { cloudflare, dispatcher, registration, repository, service } = setup(
+			null,
+			false,
+		);
+
+		await expect(
+			service.attachExternal(scope, projectId, { name: "brand.com" }),
+		).rejects.toBeInstanceOf(CustomDomainPaidOwnerRequiredError);
+
+		expect(registration.check).not.toHaveBeenCalled();
+		expect(repository.rows.size).toBe(0);
+		expect(cloudflare.findOrCreateCustomHostname).not.toHaveBeenCalled();
+		expect(dispatcher.triggerConfiguration).not.toHaveBeenCalled();
+	});
+
+	it("re-links an own detached bought domain of a free owner on connect, keeps its row, and serves it", async () => {
+		const hook = {
+			onProjectDomainsChanged: vi.fn(async (_projectId: string) => undefined),
+		};
+		// A free owner: the paid-owner gate comes after the re-link, so the buyer keeps the domain.
+		const {
+			cloudflare,
+			dispatcher,
+			registration,
+			repository,
+			routing,
+			service,
+		} = setup(hook, false);
+		repository.serving = { engine: "v2_app", suspendedReasonCode: null };
+		const bought = repository.seed({
+			autoRenew: true,
+			cfCustomHostnameId: "cf_1",
+			dns: { apexConfigured: true, apexCustomHostnameId: "cf_apex_old" },
+			expiresAt: new Date("2027-06-01T00:00:00.000Z"),
+			name: "bought.com",
+			projectId: null,
+			providerDomainId: "bought.com",
+			source: "purchased",
+			status: "active",
+		});
+		cloudflare.status = "active";
+		// Detach deleted the apex hostname. The www hostname still exists.
+		cloudflare.getCustomHostnameStatus.mockImplementation(
+			async (id: string) => {
+				if (id === "cf_apex_old") {
+					throw new CustomHostnameMissingError();
+				}
+
+				return {
+					hostnameStatus: "active",
+					id,
+					requiredRecords: [],
+					sslStatus: "active",
+					status: "active",
+				};
+			},
+		);
+
+		const attached = await service.attachExternal(scope, projectId, {
+			name: "bought.com",
+		});
+
+		expect(attached).toMatchObject({
+			domain: { id: bought.id, source: "purchased", status: "active" },
+			requiredRecords: [],
+		});
+		expect(repository.rows.get(bought.id)).toMatchObject({
+			autoRenew: true,
+			dns: { apexConfigured: true, apexCustomHostnameId: "cf_apex_new" },
+			expiresAt: bought.expiresAt,
+			projectId,
+			providerDomainId: "bought.com",
+		});
+		expect(repository.rows.size).toBe(1);
+		expect(cloudflare.createApexCustomHostname).toHaveBeenCalledExactlyOnceWith(
+			"bought.com",
+		);
+		expect(cloudflare.findOrCreateCustomHostname).not.toHaveBeenCalled();
+		expect(registration.check).not.toHaveBeenCalled();
+		expect(dispatcher.triggerConfiguration).not.toHaveBeenCalled();
+		expect(routing.pointers).toEqual([
+			{ host: "bought.com", pointer: expect.objectContaining({ projectId }) },
+		]);
+		expect(hook.onProjectDomainsChanged).toHaveBeenCalledExactlyOnceWith(
+			projectId,
+		);
 	});
 
 	it("attaches BYO domains, reuses pending verification, and freshly restarts an active probe", async () => {
@@ -1373,6 +1552,65 @@ describe("DomainsService", () => {
 		);
 	});
 
+	it("creates a hostname that Cloudflare deleted again and restarts the stalled run", async () => {
+		const { cloudflare, dispatcher, repository, service } = setup();
+		const stalledAt = "2026-08-02T00:00:30.000Z";
+		const row = repository.seed({
+			cfCustomHostnameId: "cf_deleted",
+			dns: {
+				externalVerification: { attempts: 101, stalledAt },
+				records: [
+					{
+						name: "_cf-custom-hostname.www.deleted.com",
+						purpose: "ownership_or_ssl_validation",
+						type: "TXT",
+						value: "old-token",
+					},
+				],
+				triggerConfiguration: {
+					nextAttempt: 100,
+					nextProbeAt: null,
+					nonce: "manual:stable-restart",
+				},
+			},
+			name: "deleted.com",
+			projectId,
+			source: "external",
+			status: "configuring",
+		});
+		cloudflare.getCustomHostnameStatus.mockRejectedValueOnce(
+			new CustomHostnameMissingError(),
+		);
+		cloudflare.findOrCreateCustomHostname.mockResolvedValueOnce({
+			hostnameStatus: "pending",
+			id: "cf_new",
+			requiredRecords: [
+				{
+					name: "_cf-custom-hostname.www.deleted.com",
+					type: "TXT",
+					value: "new-token",
+				},
+			],
+			sslStatus: "pending_validation",
+			status: "pending",
+		});
+
+		const response = await service.verify(row.id, scope);
+
+		expect(cloudflare.findOrCreateCustomHostname).toHaveBeenCalledWith(
+			"deleted.com",
+		);
+		expect(repository.rows.get(row.id)?.cfCustomHostnameId).toBe("cf_new");
+		expect(response.requiredRecords?.map((record) => record.value)).toEqual([
+			"new-token",
+			"customers.wandit.app",
+		]);
+		expect(dispatcher.triggerConfiguration).toHaveBeenCalledWith({
+			domainId: row.id,
+			nonce: `manual-restart:${stalledAt}`,
+		});
+	});
+
 	it("keeps the stalled marker when the restart handoff fails", async () => {
 		const { dispatcher, repository, service } = setup();
 		const stalledAt = "2026-08-02T00:00:30.000Z";
@@ -1737,6 +1975,59 @@ describe("DomainsService", () => {
 		expect(logger.log).toHaveBeenCalledWith(
 			`Leaving Cloudflare zone zone_1 for detached domain ${row.id} in place`,
 		);
+	});
+
+	it("releases a deleted project: frees the live row, deletes the unverified attach, and keeps the hostnames of a running purchase", async () => {
+		const { cloudflare, repository, routing, service, zones } = setup();
+		const active = repository.seed({
+			cfCustomHostnameId: "cf_www_active",
+			dns: {
+				apexCustomHostnameId: "cf_apex_active",
+				records: [],
+				zoneId: "zone_active",
+			},
+			isPrimary: true,
+			name: "live-shop.com",
+			projectId,
+			provider: null,
+			source: "external",
+			status: "active",
+		});
+		const configuring = repository.seed({
+			cfCustomHostnameId: "cf_www_configuring",
+			name: "new-shop.com",
+			projectId,
+			provider: null,
+			source: "external",
+			status: "configuring",
+		});
+		// The domain-purchase task still needs this hostname to finish the paid order.
+		const purchasing = repository.seed({
+			cfCustomHostnameId: "cf_www_purchasing",
+			name: "bought-shop.com",
+			projectId,
+			providerDomainId: "bought-shop.com",
+			source: "purchased",
+			status: "configuring",
+		});
+
+		await service.releaseProjectDomains(projectId);
+
+		expect(routing.deleted).toEqual(["live-shop.com"]);
+		expect(cloudflare.deleteCustomHostname.mock.calls).toEqual([
+			["cf_www_active"],
+			["cf_apex_active"],
+			["cf_www_configuring"],
+		]);
+		expect(zones.deleteZone).not.toHaveBeenCalled();
+		// A deleted row makes the configuration run stop, so it cannot create the hostname again.
+		expect(repository.rows.has(configuring.id)).toBe(false);
+		for (const row of [active, purchasing]) {
+			expect(repository.rows.get(row.id)).toMatchObject({
+				isPrimary: false,
+				projectId: null,
+			});
+		}
 	});
 
 	it("transfer unlock returns the auth code without logging or storing it", async () => {

@@ -1,3 +1,8 @@
+/**
+ * Shared types, limits, and payload parsers of the domain fulfillment pipeline.
+ * The Trigger domain tasks, the runner, the steps, and the repository use them.
+ * The parsers check the Trigger payloads and the stored cursor at the boundary.
+ */
 import type {
 	DomainDns,
 	DomainStatus,
@@ -116,6 +121,7 @@ export type DomainApexDnsPatch = {
 	zoneStatus?: string | null;
 };
 
+/** One `domains` row as the fulfillment steps read it. DomainsRepository.getById gives the full row. */
 export type DomainFulfillmentRow = {
 	cfCustomHostnameId: string | null;
 	dns: unknown;
@@ -125,6 +131,8 @@ export type DomainFulfillmentRow = {
 	isPrimary: boolean;
 	name: string;
 	paymentOrderId: string | null;
+	/** Raw jsonb `domains.price_snapshot`, frozen at checkout. DomainRegistrationStep parses it with domainPriceSnapshotSchema. An absent value makes the step refuse. */
+	priceSnapshot?: unknown;
 	projectId: string | null;
 	provider: string | null;
 	providerDomainId: string | null;
@@ -170,10 +178,12 @@ export type DurableWait = {
 	until(input: { date: Date }): Promise<void>;
 };
 
+/** Outcome of one configuration run. `custom_domains_disabled`: staging failed the row (areCustomDomainsEnabled). */
 export type DomainConfigurationRunResult =
 	| {
 			processed: false;
 			reason:
+				| "custom_domains_disabled"
 				| "detached"
 				| "external_still_pending"
 				| "missing_cf_hostname"

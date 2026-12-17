@@ -12,7 +12,10 @@ import { join } from "node:path";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { ProjectScope } from "../../../projects/domain/project-scope";
+import {
+	type ProjectScope,
+	projectScopeFrom,
+} from "../../../projects/domain/project-scope";
 import type { SandboxReader } from "../../domain/ports/sandbox-provider";
 import type { ScopedAppProject } from "../../infrastructure/persistence/app-commits.repository";
 import { CodeService } from "./code.service";
@@ -21,11 +24,12 @@ import { CodeService } from "./code.service";
 // coreutils flags, so this spec runs on Linux only. CI runs on ubuntu-latest.
 const IS_LINUX = process.platform === "linux";
 
-const SCOPE: ProjectScope = { kind: "personal", userId: "user-1" };
+const SCOPE: ProjectScope = projectScopeFrom(undefined, "user-1");
 const PROJECT: ScopedAppProject = {
 	engine: "v2_app",
 	framework: "web-app",
 	id: "p-1",
+	name: "My app",
 	organizationId: null,
 	templateVersion: "web-app@1.0.0",
 	userId: "user-1",
@@ -89,9 +93,17 @@ describe.skipIf(!IS_LINUX)("CodeService scripts on a real worktree", () => {
 			"-m",
 			"init",
 		]);
+		// No stored commit, so CodeService reads the sandbox and never code.storage.
+		const noStore = () => Promise.reject(new Error("no stored commit"));
 		service = new CodeService(
-			{ findScopedProject: async () => PROJECT },
+			{ findBranch: async () => null, findScopedProject: async () => PROJECT },
 			{ findRunning: async () => localReader(worktree) },
+			{
+				downloadArchive: noStore,
+				listFilePaths: noStore,
+				readArchiveFiles: noStore,
+				readFile: noStore,
+			},
 		);
 	});
 
@@ -127,9 +139,14 @@ describe.skipIf(!IS_LINUX)("CodeService scripts on a real worktree", () => {
 	});
 
 	it("prefetches the small file and skips the large file and both symlinks", async () => {
-		const snapshot = await service.snapshot(SCOPE, "p-1");
+		const answer = await service.snapshot(SCOPE, "p-1", undefined);
+		if (answer.kind !== "snapshot") {
+			throw new Error(`expected a snapshot, got ${answer.kind}`);
+		}
 
-		expect(snapshot.branch).toBe("main");
-		expect(snapshot.files.map((file) => file.path)).toEqual(["src/app.tsx"]);
+		expect(answer.snapshot.branch).toBe("main");
+		expect(answer.snapshot.files.map((file) => file.path)).toEqual([
+			"src/app.tsx",
+		]);
 	});
 });

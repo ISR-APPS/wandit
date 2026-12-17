@@ -59,6 +59,14 @@
 			"Write(template_version)",
 			"Edit(native-modules.json)",
 			"Write(native-modules.json)",
+			"Edit(src/styles/theme.json)",
+			"Write(src/styles/theme.json)",
+			"Edit(src/styles/theme.ts)",
+			"Write(src/styles/theme.ts)",
+			"Edit(src/styles/theme-options.ts)",
+			"Write(src/styles/theme-options.ts)",
+			"Edit(src/styles/engine.css)",
+			"Write(src/styles/engine.css)",
 			"Bash(git push*)",
 			"Bash(git reset*)",
 			"Bash(git checkout*)",
@@ -74,13 +82,20 @@
 			"Bash(nc *)",
 			"Bash(ncat *)",
 			"Bash(docker *)",
-			"Bash(pnpm approve-builds*)"
+			"Bash(pnpm approve-builds*)",
+			"Bash(pnpm run build*)",
+			"Bash(pnpm build*)",
+			"Bash(vite build*)",
+			"Bash(pnpm exec vite build*)",
+			"Bash(npx vite build*)",
+			"Bash(pnpm run smoke*)",
+			"Bash(pnpm smoke*)"
 		]
 	},
 	"hooks": {
 		"PreToolUse": [
 			{
-				"matcher": "*",
+				"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit",
 				"hooks": [
 					{
 						"type": "command",

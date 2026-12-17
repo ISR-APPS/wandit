@@ -1,9 +1,8 @@
 /**
- * The migration host tools of the builder turn (WANDIT-186):
- * `apply_migration` for an additive migration, and
- * `apply_destructive_migration`, which the user approves first.
- * `BuilderHostToolRegistry` builds both per turn. Each runs the SQL through
- * `SupabaseManagementClient`, records it in `wandit.migrations`, writes the
+ * The `apply_migration` host tool of the builder turn (WANDIT-186).
+ * `BuilderHostToolRegistry` builds it per turn for additive schema changes.
+ * Destructive SQL is blocked at the host boundary; additive SQL runs through
+ * `SupabaseManagementClient`, records in `wandit.migrations`, writes the
  * migration file into the sandbox, and writes an audit row.
  */
 import { createHash } from "node:crypto";
@@ -45,9 +44,13 @@ const ledgerRowSchema = z.object({
 // Project-relative folder of the migration files; the turn commit takes them.
 const MIGRATIONS_DIR = "supabase/migrations";
 
+// Platform safeguard message returned when a migration includes destructive SQL.
+const DESTRUCTIVE_MIGRATION_BLOCKED_REASON =
+	"Destructive SQL (DROP TABLE, TRUNCATE, DELETE, DROP COLUMN) is blocked by platform safeguards. Retire unused tables or columns in app code instead, and tell the user they can remove data manually in the Database tab.";
+
 /**
  * `apply_migration`: applies an additive migration at once. A migration
- * that can destroy data answers `needs_approval` and runs nothing.
+ * that can destroy data fails with platform-safeguard guidance and runs nothing.
  */
 export function createApplyMigrationTool(
 	deps: BackendToolDeps,
@@ -62,14 +65,15 @@ export function createApplyMigrationTool(
 			"and add policies for every new table in the same migration. The same " +
 			"SQL twice is skipped. `name` uses a-z, 0-9, and _, starts with a " +
 			"letter, and has at most 64 characters. `name` is new for each " +
-			"migration: the ledger keeps one row per name. A statement that can " +
-			"destroy data (drop table or column, truncate, delete from, update, " +
-			"merge, a column type change, or a do, call, select, with, explain, or " +
-			"values statement) answers `needs_approval`: then call " +
-			"`apply_destructive_migration` with the same input. Never write " +
-			"migration files yourself. The whole migration runs in one " +
-			"transaction: the tool refuses begin, commit, rollback, and savepoint; " +
-			"do not use `concurrently`. Call `get_advisors` after each migration.",
+			"migration: the ledger keeps one row per name. Destructive SQL " +
+			"(DROP TABLE, DROP COLUMN, TRUNCATE, DELETE, UPDATE, MERGE, column " +
+			"type changes, or DO/CALL/SELECT/WITH/EXPLAIN/VALUES) is blocked by " +
+			"platform safeguards: retire unused tables or columns in app code " +
+			"instead, and tell the user they can remove data manually in the " +
+			"Database tab. Never write migration files yourself. The whole " +
+			"migration runs in one transaction: the tool refuses begin, commit, " +
+			"rollback, and savepoint; do not use `concurrently`. Call `get_advisors` " +
+			"after each migration.",
 		inputSchema: applyMigrationToolInputSchema,
 		execute: (input) =>
 			runBackendTool(
@@ -81,46 +85,16 @@ export function createApplyMigrationTool(
 					tool: "apply_migration",
 				},
 				async (active, migration): Promise<ApplyMigrationToolOutput> => {
-					// Product rule: the user approves each migration that can destroy
-					// data. The approval tool is separate: the harness asks per tool name.
+					// Product rule: destructive migrations are blocked permanently.
+					// Users delete tables or data manually in the Database tab.
 					if (isDestructiveMigration(migration.sql)) {
 						return {
-							status: "needs_approval",
-							tool: "apply_destructive_migration",
+							reason: DESTRUCTIVE_MIGRATION_BLOCKED_REASON,
+							status: "failed",
 						};
 					}
-					return applyMigration(deps, context, active, migration, false);
+					return applyMigration(deps, context, active, migration);
 				},
-			),
-	});
-}
-
-/**
- * `apply_destructive_migration`: the registry marks it `user-approval`, so
- * this body runs only after the user approves the call.
- */
-export function createApplyDestructiveMigrationTool(
-	deps: BackendToolDeps,
-	context: HostToolContext,
-): Tool<ApplyMigrationToolInput, ApplyMigrationToolOutput> {
-	return tool({
-		description:
-			"Apply ONE migration that can destroy data (drop, truncate, delete, a " +
-			"column type change). The user must approve the call first. Call it " +
-			"only after `apply_migration` answered `needs_approval`, with the same " +
-			"name and SQL.",
-		inputSchema: applyMigrationToolInputSchema,
-		execute: (input) =>
-			runBackendTool(
-				deps,
-				context,
-				{
-					input,
-					inputSchema: applyMigrationToolInputSchema,
-					tool: "apply_destructive_migration",
-				},
-				(active, migration) =>
-					applyMigration(deps, context, active, migration, true),
 			),
 	});
 }
@@ -130,7 +104,6 @@ async function applyMigration(
 	context: HostToolContext,
 	{ backend, backendId, client }: ActiveBackend,
 	{ name, sql }: ApplyMigrationToolInput,
-	destructive: boolean,
 ): Promise<ApplyMigrationToolOutput> {
 	// A `commit` inside the text would record the migration as applied while
 	// its tail can still fail. Refuse before any SQL runs.
@@ -175,7 +148,7 @@ async function applyMigration(
 	await deps.audit.insert({
 		action: "backend.migration_applied",
 		actorUserId: context.actorUserId,
-		metadata: { destructive, name, sha256 },
+		metadata: { destructive: false, name, sha256 },
 		organizationId: context.organizationId,
 		projectId: context.projectId,
 		targetId: backendId,

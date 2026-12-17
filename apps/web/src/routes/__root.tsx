@@ -1,3 +1,9 @@
+/**
+ * The root route of the web app: the page head, and the providers around every page.
+ * TanStack Router builds the route tree from this file. It wraps every route in
+ * React Query, i18n, theme, auth modal, workspace, and billing modal providers.
+ * It also mounts the capture components of the affiliate, UTM, and user referral links.
+ */
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
 	createRootRouteWithContext,
@@ -10,11 +16,16 @@ import { Toaster } from "@wandit/ui/components/sonner";
 
 import { ThemeProvider } from "@/components/theme-provider";
 import { AffiliateCapture } from "@/features/affiliates/lib/use-affiliate-capture";
-import { AuthModalProvider } from "@/features/auth";
+import { useGithubReturnToast } from "@/features/app-builder";
+import { AuthModalProvider, useSession } from "@/features/auth";
 import { BillingModalProvider } from "@/features/billing/components/billing-modal-provider";
 import { useConnectReturnToast } from "@/features/connectors/components/connect-return-toast";
 import { UtmCapture } from "@/features/story-links/lib/use-utm-capture";
-import { isChatwootConfigured } from "@/features/support";
+import {
+	readStoredInviteCode,
+	UserReferralCapture,
+	useCreditPhrase,
+} from "@/features/user-referrals";
 import { WorkspaceProvider } from "@/features/workspaces/lib/workspace-provider";
 import { AppI18nProvider, pageTitle, useI18n } from "@/lib/i18n";
 import { queryClient } from "@/lib/query-client";
@@ -55,14 +66,18 @@ function RootComponent() {
 					<RootProviders />
 				</AppI18nProvider>
 			</QueryClientProvider>
-			<TanStackRouterDevtools position="bottom-left" />
+			{/* Dev builds only. On the left it covers the cost line under the V2 chat composer. */}
+			<TanStackRouterDevtools position="bottom-right" />
 		</>
 	);
 }
 
 function RootProviders() {
 	const { dir } = useI18n();
+	const { data: session } = useSession();
+	const creditPhrase = useCreditPhrase();
 	useConnectReturnToast();
+	useGithubReturnToast();
 
 	return (
 		<ThemeProvider
@@ -72,24 +87,23 @@ function RootProviders() {
 			storageKey="wandit-theme"
 		>
 			<DirectionProvider dir={dir}>
-				<AuthModalProvider>
+				{/* The auth and user-referrals features cannot import each other without an import cycle.
+				    So this route gives the sign-in dialog the stored invite code and the credit phrase.
+				    It gives the capture component the user id. */}
+				<AuthModalProvider
+					readInviteCode={readStoredInviteCode}
+					creditPhrase={creditPhrase}
+				>
 					<WorkspaceProvider>
 						<BillingModalProvider>
 							<AffiliateCapture />
+							<UserReferralCapture userId={session?.user.id} />
 							<UtmCapture />
 							<Outlet />
 						</BillingModalProvider>
 					</WorkspaceProvider>
 				</AuthModalProvider>
-				{/* The live-chat launcher is fixed 64px + 20px from the bottom
-				    corner; lift toasts above it (Sonner does not mirror in RTL,
-				    so a bottom offset covers both directions). */}
-				<Toaster
-					richColors
-					dir={dir}
-					offset={isChatwootConfigured ? { bottom: 96 } : undefined}
-					mobileOffset={isChatwootConfigured ? { bottom: 96 } : undefined}
-				/>
+				<Toaster richColors dir={dir} />
 			</DirectionProvider>
 		</ThemeProvider>
 	);

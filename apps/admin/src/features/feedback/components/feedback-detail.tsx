@@ -1,3 +1,8 @@
+/**
+ * Detail pane for one user feedback report in the Admin feedback inbox.
+ * Rendered by `FeedbackPage` when an admin selects a feedback item.
+ * Links directly to the reported chat reply, Linear, PostHog replay, Sentry, and Langfuse.
+ */
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/ArrowSquareOut";
 import { BrowserIcon } from "@phosphor-icons/react/Browser";
 import { ChatCenteredDotsIcon } from "@phosphor-icons/react/ChatCenteredDots";
@@ -35,6 +40,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useAdminPermission } from "@/features/auth/lib/permissions";
+import {
+	langfuseTraceIdFromTurnId,
+	langfuseTraceUrl,
+	sentryEventUrl,
+} from "@/features/conversations";
 import {
 	FeedbackPriorityBadge,
 	FeedbackStatusBadge,
@@ -163,9 +173,16 @@ function FeedbackDetailHeader({
 								<Link
 									to="/chats/$chatId"
 									params={{ chatId: item.context.chatId }}
+									search={
+										item.context.messageId
+											? { messageId: item.context.messageId }
+											: {}
+									}
 								>
 									<ChatCenteredDotsIcon aria-hidden="true" />
-									Open conversation
+									{item.context.messageId
+										? "Open reported reply"
+										: "Open conversation"}
 								</Link>
 							</Button>
 						) : null}
@@ -356,9 +373,16 @@ function SubmissionContextSection({
 	const pathname = pathnameFromUrl(item.context.pageUrl);
 	const pageUrl = safeHttpUrl(item.context.pageUrl);
 	const replayUrl = safeHttpUrl(item.context.replayUrl);
+	const sentryUrl = sentryEventUrl(item.context.sentryEventId);
+	const traceUrl = langfuseTraceUrl(item.context.turnId);
+	const traceId = item.context.turnId
+		? langfuseTraceIdFromTurnId(item.context.turnId)
+		: null;
 	const hasSignals = Boolean(
 		item.context.locale ||
 			item.context.authSessionId ||
+			item.context.messageId ||
+			item.context.turnId ||
 			item.context.replayUrl ||
 			item.context.sentryEventId,
 	);
@@ -428,6 +452,26 @@ function SubmissionContextSection({
 									value={item.context.authSessionId}
 								/>
 							) : null}
+							{item.context.messageId ? (
+								<CopyableContextValue
+									label="Reported reply"
+									value={item.context.messageId}
+								/>
+							) : null}
+							{traceUrl ? (
+								<a
+									href={traceUrl}
+									target="_blank"
+									rel="noreferrer"
+									className="inline-flex items-center gap-1 text-primary hover:underline"
+								>
+									Langfuse trace
+									<ArrowSquareOutIcon aria-hidden="true" size={12} />
+								</a>
+							) : null}
+							{traceId ? (
+								<CopyableContextValue label="Langfuse trace" value={traceId} />
+							) : null}
 							{replayUrl ? (
 								<a
 									href={replayUrl}
@@ -443,10 +487,22 @@ function SubmissionContextSection({
 									{item.context.replayUrl}
 								</p>
 							) : null}
+							{sentryUrl ? (
+								<a
+									href={sentryUrl}
+									target="_blank"
+									rel="noreferrer"
+									className="inline-flex items-center gap-1 text-primary hover:underline"
+								>
+									Sentry event
+									<ArrowSquareOutIcon aria-hidden="true" size={12} />
+								</a>
+							) : null}
 							{item.context.sentryEventId ? (
-								<p className="truncate font-mono text-muted-foreground">
-									Sentry {item.context.sentryEventId}
-								</p>
+								<CopyableContextValue
+									label="Sentry"
+									value={item.context.sentryEventId}
+								/>
 							) : null}
 						</div>
 					) : (

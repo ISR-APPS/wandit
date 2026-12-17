@@ -1,12 +1,14 @@
 /**
- * The Copy action under an assistant message: it copies the final answer.
- * Rendered by chat-message.tsx. Copy writes to the clipboard through
- * lib/helpers.ts and confirms with a toast. The button gets its tooltip and
- * its accessible name from IconAction of the top bar.
+ * Footer icon actions under an assistant message: Copy and Report a problem.
+ * Rendered by chat-message.tsx in the reply footer. Copy writes to the clipboard
+ * through lib/helpers.ts and confirms with a toast; Report opens the reply bug modal.
+ * Each button gets its tooltip and accessible name from IconAction of the top bar.
  */
 
+import { BugIcon } from "@phosphor-icons/react/Bug";
 import { CopyIcon } from "@phosphor-icons/react/Copy";
 import { Button } from "@wandit/ui/components/button";
+import { cn } from "@wandit/ui/lib/utils";
 import { toast } from "sonner";
 
 import { useTranslation } from "@/lib/i18n";
@@ -20,8 +22,11 @@ export type MessageActionsProps = {
 };
 
 // Quieter and smaller than the bar buttons: the button sits under the prose and must not compete with it.
-const ACTION_BUTTON_CLASS =
-	"-my-1 -ms-1.5 size-7 self-start text-night/40 hover:bg-night/[0.05] hover:text-night dark:text-foreground/40 dark:hover:bg-white/[0.06] dark:hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]";
+const BASE_ACTION_BUTTON_CLASS =
+	"size-7 text-night/40 hover:bg-night/[0.05] hover:text-night dark:text-foreground/40 dark:hover:bg-white/[0.06] dark:hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]";
+
+// The negative start margin puts the Copy icon, not the 28 px button box, on the text edge of the reply.
+const COPY_ACTION_BUTTON_CLASS = cn("-ms-1.5", BASE_ACTION_BUTTON_CLASS);
 
 /** One quiet ghost Copy button with its tooltip. The label is also the accessible name. */
 export function MessageActions({ text }: MessageActionsProps) {
@@ -36,11 +41,38 @@ export function MessageActions({ text }: MessageActionsProps) {
 			<Button
 				variant="ghost"
 				size="icon-sm"
-				className={ACTION_BUTTON_CLASS}
+				className={COPY_ACTION_BUTTON_CLASS}
 				onClick={() => void copyText()}
 			>
 				<CopyIcon weight="bold" aria-hidden />
 			</Button>
 		</IconAction>
+	);
+}
+
+/** Props of the per-reply Report a problem icon button. */
+export type ReportProblemActionProps = {
+	/** Opens the report dialog scoped to this assistant message. */
+	onReport: () => void;
+};
+
+/** Quiet trailing ghost bug button under an assistant reply to report a problem. */
+export function ReportProblemAction({ onReport }: ReportProblemActionProps) {
+	const { t } = useTranslation();
+
+	return (
+		<span className="ms-auto">
+			<IconAction label={t("common.feedback.replyReport.open")}>
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon-sm"
+					className={cn("-me-1.5", BASE_ACTION_BUTTON_CLASS)}
+					onClick={onReport}
+				>
+					<BugIcon weight="bold" aria-hidden />
+				</Button>
+			</IconAction>
+		</span>
 	);
 }

@@ -151,6 +151,34 @@ describe("ArchiveTemplateInit", () => {
 			join(emptyDir, "web-app-1.0.0.tar.gz"),
 		);
 	});
+
+	it("installs the current template when the archive of an older pin is not shipped", async () => {
+		const provider = new FakeSandboxProvider();
+		for (const command of ["mkdir", "tar", "pnpm"]) {
+			provider.respondTo(command, OK);
+		}
+		for (const result of [FAIL, OK, OK, OK]) {
+			provider.respondTo("git", result);
+		}
+		const handle = await provider.getOrCreate("p1", CREATE_OPTIONS);
+		const dir = await mkdtemp(join(tmpdir(), "wandit-tpl-current-"));
+		await writeFile(join(dir, "web-app-1.1.0.tar.gz"), "current-archive");
+		await mkdir(join(dir, "web-app"));
+		await writeFile(
+			join(dir, "web-app", "template_version"),
+			"web-app@1.1.0\n2026-11-03\n",
+		);
+
+		await new ArchiveTemplateInit(dir).apply(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@1.0.0",
+		});
+
+		// The commit names the files on the disk, not the pin of the project.
+		expect(execLines(provider).at(-1)).toContain(
+			"init: template web-app@1.1.0",
+		);
+	});
 });
 
 // Packs `files` with the system tar, like templates/*/scripts/pack.mjs,
@@ -284,6 +312,7 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 		}
 		const callsBefore = provider.calls.length;
 		return {
+			dir,
 			handle,
 			init: new ArchiveTemplateInit(dir, logger),
 			/** Vendor calls after the setup, by method name. */
@@ -303,30 +332,30 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			framework: "web-app",
 			restored: OLD_VITE_CONFIG,
 			expected: CURRENT_VITE_CONFIG,
-			// The second read is `.claude/settings.json`, which this sandbox lacks.
-			calls: ["readFile", "writeFiles", "readFile"],
+			// The next reads are `.claude/settings.json`, `.claude/hooks/pre-tool-use.mjs`, and `README.md`.
+			calls: ["readFile", "writeFiles", "readFile", "readFile", "readFile"],
 		},
 		{
 			name: "keeps an old file that the agent changed",
 			framework: "web-app",
 			restored: `${OLD_VITE_CONFIG}// edited\n`,
 			expected: `${OLD_VITE_CONFIG}// edited\n`,
-			calls: ["readFile", "readFile"],
+			calls: ["readFile", "readFile", "readFile", "readFile"],
 		},
 		{
 			name: "keeps a missing file missing",
 			framework: "web-app",
 			restored: null,
 			expected: null,
-			calls: ["readFile", "readFile"],
+			calls: ["readFile", "readFile", "readFile", "readFile"],
 		},
 		{
 			name: "reads no Vite config in a mobile-app project",
 			framework: "mobile-app",
 			restored: OLD_VITE_CONFIG,
 			expected: OLD_VITE_CONFIG,
-			// Only `.claude/settings.json` is a mobile-app template file.
-			calls: ["readFile"],
+			// `.claude/settings.json`, `.claude/hooks/pre-tool-use.mjs`, and `README.md` apply to mobile-app.
+			calls: ["readFile", "readFile", "readFile"],
 		},
 	])("$name", async ({ framework, restored, expected, calls }) => {
 		const { init, handle, vendorCalls, viteConfig } = await setup(restored);
@@ -361,7 +390,29 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 		expect(await viteConfig()).toBe(OLD_VITE_CONFIG);
 	});
 
-	it("replaces the settings.json that lacks the git restore, stash, and clean denies", async () => {
+	it("keeps the old vite config of an older pin, because the current config needs a file the project lacks", async () => {
+		const { dir, init, handle, viteConfig } = await setup(OLD_VITE_CONFIG);
+		await mkdir(join(dir, "web-app"));
+		await writeFile(
+			join(dir, "web-app", "template_version"),
+			"web-app@1.0.0\n",
+		);
+
+		await init.replaceOldTemplateFiles(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@0.9.0",
+		});
+
+		expect(await viteConfig()).toBe(OLD_VITE_CONFIG);
+	});
+
+	it.each([
+		["the pin", "mobile-app-1.0.0.tar.gz"],
+		[
+			"the current version when the pin is not shipped",
+			"mobile-app-1.2.0.tar.gz",
+		],
+	])("replaces the settings.json that lacks the git restore, stash, and clean denies from the archive of %s", async (_case, archiveName) => {
 		const current = await readFile(
 			resolve(
 				dirname(fileURLToPath(import.meta.url)),
@@ -369,17 +420,44 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 			),
 			"utf8",
 		);
-		// The file of commit cca4e62c is the current file without these three lines.
-		const old = current.replace(
-			'\t\t\t"Bash(git restore*)",\n\t\t\t"Bash(git stash*)",\n\t\t\t"Bash(git clean*)",\n',
-			"",
+		const buildDenyBlock =
+			',\n\t\t\t"Bash(pnpm run build*)",\n\t\t\t"Bash(pnpm build*)",\n\t\t\t"Bash(vite build*)",\n\t\t\t"Bash(pnpm exec vite build*)",\n\t\t\t"Bash(npx vite build*)",\n\t\t\t"Bash(pnpm run smoke*)",\n\t\t\t"Bash(pnpm smoke*)"';
+		// The file of commit cca4e62c is the current file without these three lines,
+		// without the deny lines of the 4 theme files, without the build/smoke denies,
+		// and with matcher "*".
+		const old = [
+			"theme.json",
+			"theme.ts",
+			"theme-options.ts",
+			"engine.css",
+		].reduce(
+			(text, file) =>
+				text.replace(
+					`\t\t\t"Edit(src/styles/${file})",\n\t\t\t"Write(src/styles/${file})",\n`,
+					"",
+				),
+			current
+				.replace(
+					'\t\t\t"Bash(git restore*)",\n\t\t\t"Bash(git stash*)",\n\t\t\t"Bash(git clean*)",\n',
+					"",
+				)
+				.replace(buildDenyBlock, "")
+				.replace(
+					'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
+					'"matcher": "*"',
+				),
 		);
 		// An unchanged string makes the case pass with no replacement.
 		expect(old).not.toBe(current);
 		const dir = await mkdtemp(join(tmpdir(), "wandit-tpl-settings-"));
 		await writeFile(
-			join(dir, "mobile-app-1.0.0.tar.gz"),
+			join(dir, archiveName),
 			await pack({ ".claude/settings.json": current }, "202601010000"),
+		);
+		await mkdir(join(dir, "mobile-app"));
+		await writeFile(
+			join(dir, "mobile-app", "template_version"),
+			"mobile-app@1.2.0\n",
 		);
 		const provider = new FakeSandboxProvider();
 		const handle = await provider.getOrCreate("p1", {
@@ -397,6 +475,166 @@ describe("ArchiveTemplateInit.replaceOldTemplateFiles", () => {
 		const restored = await handle.readFile(settingsPath);
 		expect(restored === null ? null : new TextDecoder().decode(restored)).toBe(
 			current,
+		);
+	});
+
+	it("syncs settings.json with matcher '*' on existing projects", async () => {
+		const currentSettings = await readFile(
+			resolve(
+				dirname(fileURLToPath(import.meta.url)),
+				"../../../../../../../templates/web-app/.claude/settings.json",
+			),
+			"utf8",
+		);
+		const oldSettings = currentSettings
+			.replace(
+				',\n\t\t\t"Bash(pnpm run build*)",\n\t\t\t"Bash(pnpm build*)",\n\t\t\t"Bash(vite build*)",\n\t\t\t"Bash(pnpm exec vite build*)",\n\t\t\t"Bash(npx vite build*)",\n\t\t\t"Bash(pnpm run smoke*)",\n\t\t\t"Bash(pnpm smoke*)"',
+				"",
+			)
+			.replace(
+				'"matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit"',
+				'"matcher": "*"',
+			);
+		const currentHook = await readFile(
+			resolve(
+				dirname(fileURLToPath(import.meta.url)),
+				"../../../../../../../templates/web-app/.claude/hooks/pre-tool-use.mjs",
+			),
+			"utf8",
+		);
+		const dir = await mkdtemp(join(tmpdir(), "wandit-tpl-hooks-"));
+		await writeFile(
+			join(dir, "web-app-1.0.0.tar.gz"),
+			await pack(
+				{
+					".claude/hooks/pre-tool-use.mjs": currentHook,
+					".claude/settings.json": currentSettings,
+				},
+				"202601010000",
+			),
+		);
+		const provider = new FakeSandboxProvider();
+		const handle = await provider.getOrCreate("p1", CREATE_OPTIONS);
+		const settingsPath = `${FAKE_WORKSPACE_DIR}/.claude/settings.json`;
+		await handle.writeFiles([{ content: oldSettings, path: settingsPath }]);
+
+		await new ArchiveTemplateInit(dir).replaceOldTemplateFiles(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@1.0.0",
+		});
+
+		const restored = await handle.readFile(settingsPath);
+		expect(restored === null ? null : new TextDecoder().decode(restored)).toBe(
+			currentSettings,
+		);
+	});
+
+	it("replaces a legacy internal template README.md and keeps a custom README.md", async () => {
+		const repoRoot = resolve(
+			dirname(fileURLToPath(import.meta.url)),
+			"../../../../../../..",
+		);
+		// templates/web-app/README.md at commit 2426225b.
+		const legacyReadme = [
+			"# web-app template",
+			"",
+			"TanStack Start + Vite + Cloudflare Workers starter for generated wandit sites.",
+			"React 19, TanStack Router, Tailwind v4, shadcn-style UI, Supabase, i18n (en/fr/ar).",
+			"",
+			"## How the template reaches the sandbox",
+			"",
+			"1. `pnpm run pack` writes `web-app-<version>.tar.gz` next to this folder.",
+			"2. The sandbox init uploads the archive through the `writeFiles` interface.",
+			"3. The sandbox extracts it into `/vercel/sandbox/workspace`.",
+			"4. `pnpm install` runs inside the sandbox. The image pre-warms the pnpm store",
+			"   from `pnpm-lock.yaml`, so the install needs no registry.",
+			"",
+			"## Commands",
+			"",
+			"- `pnpm run dev` — dev server on `0.0.0.0:5173`, strict port.",
+			"- `pnpm run build` — production build for Cloudflare Workers.",
+			"- `pnpm run typecheck` — `tsc --noEmit`.",
+			"- `pnpm run lint` — `biome check --error-on-warnings .`",
+			"- `pnpm run smoke` — frozen install, typecheck, lint, build, output checks,",
+			"  and a 600 MB ceiling on the installed dev tree (the same tree the sandbox",
+			"  installs; workerd alone is about 146 MB of it).",
+			"- `pnpm run pack` — write the distributable archive.",
+			"",
+			"## Build output",
+			"",
+			"`pnpm run build` writes into `dist/`:",
+			"",
+			"- `dist/client/` — static assets and the prerendered HTML pages",
+			"  (`dist/client/assets/` holds hashed JS/CSS; `dist/client/index.html` is the",
+			"  prerendered landing page; `dist/client/login/` and `dist/client/app/` hold",
+			"  their prerendered shells).",
+			"- `dist/server/index.js` — the Worker entry bundle.",
+			"- `dist/server/wrangler.json` — the generated Wrangler config the deploy uses.",
+			"",
+			"One Worker serves the SSR routes and holds the static assets inside it.",
+			"Public routes (`/`, `/login`) prerender to full HTML at build time.",
+			"`/app` renders in the browser only (`ssr: false`); its prerendered file is a",
+			"shell that the client-side code fills on load.",
+			"",
+			"## Environment",
+			"",
+			"- `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` — injected at project creation.",
+			"  Missing values stop the app at start (D18).",
+			"- `WANDIT_PREVIEW_HOST` — set by the sandbox in dev. Used for",
+			"  `server.allowedHosts` and the HMR client host on port 443.",
+			"",
+			"## Skills",
+			"",
+			"`.claude/skills/` is generated by `apps/server/scripts/export-world-skills.ts`.",
+			"The sum of all world descriptions passed 8 KB, so the index is split into",
+			"three skills instead of one: `design-worlds-website`, `design-worlds-product`,",
+			"`design-worlds-cod`. Each world has its own `<id>/SKILL.md`, plus the six",
+			"`ads-*` playbooks. Re-run the export script to regenerate; it is idempotent.",
+			"",
+			"## Notes for the coding agent",
+			"",
+			"Read `CLAUDE.md` first. The deny rules live in `.claude/settings.json`;",
+			"`.claude/hooks/pre-tool-use.mjs` enforces them before every tool call.",
+			"",
+			"UNVERIFIED: the exact Claude Code permission-rule syntax in",
+			"`.claude/settings.json` (no `@anthropic-ai/claude-*` package was installed to",
+			"check against). The PreToolUse hook enforces the same list regardless, so the",
+			"guard works even if a rule string needs a different form.",
+			"",
+		].join("\n");
+		const currentReadme = await readFile(
+			resolve(repoRoot, "templates/web-app/README.md"),
+			"utf8",
+		);
+		const dir = await mkdtemp(join(tmpdir(), "wandit-tpl-readme-"));
+		await writeFile(
+			join(dir, "web-app-1.0.0.tar.gz"),
+			await pack({ "README.md": currentReadme }, "202601010000"),
+		);
+		const provider = new FakeSandboxProvider();
+		const handle = await provider.getOrCreate("p1", CREATE_OPTIONS);
+		const readmePath = `${FAKE_WORKSPACE_DIR}/README.md`;
+		await handle.writeFiles([{ content: legacyReadme, path: readmePath }]);
+
+		await new ArchiveTemplateInit(dir).replaceOldTemplateFiles(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@1.0.0",
+		});
+
+		const upgraded = await handle.readFile(readmePath);
+		expect(upgraded === null ? null : new TextDecoder().decode(upgraded)).toBe(
+			currentReadme,
+		);
+
+		const customReadme = "# My custom app\n";
+		await handle.writeFiles([{ content: customReadme, path: readmePath }]);
+		await new ArchiveTemplateInit(dir).replaceOldTemplateFiles(handle, {
+			framework: "web-app",
+			templateVersion: "web-app@1.0.0",
+		});
+		const kept = await handle.readFile(readmePath);
+		expect(kept === null ? null : new TextDecoder().decode(kept)).toBe(
+			customReadme,
 		);
 	});
 });

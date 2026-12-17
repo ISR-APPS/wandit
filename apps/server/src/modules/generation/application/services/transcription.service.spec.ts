@@ -219,8 +219,8 @@ describe("TranscriptionService", () => {
 	});
 
 	it("settles under the reservation snapshot anchor, not the live config", async () => {
-		// Reviewer scenario: the hold was reserved while AI_USD_PER_CREDIT was
-		// 0.028 (snapshot 28_000); the config flipped to 0.04 before completion.
+		// Reviewer scenario: the hold was reserved at an anchor of 28_000;
+		// the live service anchor changed to 32_000 before completion.
 		const { metering, service } = setup();
 		metering.usdMicrosPerCredit = 32_000;
 		metering.reserveWithReplay.mockResolvedValueOnce({
@@ -755,6 +755,7 @@ function usageEvent(
 		model: "openai/test-transcription",
 		operation: "transcription",
 		parentEventId: null,
+		pricingSnapshot: { usdMicrosPerCredit: 32_000 },
 		provider: null,
 		rawUsage,
 		reservedCredits: 100,

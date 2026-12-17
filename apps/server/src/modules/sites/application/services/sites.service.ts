@@ -39,6 +39,8 @@ import {
 	putPageHtml,
 	r2ObjectExists,
 } from "../../../../infrastructure/storage/r2";
+import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence/paid-owner.repository";
+import { ownerFromIds } from "../../../credits/domain/credit-owner";
 import { DomainRoutingService } from "../../../domains/infrastructure/cloudflare/domain-routing.service";
 import {
 	buildLeadsCaptureUrl,
@@ -68,7 +70,7 @@ import {
 	assertNoEditorArtifacts,
 	injectPixels,
 } from "../../domain/pixel-injector";
-import { pickFreeSlug } from "../../domain/slugify";
+import { pickFreeSlug, slugForRequest } from "../../domain/slugify";
 import {
 	type DeploymentRow,
 	DeploymentsRepository,
@@ -99,6 +101,9 @@ export class SitesService {
 		private readonly domainRoutingService: DomainRoutingService,
 		@Inject(AnalyticsService)
 		private readonly analyticsService: AnalyticsService,
+		/** Decides if the project's payer is a paid owner; only a paid owner can hide the badge. */
+		@Inject(PaidOwnerRepository)
+		private readonly paidOwners: Pick<PaidOwnerRepository, "isPaidOwner">,
 	) {}
 
 	async current(
@@ -129,12 +134,16 @@ export class SitesService {
 	): Promise<SlugAvailabilityResponse> {
 		await this.deploymentsRepository.getAccessibleProject(scope, projectId);
 
-		if (isReservedSlug(slug)) {
+		// Check the slug that a publish would really use (staging adds "-stg").
+		const publishSlug = slugForRequest(slug, env.SITES_SLUG_SUFFIX);
+
+		// Production refuses a "-stg" slug: the staging route catches that host.
+		if (publishSlug === null || isReservedSlug(slug)) {
 			return { available: false, reason: "reserved", slug };
 		}
 
 		const taken = await this.deploymentsRepository.isSlugTakenByOther(
-			slug,
+			publishSlug,
 			projectId,
 		);
 
@@ -162,7 +171,7 @@ export class SitesService {
 			requestedSlug: body.slug,
 			versionId: version.id,
 		});
-		this.analyticsService.capture(scope.userId, "site_published", {
+		this.analyticsService.capture(scope.actorUserId, "site_published", {
 			projectId: project.id,
 		});
 
@@ -327,12 +336,16 @@ export class SitesService {
 				deploymentId: pending.id,
 			});
 
+			// Product rule (pricing v8 section 6): the hide toggle counts only for a
+			// paid owner. The paid-owner read runs only when the toggle is on.
+			const hideBadge =
+				input.project.hideWanditBadge &&
+				(await this.paidOwners.isPaidOwner(
+					ownerFromIds(input.project.userId, input.project.organizationId),
+				));
 			// Restamp recognized canonical blocks from current project state; an
-			// unrecognized carrier leaves this injector's input untouched. The hide
-			// toggle only counts for an entitled owner.
-			const published = injectWanditBadge(withRuntime, {
-				hide: input.project.hideWanditBadge && input.project.ownerIsEntitled,
-			});
+			// unrecognized carrier leaves this injector's input untouched.
+			const published = injectWanditBadge(withRuntime, { hide: hideBadge });
 
 			assertNoEditorArtifacts(published);
 
@@ -482,26 +495,39 @@ export class SitesService {
 	): Promise<string> {
 		// Explicit choice > current live slug > generated from the name.
 		if (requestedSlug) {
-			this.assertSlugUsable(requestedSlug, project.id, { strict: true });
+			// Staging adds "-stg". Production refuses a "-stg" slug: the staging route would catch it.
+			const slug = slugForRequest(requestedSlug, env.SITES_SLUG_SUFFIX);
 
-			if (
-				await this.deploymentsRepository.isSlugTakenByOther(
-					requestedSlug,
-					project.id,
-				)
-			) {
-				throw new SlugTakenError(requestedSlug);
+			// The reserved list holds names without "-stg", so check the slug the user typed.
+			if (slug === null || isReservedSlug(requestedSlug)) {
+				throw new SlugReservedError(requestedSlug);
 			}
 
-			return requestedSlug;
+			this.assertSlugUsable(slug, project.id, { strict: true });
+
+			if (
+				await this.deploymentsRepository.isSlugTakenByOther(slug, project.id)
+			) {
+				throw new SlugTakenError(slug);
+			}
+
+			return slug;
 		}
 
-		if (liveSlug) {
+		// A staging site that went live before the "-stg" rule gets a new slug once.
+		// The pipeline then deletes the pointer of the old slug.
+		if (
+			liveSlug &&
+			slugForRequest(liveSlug, env.SITES_SLUG_SUFFIX) === liveSlug
+		) {
 			return liveSlug;
 		}
 
-		return pickFreeSlug(project.name, (candidate) =>
-			this.deploymentsRepository.isSlugTakenByOther(candidate, project.id),
+		return pickFreeSlug(
+			project.name,
+			(candidate) =>
+				this.deploymentsRepository.isSlugTakenByOther(candidate, project.id),
+			env.SITES_SLUG_SUFFIX,
 		);
 	}
 

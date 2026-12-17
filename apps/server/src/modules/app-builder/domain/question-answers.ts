@@ -3,7 +3,8 @@
  * agent reads. builder-turn.runtime.ts calls it when a turn continues a
  * paused one: the `ask_user` and `present_plan` tool results, the built-in
  * `askUserQuestions` result, the text a fresh session or a mode switch gets
- * instead, and the sandbox path of an answer file. Pure functions, no I/O.
+ * instead, and the sandbox path of an answer file or a composer attachment.
+ * Pure functions, no I/O.
  */
 import type {
 	AskUserHostToolOutput,
@@ -21,6 +22,22 @@ import {
 } from "./plan-mode";
 import type { HarnessQuestionResult } from "./ports/builder-harness";
 
+// The tags that user text must not open or close. It also matches a space,
+// a "-", or a "_" between the words, and any letter case.
+const RESERVED_TAG_PATTERN =
+	/<(\s*\/?\s*(?:user[\s_-]*message|system[\s_-]*reminder))/giu;
+
+/**
+ * The text with "<" changed to "&lt;" in each <user_message> or
+ * <system-reminder> tag. The turn prompt puts the user words in these tags,
+ * so user text must not close one or fake a harness reminder.
+ * Callers: the fallback answer lines here, and the prompt and the chat
+ * recap in builder-turn.runtime.ts.
+ */
+export function escapeReservedTags(text: string): string {
+	return text.replace(RESERVED_TAG_PATTERN, "&lt;$1");
+}
+
 /** One paused question card, as the resume envelope stores it. */
 export type QuestionInteraction = Extract<
 	HarnessPendingInteraction,
@@ -29,6 +46,12 @@ export type QuestionInteraction = Extract<
 
 /** One paused `present_plan` card, as the resume envelope stores it. */
 type PlanInteraction = Extract<HarnessPendingInteraction, { kind: "plan" }>;
+
+/** One paused `request_secret` card, as the resume envelope stores it. */
+export type SecretRequestInteraction = Extract<
+	HarnessPendingInteraction,
+	{ kind: "secret_request" }
+>;
 
 /** One answer of the `ask_user` tool result: one question of the call. */
 type AskUserAnswer = AskUserHostToolOutput["answers"][number];
@@ -228,19 +251,29 @@ export function builtinQuestionResultOf(
 	};
 }
 
-/** One readable line for one answer; a fresh session reads it as text. */
+/** One readable line for one answer, with the host note after it; a fresh session reads it as text. */
 function answerLineOf(answer: AskUserAnswer): string {
+	const line = userAnswerLineOf(answer);
+	return answer.hostNote === undefined ? line : `${line}\n${answer.hostNote}`;
+}
+
+/**
+ * The answer of the user alone, as one line. JSON quotes the free text, so
+ * a newline in it cannot fake a host note or another answer line. The line
+ * is outside the <user_message> tags, so the escape stops a fake tag.
+ */
+function userAnswerLineOf(answer: AskUserAnswer): string {
 	if (answer.action === "delegated") {
 		return `Answer to your question "${answer.question}": the user lets you decide.`;
 	}
 	if (answer.action === "dismissed") {
 		return answer.text === ""
 			? `Answer to your question "${answer.question}": skipped.`
-			: `Answer to your question "${answer.question}": skipped, then wrote: ${answer.text}`;
+			: `Answer to your question "${answer.question}": skipped, then wrote: ${JSON.stringify(escapeReservedTags(answer.text))}`;
 	}
 	const parts = [
 		answer.selected.map((option) => option.label).join(", "),
-		answer.text,
+		answer.text === "" ? "" : JSON.stringify(escapeReservedTags(answer.text)),
 		answer.files.map((file) => file.path ?? file.url).join(", "),
 	].filter((part) => part !== "");
 	return `Answer to your question "${answer.question}": ${parts.join("; ")}`;
@@ -276,6 +309,21 @@ export function fallbackPromptOf(input: {
 				return result?.tool === "present_plan"
 					? [planFeedbackPromptOf(interaction.plan, result.output.feedback)]
 					: [];
+			}
+			if (interaction.kind === "secret_request") {
+				const result = input.results.find(
+					(candidate) => candidate.toolCallId === interaction.toolCallId,
+				);
+				if (result?.tool !== "request_secret") {
+					return [];
+				}
+				return result.output.secrets.map((secret) =>
+					secret.status === "saved"
+						? secret.synced
+							? `Secret ${secret.name}: encrypted, saved, and synced to Edge Functions.`
+							: `Secret ${secret.name}: encrypted and saved in project secrets. Call set_secret to sync it to Edge Functions.`
+						: `Secret ${secret.name}: skipped by the user.`,
+				);
 			}
 			if (interaction.tool === "askUserQuestions") {
 				const question = interaction.questions[0];
@@ -340,16 +388,20 @@ export function modeSwitchPromptOf(input: {
 }
 
 /**
- * The project-relative copy path of one Wandit upload URL, or null when the
+ * The copy path of one Wandit upload URL in `folder`, or null when the
  * URL does not end in `<uuid>/<sanitized file name>`. The uuid prefix keeps
- * two uploads with the same file name apart.
+ * two uploads with the same file name apart. Answer files use the
+ * project-relative default; composer attachments pass an absolute /tmp folder.
  */
-export function uploadCopyPath(url: string): string | null {
+export function uploadCopyPath(
+	url: string,
+	folder = "public/uploads",
+): string | null {
 	const segments = new URL(url).pathname.split("/").filter(Boolean);
 	const filename = segments.at(-1);
 	const uuid = segments.at(-2);
 	// Security check: only the sanitized upload name reaches the sandbox
-	// path, so a crafted URL cannot write outside public/uploads/.
+	// path, so a crafted URL cannot write outside `folder`.
 	if (
 		filename === undefined ||
 		uuid === undefined ||
@@ -358,5 +410,5 @@ export function uploadCopyPath(url: string): string | null {
 	) {
 		return null;
 	}
-	return `public/uploads/${uuid.slice(0, 8)}-${filename}`;
+	return `${folder}/${uuid.slice(0, 8)}-${filename}`;
 }

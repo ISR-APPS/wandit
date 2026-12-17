@@ -36,12 +36,14 @@ export function RequestTray({
 }: RequestTrayProps) {
 	const { t } = useTranslation();
 
+	// The ground is the sheet color of the composer card, so the tray does not look like a second panel.
+	// The scroll fades of tray-bodies.tsx start in the same color.
 	return (
-		<div className="border-night/[0.07] border-b bg-secondary px-4 pt-3 pb-3.5 dark:border-white/[0.07]">
+		<div className="border-b bg-card px-3.5 py-3">
 			<div className="flex items-center gap-2">
 				<span
 					aria-hidden
-					className="grid size-6 shrink-0 place-items-center rounded-full bg-spark/[0.2] text-spark-deep dark:bg-spark/[0.16] dark:text-spark"
+					className="grid size-6 shrink-0 place-items-center rounded-md bg-ember/10 text-ember-text"
 				>
 					{state.badge === "media" ? (
 						<ImageIcon weight="duotone" className="size-3.5" />
@@ -54,7 +56,7 @@ export function RequestTray({
 				</span>
 				<div className="ms-auto flex shrink-0 items-center gap-1.5">
 					{state.step !== null ? (
-						<span className="font-grotesk text-[12px] text-night/45 tabular-nums dark:text-foreground/45">
+						<span className="text-muted-foreground text-xs tabular-nums">
 							{t("appBuilder.chat.tray.step", {
 								current: state.step.current,
 								total: state.step.total,
@@ -64,7 +66,7 @@ export function RequestTray({
 					<button
 						type="button"
 						onClick={onDelegate}
-						className="flex h-7 items-center rounded-full border border-night/[0.12] px-3 font-grotesk font-medium text-[12px] text-night/70 outline-none transition-colors duration-150 hover:bg-night/[0.05] hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 dark:border-white/[0.12] dark:text-foreground/70 dark:hover:bg-white/[0.06] dark:hover:text-foreground"
+						className="flex h-8 items-center rounded-xl border border-input bg-card px-2.5 font-medium text-[13px] text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
 					>
 						{t("appBuilder.chat.tray.decideForMe")}
 					</button>
@@ -72,7 +74,7 @@ export function RequestTray({
 						<button
 							type="button"
 							onClick={onDismiss}
-							className="grid size-7 place-items-center rounded-full text-night/45 outline-none transition-colors duration-150 hover:bg-night/[0.06] hover:text-night focus-visible:ring-2 focus-visible:ring-ember/30 dark:text-foreground/45 dark:hover:bg-white/[0.08] dark:hover:text-foreground"
+							className="grid size-8 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 						>
 							<XIcon weight="bold" className="size-3.5" aria-hidden />
 						</button>

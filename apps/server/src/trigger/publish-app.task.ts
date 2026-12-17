@@ -15,6 +15,7 @@ import { Sentry } from "@wandit/observability/node";
 import { z } from "zod";
 
 import {
+	deleteObject,
 	getObjectBytes,
 	isR2Configured,
 	putSiteFile,
@@ -43,6 +44,9 @@ import {
 	supabaseWorkerClientFromEnv,
 } from "../modules/app-builder/infrastructure/supabase/supabase-management.client";
 import { TriggerSyncBackendAuthUrlsTaskStarter } from "../modules/app-builder/infrastructure/trigger/trigger-sync-backend-auth-urls-task-starter";
+import { CreditsService } from "../modules/credits/application/services/credits.service";
+import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { ZeroCreditPauseDispatcher } from "../modules/credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { DomainRoutingService } from "../modules/domains/infrastructure/cloudflare/domain-routing.service";
 import { DomainsRepository } from "../modules/domains/infrastructure/persistence/domains.repository";
 import { ProjectsRepository } from "../modules/projects/infrastructure/persistence/projects.repository";
@@ -58,7 +62,7 @@ const publishAppPayloadSchema = z.object({
 	projectId: uuidSchema,
 });
 
-/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote. */
+/** One publish attempt per `app_builds` row: build, store, gate, upload, point, promote, prune. */
 export const publishAppTask = schemaTask({
 	id: "publish-app",
 	// 1 vCPU and 2 GB: the run holds the whole build output in memory twice
@@ -145,6 +149,9 @@ function composeDeps(
 			? routing
 			: env.ALLOW_PUBLISH_WITHOUT_KV
 				? {
+						deleteHostPointer: async (host) => {
+							logger.warn("KV is not configured; no pointer delete", { host });
+						},
 						putHostPointer: async (host) => {
 							logger.warn("KV is not configured; no pointer write", { host });
 						},
@@ -171,12 +178,17 @@ function composeDeps(
 			env,
 		),
 		sitesDomain: env.SITES_DOMAIN,
+		sitesSlugSuffix: env.SITES_SLUG_SUFFIX,
 		storage: isR2Configured()
 			? {
+					delete: deleteObject,
 					get: getObjectBytes,
 					put: (key, bytes) => putSiteFile(key, bytes, "application/gzip"),
 				}
 			: null,
 		workers: workersForPlatformsClientFromEnv(env, Sentry.logger),
+		zeroCreditPause: new ZeroCreditPauseDispatcher(
+			new CreditsService(new CreditsRepository(db)),
+		),
 	};
 }

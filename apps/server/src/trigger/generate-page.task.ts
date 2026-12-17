@@ -13,11 +13,10 @@
  */
 // FIRST import on purpose: raises the process-wide fetch idle timeouts
 // before any AI/storage SDK can issue a request.
-import type { MeteringSubject } from "../modules/credits/domain/credit-owner";
 import "./undici-timeouts";
 
 import { logger, metadata, task } from "@trigger.dev/sdk";
-import { productSkuSchema } from "@wandit/contracts";
+import { modelForPool, productSkuSchema } from "@wandit/contracts";
 import { and, createDb, desc, eq, gt, inArray } from "@wandit/db";
 import { artifacts, versions } from "@wandit/db/schema/artifacts";
 import { pageGenerationAttempts } from "@wandit/db/schema/page-attempts";
@@ -51,11 +50,17 @@ import {
 } from "../modules/ai-chat/agent/site-builder/site-builder-agent";
 import { captureAiError } from "../modules/ai-errors/domain";
 import { llmProviderForTask } from "../modules/ai-provider/domain/llm-provider";
+import { PaidOwnerRepository } from "../modules/billing/infrastructure/persistence/paid-owner.repository";
+import { subjectPayer } from "../modules/credits/domain/credit-owner";
 import { LifecycleEventsService } from "../modules/lifecycle-events/application/services/lifecycle-events.service";
 import { LifecycleEventsRepository } from "../modules/lifecycle-events/infrastructure/persistence/lifecycle-events.repository";
 import type { AiUsageEvent } from "../modules/metering/domain/metering";
 import { OPERATION_REGISTRY } from "../modules/metering/domain/operation-registry";
 import { TaggedBuildError } from "../modules/pages/domain/build-failure";
+import {
+	meteringSubjectFrom,
+	systemProjectScope,
+} from "../modules/projects/domain/project-scope";
 import { appendProjectBrandAsset } from "./generate-page-brand";
 import {
 	classifyPageTaskFailure,
@@ -65,9 +70,14 @@ import { enqueuePageGenerationLifecycleEvent } from "./generate-page-lifecycle";
 import {
 	closeBuilderMetering,
 	flushPageBuildGenerationsForSettlement,
+	pageBuildCreditStopError,
+	reportPageBuildSpend,
 } from "./generate-page-metering";
 import { triggerAnalytics } from "./init";
-import { createTriggerMetering } from "./metering.runtime";
+import {
+	createTriggerMetering,
+	createTriggerModelPricing,
+} from "./metering.runtime";
 
 // The queue tool snapshots exactly this shape. Non-strict on purpose: rows
 // queued by the retired art-director pipeline carry extra fields (art prompts,
@@ -88,6 +98,10 @@ const attemptSpecSchema = z.object({
 	reasoningEffort: z
 		.enum(["auto", "minimal", "low", "medium", "high", "xhigh"])
 		.optional(),
+	// Set at queue time for a payer with no top-up of 10 USD or more; absent on
+	// older rows. True turns off the fallback chain, which holds premium models.
+	// The run also reads the paid-owner rule again, so a missing flag opens nothing.
+	standardModelsOnly: z.boolean().optional(),
 	title: z.string().min(1),
 });
 
@@ -109,6 +123,7 @@ export const generatePageTask = task({
 	// Chromium for the screenshot passes plus the builder's in-memory file
 	// map do not fit the 0.5 GB small-1x default: real builds died mid-run
 	// with TASK_PROCESS_OOM_KILLED. 2 GB / 1 vCPU holds both with headroom.
+	// LIMIT: the platform pays the Trigger.dev machine time of a build, about $0.026 for 5 minutes. page_build bills tokens only. Upgrade: add the run cost from usage.getCurrent() to the settle after the founder ruling.
 	machine: "medium-1x",
 	// One Builder tool loop with the per-kind screenshot review passes
 	// (website 2, COD 4); typically a few minutes. The generous ceiling is a
@@ -154,14 +169,17 @@ export const generatePageTask = task({
 			}
 
 			// The PROJECT's owner entity pays for page builds. The recorded actor
-			// is the queueing member when the payload carries one (org builds),
-			// falling back to the project creator for pre-teams payloads.
-			const { attempt, organizationId, userId } = loaded;
-			const subject: MeteringSubject = {
-				actorUserId: payload.actorUserId ?? userId,
-				organizationId,
-				...(payload.actorIsLimitExempt ? { actorIsLimitExempt: true } : {}),
-			};
+			// is the queueing member when the payload carries one, falling back
+			// to the project creator for pre-teams payloads. A member of another
+			// user's personal workspace spends the owner's pool (`projects.user_id`).
+			const { attempt, userId } = loaded;
+			const subject = meteringSubjectFrom(
+				systemProjectScope(
+					loaded,
+					payload.actorUserId ?? userId,
+					payload.actorIsLimitExempt === true,
+				),
+			);
 
 			if (attempt.status === "succeeded") {
 				logger.info(
@@ -214,6 +232,16 @@ export const generatePageTask = task({
 				env.GENERATION_BILLING_MODE === "off"
 					? null
 					: createTriggerMetering(db);
+			// The live spend report after each step prices the steps from the model catalog.
+			const modelPricing = meteringService
+				? createTriggerModelPricing(db)
+				: null;
+			// The AI SDK swallows onStepEnd errors, so the credit stop ends the build through an abort signal.
+			// The fallback loop treats this abort as final, so no other model starts.
+			const creditStop = new AbortController();
+			// The reason of the credit stop. The failure path stores it in place of the abort error.
+			let creditStopError: Error | null = null;
+			const buildSignal = AbortSignal.any([signal, creditStop.signal]);
 			let usageEvent: AiUsageEvent | null = null;
 			const meteredSteps: SiteBuildMeteringStep[] = [];
 			let meteringClosed = false;
@@ -310,12 +338,20 @@ export const generatePageTask = task({
 			let lastBuilderModel = attempt.model;
 
 			try {
+				// Product rule (founder, 2026-11-22): a pool with no top-up of 10 USD or more runs only the standard models.
+				// The run decides again: a retry reuses the queued row, and a full refund ends the paid state.
+				const isPaidOwner = await new PaidOwnerRepository(db).isPaidOwner(
+					subjectPayer(subject),
+				);
+				const builderModel = modelForPool(attempt.model, isPaidOwner);
+				lastBuilderModel = builderModel;
+
 				if (meteringService) {
 					usageEvent = await meteringService.reserve("page_build", subject, {
 						attemptRef: attempt.id,
 						credits: OPERATION_REGISTRY.page_build.reserveFloorCredits,
 						idempotencyKey: `page-build:${attempt.id}:${ctx.run.id}`,
-						model: attempt.model,
+						model: builderModel,
 						parentEventId: payload.parentEventId,
 					});
 				}
@@ -335,7 +371,7 @@ export const generatePageTask = task({
 
 				logger.info(
 					`🚀 Build starting — page "${spec.title}", attempt ${attempt.id}, ` +
-						`Builder ${attempt.model}` +
+						`Builder ${builderModel}` +
 						(spec.imageModel
 							? `, image model ${spec.imageModel}`
 							: ", image model from worker env (legacy attempt)"),
@@ -381,15 +417,47 @@ export const generatePageTask = task({
 						: null;
 				const activeGenerationCaptureBuffer = generationCaptureBuffer;
 
+				// LIMIT: the pool is read after each step, so a build can cross it by one step. Upgrade: maxOutputTokens from the remaining budget.
+				const stopWhenOutOfCredits = async (): Promise<void> => {
+					// Billing off opens no hold, so no live spend exists to report.
+					if (!meteringService || !modelPricing || !usageEventId) {
+						return;
+					}
+
+					try {
+						const { budget, liveSpendCredits } = await reportPageBuildSpend(
+							{ metering: meteringService, pricing: modelPricing },
+							usageEventId,
+							meteredSteps,
+						);
+						const stopError = pageBuildCreditStopError(
+							budget,
+							liveSpendCredits,
+						);
+
+						if (stopError !== null) {
+							creditStopError = stopError;
+							creditStop.abort();
+						}
+					} catch (error) {
+						// A failed read does not stop the build. The next step reads the budget again.
+						logger.error(
+							`Live spend report failed for attempt ${attempt.id}: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+				};
+
 				// The build brain: a tool-loop agent writing into a virtual FS.
 				// It validates its own output (index.html present, complete,
 				// non-trivial) and throws human-readable errors on failure.
 				const result = await runSiteBuildWithFallback({
-					abortSignal: signal,
+					abortSignal: buildSignal,
 					brief,
 					classifyFailure: (error, model) =>
 						classifyPageTaskFailure(error, { model, route }),
-					model: attempt.model,
+					// The fallback chain holds premium models.
+					isFallbackAllowed: isPaidOwner && spec.standardModelsOnly !== true,
+					model: builderModel,
 					nextAssetNamespace: () => `${attempt.id}-${crypto.randomUUID()}`,
 					onEvent: (event) => {
 						// A failed model can leave a stale review shot. The fallback starts without a publishable page.
@@ -428,7 +496,7 @@ export const generatePageTask = task({
 						lastBuilderModel = run.model;
 
 						return runSiteBuild({
-							abortSignal: signal,
+							abortSignal: buildSignal,
 							attemptId: run.assetNamespace,
 							brief: run.brief,
 							...(spec.imageEditModel
@@ -456,10 +524,15 @@ export const generatePageTask = task({
 										},
 										onStepEnd: async (step: SiteBuildMeteringStep) => {
 											meteredSteps.push(step);
-											await activeGenerationCaptureBuffer.capture({
-												providerMetadata: step.providerMetadata,
-												stepUsage: step.usage,
-											});
+											// A failed capture must not skip the credit stop. The capture error still reaches the SDK.
+											try {
+												await activeGenerationCaptureBuffer.capture({
+													providerMetadata: step.providerMetadata,
+													stepUsage: step.usage,
+												});
+											} finally {
+												await stopWhenOutOfCredits();
+											}
 										},
 										usageEventId,
 									}
@@ -477,6 +550,15 @@ export const generatePageTask = task({
 				// Multiple runs mean the shipped version used automatic fallback.
 				if (result.runs.length > 1) {
 					logger.info(`Builder fallback chain: ${JSON.stringify(result.runs)}`);
+				}
+
+				// The build returned a page that passed validation after the credit stop. The payer pays for its steps, so the page publishes.
+				// A later upload or version failure then keeps its own error, not the stop reason.
+				if (creditStop.signal.aborted) {
+					logger.warn(
+						"The credit stop ended the build early; the valid page publishes",
+					);
+					creditStopError = null;
 				}
 
 				// AI SDK swallows onStepEnd errors. Flush every exact metadata/usage
@@ -720,6 +802,9 @@ export const generatePageTask = task({
 
 				if (meteringError !== undefined) {
 					terminalError = meteringError;
+				} else if (creditStopError !== null) {
+					// After the credit stop, the build throws an abort or validation error. The stop reason gives the real failure code.
+					terminalError = creditStopError;
 				}
 
 				const { failureCode, normalized } = classifyPageTaskFailure(

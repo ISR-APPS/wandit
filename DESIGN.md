@@ -6,6 +6,17 @@
 
 Wandit is an AI website-builder wrapped in a warm, near-achromatic parchment world — cream surfaces, warm beige borders, one variable sans with tight tracking, and full-pill controls, borrowed straight from the Lovable school of quiet interface design. The single divergence, and the whole personality of the brand, is **ember**: a warm terracotta-orange that Lovable would keep locked inside a decorative hero, but Wandit lets loose on the primary action, selected states, focus rings, progress bars, and a soft prismatic horizon behind the header. The system runs in two layers: the _tool chrome_ is restrained, warm, and text-forward; the _generated page_ previewed inside it is allowed to go bold and dark, rendered in a monospace face with vivid ember gradients. Nothing shouts except the one thing you're meant to click.
 
+## Project editors
+
+The page editor at `/p/$projectId` and the app builder at `/app/$projectId` share `ProjectStudio`.
+It applies `apps/web/src/studio.css` to `html[data-studio]` so the theme also covers menus and dialogs.
+
+- Use the landing page wordmark, the Spark, and the ember header in light mode. Use navy for the small labels.
+- Use the navy surfaces from the landing page builder demo in dark mode.
+- Use Bricolage Grotesque for headings and controls, DM Sans for chat, and Geist Mono for code. Keep the Arabic font families.
+- Use the landing page `KeycapButton` for Publish and Send. Standard buttons have 12 px corners. The surrounding tracks have 14 px corners.
+- Keep the preview content independent of the editor theme. Use the `studio:` variant for editor styles on shared components.
+
 ## Tokens — Colors
 
 Colors are authored in **oklch** — that is what gives every neutral its consistent warm (yellow-leaning) undertone and keeps the ember in the same tonal family as the surfaces. Hex approximations are provided for portability, but oklch is canonical.

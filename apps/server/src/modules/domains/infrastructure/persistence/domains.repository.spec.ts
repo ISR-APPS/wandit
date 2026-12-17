@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { projectScopeFrom } from "../../../projects/domain/project-scope";
+import type { WorkspaceContext } from "../../../workspaces/domain/workspace-context";
 import {
 	canExternalAttachReplace,
+	canRelinkPurchasedDomain,
 	DOMAIN_REPOSITORY_MAX_BATCH_SIZE,
+	type DomainAttacher,
 	type DomainNameHolder,
 	DomainsRepository,
 } from "./domains.repository";
@@ -71,12 +75,14 @@ function selectBuilder(result: unknown[] = []) {
 	const builder = {
 		from: vi.fn(),
 		innerJoin: vi.fn(),
+		leftJoin: vi.fn(),
 		limit: vi.fn(async () => result),
 		orderBy: vi.fn(),
 		where: vi.fn(),
 	};
 	builder.from.mockReturnValue(builder);
 	builder.innerJoin.mockReturnValue(builder);
+	builder.leftJoin.mockReturnValue(builder);
 	builder.orderBy.mockReturnValue(builder);
 	builder.where.mockReturnValue(builder);
 
@@ -84,15 +90,24 @@ function selectBuilder(result: unknown[] = []) {
 }
 
 describe("canExternalAttachReplace", () => {
+	const now = new Date("2026-11-19T00:00:00.000Z");
+	const personal: DomainAttacher = { organizationId: null, userId: USER_ID };
+	const orgMember: DomainAttacher = {
+		organizationId: "org_1",
+		userId: USER_ID,
+	};
 	const detachedConfiguring: DomainNameHolder = {
+		createdAt: new Date("2026-11-18T00:00:00.000Z"),
 		projectDeletedAt: null,
 		projectId: null,
+		projectOrganizationId: null,
+		providerDomainId: null,
 		source: "external",
 		status: "configuring",
 		userId: OTHER_USER_ID,
 	};
 
-	it.each<[string, boolean, Partial<DomainNameHolder>]>([
+	it.each<[string, boolean, Partial<DomainNameHolder>, DomainAttacher?]>([
 		["external configuring detached, other user", true, {}],
 		[
 			"external configuring on a soft-deleted project",
@@ -109,9 +124,28 @@ describe("canExternalAttachReplace", () => {
 		],
 		["external active detached, other user", false, { status: "active" }],
 		[
-			"external configuring on a live project, other user",
+			"external configuring on a live project, other user, 1 day old",
 			false,
 			{ projectId: PROJECT_ID },
+		],
+		[
+			"external configuring on a live project, other user, 8 days old",
+			true,
+			{
+				createdAt: new Date("2026-11-11T00:00:00.000Z"),
+				projectId: PROJECT_ID,
+			},
+		],
+		[
+			"external active on a soft-deleted project of the same org, other member",
+			true,
+			{
+				projectDeletedAt: new Date("2026-10-01T00:00:00.000Z"),
+				projectId: PROJECT_ID,
+				projectOrganizationId: "org_1",
+				status: "active",
+			},
+			orgMember,
 		],
 		[
 			"purchased active detached, same user",
@@ -123,10 +157,169 @@ describe("canExternalAttachReplace", () => {
 			true,
 			{ projectId: PROJECT_ID, status: "failed" },
 		],
-	])("%s -> %s", (_label, expected, holder) => {
+		[
+			"failed purchase with no registrar id, other user",
+			true,
+			{ source: "purchased", status: "failed" },
+		],
+		[
+			"failed purchase with a registrar id, other user",
+			false,
+			{
+				providerDomainId: "example.com",
+				source: "purchased",
+				status: "failed",
+			},
+		],
+	])("%s -> %s", (_label, expected, holder, attacher = personal) => {
 		expect(
-			canExternalAttachReplace({ ...detachedConfiguring, ...holder }, USER_ID),
+			canExternalAttachReplace(
+				{ ...detachedConfiguring, ...holder },
+				attacher,
+				now,
+			),
 		).toBe(expected);
+	});
+});
+
+describe("canRelinkPurchasedDomain", () => {
+	const detachedPurchase: DomainNameHolder = {
+		createdAt: new Date("2026-01-01T00:00:00.000Z"),
+		projectDeletedAt: null,
+		projectId: null,
+		projectOrganizationId: null,
+		providerDomainId: "bought.com",
+		source: "purchased",
+		status: "active",
+		userId: USER_ID,
+	};
+	const softDeleted = {
+		projectDeletedAt: new Date("2026-10-01T00:00:00.000Z"),
+		projectId: "33333333-3333-4333-8333-333333333333",
+	};
+
+	it.each<[string, boolean, Partial<DomainNameHolder>, DomainAttacher]>([
+		[
+			"own detached purchase",
+			true,
+			{},
+			{ organizationId: null, userId: USER_ID },
+		],
+		[
+			"another account's detached purchase",
+			false,
+			{ userId: OTHER_USER_ID },
+			{ organizationId: null, userId: USER_ID },
+		],
+		[
+			"teammate purchase on a soft-deleted project of the same org",
+			true,
+			{ ...softDeleted, projectOrganizationId: "org_1", userId: OTHER_USER_ID },
+			{ organizationId: "org_1", userId: USER_ID },
+		],
+		[
+			"own purchase on another live project",
+			false,
+			{ projectId: "33333333-3333-4333-8333-333333333333" },
+			{ organizationId: null, userId: USER_ID },
+		],
+	])("%s -> %s", (_label, expected, holder, attacher) => {
+		expect(
+			canRelinkPurchasedDomain(
+				{ ...detachedPurchase, ...holder },
+				attacher,
+				PROJECT_ID,
+			),
+		).toBe(expected);
+	});
+});
+
+describe("DomainsRepository.relinkPurchasedDomain", () => {
+	it.each<[string, string | null, Record<string, string | boolean>]>([
+		[
+			"a move clears the primary mark",
+			null,
+			{ isPrimary: false, projectId: PROJECT_ID },
+		],
+		[
+			"a re-connect on the same project keeps the primary mark",
+			PROJECT_ID,
+			{ projectId: PROJECT_ID },
+		],
+	])("%s", async (_label, holderProjectId, expectedPatch) => {
+		const holder = {
+			createdAt: new Date("2026-01-01T00:00:00.000Z"),
+			id: DOMAIN_ID,
+			projectDeletedAt: null,
+			projectId: holderProjectId,
+			projectOrganizationId: null,
+			source: "purchased",
+			status: "active",
+			userId: USER_ID,
+		};
+		const lock = { for: vi.fn(async () => [holder]) };
+		const select = selectBuilder();
+		// SAFETY: lockNameHolder calls `.limit(1).for(...)`; the fake lock returns the rows.
+		select.limit.mockReturnValue(lock as never);
+		const set = vi.fn(() => ({
+			where: () => ({ returning: async () => [{ id: DOMAIN_ID }] }),
+		}));
+		const tx = { select: vi.fn(() => select), update: vi.fn(() => ({ set })) };
+		// SAFETY: relinkPurchasedDomain reads only `transaction` from the database.
+		const repository = new DomainsRepository({
+			transaction: async (run: (transaction: typeof tx) => unknown) => run(tx),
+		} as never);
+
+		await repository.relinkPurchasedDomain({
+			attacher: { organizationId: null, userId: USER_ID },
+			name: "bought.com",
+			projectId: PROJECT_ID,
+		});
+
+		expect(set).toHaveBeenCalledExactlyOnceWith(expectedPatch);
+	});
+});
+
+describe("DomainsRepository.getByIdForScope", () => {
+	it.each<{
+		name: string;
+		params: string[];
+		sql: string;
+		workspace: WorkspaceContext | undefined;
+	}>([
+		{
+			name: "the personal owner also reaches own purchases outside a project",
+			params: [DOMAIN_ID, USER_ID],
+			sql: '("domains"."id" = $1 and ("projects"."id" IS NOT NULL or "domains"."user_id" = $2))',
+			workspace: undefined,
+		},
+		{
+			name: "a shared-personal admin reaches a domain only through a project of the scope",
+			params: [DOMAIN_ID],
+			sql: '("domains"."id" = $1 and "projects"."id" IS NOT NULL)',
+			workspace: {
+				kind: "shared-personal",
+				organizationId: "personal_org_2",
+				ownerUserId: OTHER_USER_ID,
+				role: "admin",
+				roles: ["admin"],
+			},
+		},
+	])("$name", async ({ params, sql, workspace }) => {
+		const builder = selectBuilder([{ domains: { id: DOMAIN_ID } }]);
+		const repository = new DomainsRepository(
+			// SAFETY: getByIdForScope calls only select(); the builder answers its whole chain.
+			{ select: vi.fn(() => builder) } as never,
+		);
+
+		await repository.getByIdForScope(
+			DOMAIN_ID,
+			projectScopeFrom(workspace, USER_ID),
+		);
+
+		const condition = compileCondition(builder.where.mock.calls[0]?.[0]);
+		expect(condition.sql).toBe(sql);
+		expect(condition.params).toEqual(params);
 	});
 });
 

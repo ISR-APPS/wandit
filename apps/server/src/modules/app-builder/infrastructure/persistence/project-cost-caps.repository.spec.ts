@@ -34,9 +34,14 @@ function setupSelect(rows: ProjectCostCapsRow[] = []) {
 }
 
 describe("ProjectCostCapsRepository.findByProjectId", () => {
-	it("selects the two cap columns scoped to the project id", async () => {
+	it("selects the four cap columns scoped to the project id", async () => {
 		const { repository, where } = setupSelect([
-			{ monthlyCapCredits: 1000, perTurnCapCredits: 500 },
+			{
+				monthlyCapCredits: 1000,
+				perTurnCapCredits: 500,
+				appAiMonthlyCapCredits: 3000,
+				appAiDailyCapCredits: 500,
+			},
 		]);
 
 		const result = await repository.findByProjectId("project-1");
@@ -44,6 +49,8 @@ describe("ProjectCostCapsRepository.findByProjectId", () => {
 		expect(result).toEqual({
 			monthlyCapCredits: 1000,
 			perTurnCapCredits: 500,
+			appAiMonthlyCapCredits: 3000,
+			appAiDailyCapCredits: 500,
 		});
 		const predicate = compile(where.mock.calls[0]?.[0]);
 		expect(predicate.params).toEqual(["project-1"]);
@@ -73,23 +80,37 @@ function setupUpsert(returned: ProjectCostCapsRow[]) {
 describe("ProjectCostCapsRepository.upsert", () => {
 	it("inserts the cap row and updates it on a project-id conflict", async () => {
 		const { onConflictDoUpdate, repository, values } = setupUpsert([
-			{ monthlyCapCredits: 10_000, perTurnCapCredits: 5000 },
+			{
+				monthlyCapCredits: 10_000,
+				perTurnCapCredits: 5000,
+				appAiMonthlyCapCredits: 20_000,
+				appAiDailyCapCredits: 2_500,
+			},
 		]);
 
 		const result = await repository.upsert(
 			"project-1",
-			{ monthlyCapCredits: 10_000, perTurnCapCredits: 5000 },
+			{
+				monthlyCapCredits: 10_000,
+				perTurnCapCredits: 5000,
+				appAiMonthlyCapCredits: 20_000,
+				appAiDailyCapCredits: 2_500,
+			},
 			"user-1",
 		);
 
 		expect(result).toEqual({
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 5000,
+			appAiMonthlyCapCredits: 20_000,
+			appAiDailyCapCredits: 2_500,
 		});
 		expect(values).toHaveBeenCalledWith({
 			projectId: "project-1",
 			monthlyCapCredits: 10_000,
 			perTurnCapCredits: 5000,
+			appAiMonthlyCapCredits: 20_000,
+			appAiDailyCapCredits: 2_500,
 			updatedByUserId: "user-1",
 		});
 		expect(onConflictDoUpdate).toHaveBeenCalledWith({
@@ -97,6 +118,8 @@ describe("ProjectCostCapsRepository.upsert", () => {
 			set: {
 				monthlyCapCredits: 10_000,
 				perTurnCapCredits: 5000,
+				appAiMonthlyCapCredits: 20_000,
+				appAiDailyCapCredits: 2_500,
 				updatedByUserId: "user-1",
 				updatedAt: expect.any(Date),
 			},
@@ -105,12 +128,22 @@ describe("ProjectCostCapsRepository.upsert", () => {
 
 	it("stores null caps back to the plan default", async () => {
 		const { repository, values } = setupUpsert([
-			{ monthlyCapCredits: null, perTurnCapCredits: null },
+			{
+				monthlyCapCredits: null,
+				perTurnCapCredits: null,
+				appAiMonthlyCapCredits: null,
+				appAiDailyCapCredits: null,
+			},
 		]);
 
 		await repository.upsert(
 			"project-1",
-			{ monthlyCapCredits: null, perTurnCapCredits: null },
+			{
+				monthlyCapCredits: null,
+				perTurnCapCredits: null,
+				appAiMonthlyCapCredits: null,
+				appAiDailyCapCredits: null,
+			},
 			"user-1",
 		);
 
@@ -118,6 +151,8 @@ describe("ProjectCostCapsRepository.upsert", () => {
 			projectId: "project-1",
 			monthlyCapCredits: null,
 			perTurnCapCredits: null,
+			appAiMonthlyCapCredits: null,
+			appAiDailyCapCredits: null,
 			updatedByUserId: "user-1",
 		});
 	});
@@ -128,7 +163,12 @@ describe("ProjectCostCapsRepository.upsert", () => {
 		await expect(
 			repository.upsert(
 				"project-1",
-				{ monthlyCapCredits: 10_000, perTurnCapCredits: 5000 },
+				{
+					monthlyCapCredits: 10_000,
+					perTurnCapCredits: 5000,
+					appAiMonthlyCapCredits: null,
+					appAiDailyCapCredits: null,
+				},
 				"user-1",
 			),
 		).rejects.toThrow("project_cost_caps upsert returned no row");

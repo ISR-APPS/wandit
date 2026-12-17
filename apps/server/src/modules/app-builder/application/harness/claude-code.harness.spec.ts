@@ -34,6 +34,7 @@ import {
 	ClaudeCodeHarness,
 	type ClaudeCodeSessionHandle,
 	type ClaudeCodeStreamResult,
+	MAX_KEPT_SESSIONS,
 } from "./claude-code.harness";
 
 // The sandbox session is opaque to the adapter: it goes straight into
@@ -203,6 +204,7 @@ function setup(
 				streamResult ?? {
 					toUIMessageStream: () => (async function* () {})(),
 					totalUsage: Promise.resolve(usage()),
+					providerMetadata: Promise.resolve(undefined),
 				}
 			);
 		},
@@ -221,6 +223,7 @@ function setup(
 				streamResult ?? {
 					toUIMessageStream: () => (async function* () {})(),
 					totalUsage: Promise.resolve(usage()),
+					providerMetadata: Promise.resolve(undefined),
 				}
 			);
 		},
@@ -261,10 +264,47 @@ describe("ClaudeCodeHarness.createSession", () => {
 		expect(captured.agentSettings?.permissionMode).toBe("allow-all");
 		// A dead bridge must not hold a turn for the adapter default of 120 s.
 		expect(captured.claudeSettings?.startupTimeoutMs).toBe(30_000);
-		expect(captured.agentSettings?.model).toBe("anthropic/claude-sonnet-5");
 		expect(captured.agentSettings?.instructions).toBe(
 			"Build the app in these languages only: ar, fr.",
 		);
+	});
+
+	it("blocks laptop-only tools and subagents in build mode and sets maxTurns per mode", async () => {
+		const builtinNames = Object.keys(createClaudeCode().builtinTools);
+		const { captured, harness } = setup();
+
+		await harness.createSession({ ...sessionInput(), mode: "build" });
+
+		const buildInactive = captured.agentSettings?.inactiveTools ?? [];
+		expect(buildInactive).toEqual(
+			expect.arrayContaining([
+				"Agent",
+				"Monitor",
+				"EnterPlanMode",
+				"ExitPlanMode",
+				"EnterWorktree",
+				"PowerShell",
+				"Workflow",
+			]),
+		);
+		expect(buildInactive).not.toContain("write");
+		expect(buildInactive).not.toContain("edit");
+		expect(buildInactive).not.toContain("bash");
+		for (const name of buildInactive) {
+			expect(builtinNames).toContain(name);
+		}
+		expect(captured.claudeSettings?.maxTurns).toBe(160);
+		expect(captured.claudeSettings?.env?.BASH_MAX_TIMEOUT_MS).toBe("90000");
+		expect(
+			captured.claudeSettings?.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
+		).toBe("1");
+		expect(captured.claudeSettings?.env?.CLAUDE_CODE_DISABLE_CRON).toBe("1");
+
+		await harness.createSession({ ...sessionInput(), mode: "plan" });
+		expect(captured.claudeSettings?.maxTurns).toBe(15);
+
+		await harness.createSession({ ...sessionInput(), mode: "security_scan" });
+		expect(captured.claudeSettings?.maxTurns).toBe(30);
 	});
 
 	it("blocks the built-in tools that write, run, or fork in a plan session", async () => {
@@ -284,6 +324,24 @@ describe("ClaudeCodeHarness.createSession", () => {
 		}
 	});
 
+	it("keeps write and bash but blocks edit and subagents in a security scan session", async () => {
+		const { captured, harness } = setup();
+
+		await harness.createSession({ ...sessionInput(), mode: "security_scan" });
+
+		const inactive = captured.agentSettings?.inactiveTools ?? [];
+		expect(inactive).toEqual(
+			expect.arrayContaining(["askUserQuestions", "edit", "Agent"]),
+		);
+		// The skill writes its output in /tmp and runs its validator with node.
+		expect(inactive).not.toContain("write");
+		expect(inactive).not.toContain("bash");
+		const builtinNames = Object.keys(createClaudeCode().builtinTools);
+		for (const name of inactive) {
+			expect(builtinNames).toContain(name);
+		}
+	});
+
 	it("names the 30-minute token epoch in the env", async () => {
 		const { captured, harness } = setup(undefined, undefined, {
 			now: () => 3 * 30 * 60_000 + 5,
@@ -294,6 +352,73 @@ describe("ClaudeCodeHarness.createSession", () => {
 		// A new epoch changes the start env, so the bridge fork starts a new
 		// Claude Code process before a kept-alive connection holds an old token.
 		expect(captured.claudeSettings?.env?.WANDIT_TOKEN_EPOCH).toBe("3");
+	});
+
+	// Paper answers 400 to the experimental betas; a Claude session keeps its
+	// betas. The native WebSearch is not billed, so it is off for every model,
+	// Claude too: the metered `web_search` host tool is the one search. The
+	// native WebFetch fails behind the sandbox egress policy, so it is off too.
+	it.each([
+		{
+			model: "paperinstruments/ultramarine-1-flash",
+			betasFlag: "1",
+		},
+		{
+			model: "deepseek/deepseek-v4.1-flash-1214",
+			betasFlag: "1",
+		},
+		{
+			model: "anthropic/claude-sonnet-5",
+			betasFlag: undefined,
+		},
+	])("sets the other-provider flags only for a model that is not Claude, and blocks WebSearch and WebFetch for all ($model)", async ({
+		model,
+		betasFlag,
+	}) => {
+		const { captured, harness } = setup();
+
+		await harness.createSession({ ...sessionInput(), model });
+
+		expect(
+			captured.claudeSettings?.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS,
+		).toBe(betasFlag);
+		expect(captured.agentSettings?.inactiveTools).toEqual(
+			expect.arrayContaining(["webSearch", "WebFetch"]),
+		);
+	});
+
+	// Claude Code compacts at 450,000 tokens only when it knows the 1M window.
+	// A 200K model with `[1m]` would wait past the size the API accepts.
+	it.each([
+		{
+			model: "anthropic/claude-opus-5.5",
+			claudeModel: "anthropic/claude-opus-5.5[1m]",
+		},
+		{
+			model: "zai/glm-5.3",
+			claudeModel: "zai/glm-5.3[1m]",
+		},
+		{
+			model: "anthropic/claude-haiku-4-5",
+			claudeModel: "anthropic/claude-haiku-4-5",
+		},
+		{
+			model: "openai/gpt-4o-mini",
+			claudeModel: "openai/gpt-4o-mini",
+		},
+		{
+			model: "anthropic/claude-opus-5.5[1m]",
+			claudeModel: "anthropic/claude-opus-5.5[1m]",
+		},
+	])("gives Claude Code the 1M window only on a 1M model ($model)", async ({
+		model,
+		claudeModel,
+	}) => {
+		const { captured, harness } = setup();
+
+		await harness.createSession({ ...sessionInput(), model });
+
+		expect(captured.agentSettings?.model).toBe(claudeModel);
 	});
 
 	it("passes the chat id as the session id", async () => {
@@ -506,6 +631,31 @@ describe("ClaudeCodeHarness.resumeSession", () => {
 		expect(captured.createOptions?.continueFrom).toBeUndefined();
 	});
 
+	it("refuses a new bridge for a stored state that names no Claude conversation", async () => {
+		const { captured, harness } = setup();
+		execCalls.length = 0;
+
+		// Without the id, the adapter sends "continue", which can open the
+		// conversation of another chat in the same work directory.
+		await expect(
+			harness.resumeSession(
+				sessionInput(),
+				{
+					harness: "claude_code",
+					payload: JSON.stringify({
+						...RESUME_STATE,
+						data: { forkOnResume: false },
+					}),
+					pending: [],
+				},
+				{ bridgeDead: true, dropPausedTurn: false },
+			),
+		).rejects.toThrow(/names no Claude conversation/);
+		// The throw comes before the bridge kill and before a session start.
+		expect(execCalls).toHaveLength(0);
+		expect(captured.createCount).toBe(0);
+	});
+
 	it("throws HarnessResumeMismatchError for another harness payload", async () => {
 		const { harness } = setup();
 
@@ -520,13 +670,20 @@ describe("ClaudeCodeHarness.resumeSession", () => {
 });
 
 describe("ClaudeCodeHarness.stream", () => {
-	it("maps chunks to part events and reports usage at the end", async () => {
+	it("maps chunks to part events and reports usage and the context count at the end", async () => {
 		const textChunk: UIMessageChunk = {
 			delta: "hello",
 			id: "t1",
 			type: "text-delta",
 		};
 		const streamResult: ClaudeCodeStreamResult = {
+			// The shape the bridge fork writes on its `finish` event.
+			providerMetadata: Promise.resolve({
+				"claude-code": {
+					context: { compactAtTokens: 300_000, tokens: 251_000 },
+					sessionId: "claude-1",
+				},
+			}),
 			toUIMessageStream: () =>
 				(async function* () {
 					yield textChunk;
@@ -565,6 +722,7 @@ describe("ClaudeCodeHarness.stream", () => {
 			{
 				cacheReadTokens: 7,
 				cacheWriteTokens: 3,
+				context: { compactAtTokens: 300_000, tokens: 251_000 },
 				inputTokens: 100,
 				outputTokens: 50,
 				type: "usage",
@@ -586,6 +744,7 @@ describe("ClaudeCodeHarness.stream", () => {
 					yield errorChunk;
 				})(),
 			totalUsage: Promise.resolve(usage()),
+			providerMetadata: Promise.resolve(undefined),
 		});
 		const session = await harness.createSession(sessionInput());
 
@@ -652,6 +811,7 @@ describe("ClaudeCodeHarness.stream", () => {
 					yield errorChunk;
 				})(),
 			totalUsage: Promise.resolve(usage()),
+			providerMetadata: Promise.resolve(undefined),
 		});
 		const session = await harness.createSession(sessionInput());
 
@@ -1066,6 +1226,51 @@ describe("ClaudeCodeHarness.suspendTurn", () => {
 		expect(warn).toHaveBeenCalledTimes(2);
 	});
 
+	it("maps a pending request_secret call, normalizes names, and drops reserved or invalid names", async () => {
+		const { harness, session: innerSession } = setup();
+		innerSession.suspendTurn = vi.fn(async () => ({
+			...CONTINUE_STATE,
+			pendingToolResults: [
+				{
+					input: JSON.stringify({
+						secrets: [
+							{
+								helper: "  From Resend dashboard  ",
+								label: "Resend API key",
+								name: "resend_api_key",
+							},
+							{ name: "RESEND_API_KEY" },
+							{ name: "SUPABASE_SERVICE_ROLE_KEY" },
+							{ name: "WANDIT_AI_API_KEY" },
+							{ name: "bad-name!" },
+						],
+						title: "Connect email",
+					}),
+					toolCallId: "call-secret",
+					toolName: "request_secret",
+				},
+			],
+		}));
+		const session = await harness.createSession(sessionInput());
+
+		const state = await harness.suspendTurn(session);
+
+		expect(state.pending).toEqual([
+			{
+				kind: "secret_request",
+				secrets: [
+					{
+						helper: "From Resend dashboard",
+						label: "Resend API key",
+						name: "RESEND_API_KEY",
+					},
+				],
+				title: "Connect email",
+				toolCallId: "call-secret",
+			},
+		]);
+	});
+
 	it("maps a pending host-tool call to an approval interaction", async () => {
 		const { harness, session: innerSession } = setup();
 		innerSession.suspendTurn = vi.fn(async () => ({
@@ -1094,6 +1299,50 @@ describe("ClaudeCodeHarness.suspendTurn", () => {
 				toolName: "request_network_host",
 			},
 		]);
+	});
+
+	it("gives a malformed askUserQuestions call one fallback card without throwing", async () => {
+		const warn = vi.fn();
+		const { harness, session: innerSession } = setup(undefined, { warn });
+		const inputs = ["{not json", JSON.stringify({ questions: "bad" })];
+		innerSession.suspendTurn = vi.fn(async () => ({
+			...CONTINUE_STATE,
+			pendingToolResults: inputs.map((input, index) => ({
+				input,
+				toolCallId: `call-q-${index}`,
+				toolName: "askUserQuestions",
+			})),
+		}));
+		const session = await harness.createSession(sessionInput());
+
+		const state = await harness.suspendTurn(session);
+
+		expect(state.pending).toEqual(
+			inputs.map((_input, index) => ({
+				kind: "question",
+				questions: [
+					{ id: "question-0", kind: "free-text", options: [], question: "" },
+				],
+				tool: "askUserQuestions",
+				toolCallId: `call-q-${index}`,
+			})),
+		);
+		expect(warn).toHaveBeenCalledTimes(2);
+	});
+
+	it("deletes the live session in finally even when suspendTurn throws", async () => {
+		const { harness, session: innerSession } = setup();
+		innerSession.suspendTurn = vi.fn(async () => {
+			throw new Error("suspend failed");
+		});
+		const session = await harness.createSession(sessionInput());
+
+		await expect(harness.suspendTurn(session)).rejects.toThrow(
+			"suspend failed",
+		);
+		await expect(harness.hasUnfinishedTurn(session)).rejects.toThrow(
+			"Unknown harness session",
+		);
 	});
 
 	it("warns and skips a pending result of another tool", async () => {
@@ -1240,6 +1489,15 @@ describe("ClaudeCodeHarness keep-alive (harness host)", () => {
 			input: { ...sessionInput(), mode: "plan" },
 			options: LIVE,
 		},
+		// The kept session keeps the CLI env and the tools of a Claude model.
+		{
+			reason: "the turn switches to a Paper model",
+			input: {
+				...sessionInput(),
+				model: "paperinstruments/ultramarine-1-flash",
+			},
+			options: LIVE,
+		},
 		// A raw policy push deletes the run-token rule that the kept session added.
 		{
 			reason: "the turn start replaced the network policy",
@@ -1281,13 +1539,35 @@ describe("ClaudeCodeHarness keep-alive (harness host)", () => {
 		expect(captured.createCount).toBe(3);
 	});
 
-	it("resumes from the stored state once when the kept bridge is gone", async () => {
-		const { captured, harness, stored } = await finishOneTurn({
-			streamErrorOnce: new Error("SandboxChannel: cannot send start"),
-		});
-		const session = await harness.resumeSession(sessionInput(), stored, LIVE);
+	it("resumes from the stored state once with bridgeDead when the kept bridge is gone", async () => {
+		const storedWithBridge: HarnessAgentResumeSessionState = {
+			...RESUME_STATE,
+			data: {
+				bridge: { lastSeenEventId: 2, port: 8787, token: "dead-token" },
+				claudeSessionId: "claude-1",
+				forkOnResume: false,
+			},
+		};
+		const world = setup(
+			undefined,
+			{ warn: vi.fn() },
+			{
+				keepAlive: true,
+				streamErrorOnce: new Error("SandboxChannel: cannot send start"),
+			},
+		);
+		world.session.detach = vi.fn(async () => storedWithBridge);
+		const first = await world.harness.createSession(sessionInput());
+		const stored = await world.harness.detach(first);
+		execCalls.length = 0;
 
-		for await (const _event of harness.stream(session, {
+		const session = await world.harness.resumeSession(
+			sessionInput(),
+			stored,
+			LIVE,
+		);
+
+		for await (const _event of world.harness.stream(session, {
 			kind: "prompt",
 			prompt: "hey",
 			signal: new AbortController().signal,
@@ -1295,7 +1575,73 @@ describe("ClaudeCodeHarness keep-alive (harness host)", () => {
 			// Drain the turn.
 		}
 
-		expect(captured.createCount).toBe(3);
+		expect(world.captured.createCount).toBe(3);
+		// Fallback must treat the bridge as dead: strip bridge coords and kill stale bridge.
+		expect(world.captured.createOptions?.resumeFrom?.data).toEqual({
+			claudeSessionId: "claude-1",
+			forkOnResume: false,
+		});
+		expect(execCalls).toHaveLength(1);
+	});
+
+	it("evicts the oldest kept session once the LRU cap is reached", async () => {
+		const {
+			captured,
+			harness,
+			session: inner,
+		} = setup(undefined, { warn: vi.fn() }, { keepAlive: true });
+		const storedByChat = new Map<
+			string,
+			Awaited<ReturnType<ClaudeCodeHarness["detach"]>>
+		>();
+
+		for (let i = 0; i <= MAX_KEPT_SESSIONS; i++) {
+			const chatId = `chat-${i}`;
+			const sandbox = { ...fakeSandbox(), providerSandboxId: `sbx-${i}` };
+			const created = await harness.createSession({
+				...sessionInput(),
+				chatId,
+				sandbox,
+			});
+			const stored = await harness.detach(created);
+			storedByChat.set(chatId, stored);
+		}
+
+		// One extra detach happened for evicting chat-0 when chat-64 was kept.
+		expect(inner.detach).toHaveBeenCalledTimes(MAX_KEPT_SESSIONS + 2);
+		const countBeforeResume = captured.createCount;
+
+		// chat-1 is still kept (reused with no new createSession call).
+		const stored1 = storedByChat.get("chat-1");
+		if (stored1 === undefined) {
+			throw new Error("missing stored state for chat-1");
+		}
+		await harness.resumeSession(
+			{
+				...sessionInput(),
+				chatId: "chat-1",
+				sandbox: { ...fakeSandbox(), providerSandboxId: "sbx-1" },
+			},
+			stored1,
+			LIVE,
+		);
+		expect(captured.createCount).toBe(countBeforeResume);
+
+		// chat-0 was evicted, so resuming it falls back to stored-state resume.
+		const stored0 = storedByChat.get("chat-0");
+		if (stored0 === undefined) {
+			throw new Error("missing stored state for chat-0");
+		}
+		await harness.resumeSession(
+			{
+				...sessionInput(),
+				chatId: "chat-0",
+				sandbox: { ...fakeSandbox(), providerSandboxId: "sbx-0" },
+			},
+			stored0,
+			LIVE,
+		);
+		expect(captured.createCount).toBe(countBeforeResume + 1);
 	});
 
 	it("does not keep a session whose turn is still unfinished", async () => {
@@ -1327,6 +1673,19 @@ describe("ClaudeCodeHarness keep-alive (harness host)", () => {
 		await harness.resumeSession(sessionInput(), stored, LIVE);
 
 		expect(inner.detach).toHaveBeenCalledTimes(2);
+		expect(captured.createCount).toBe(3);
+	});
+
+	// A kept socket of a draining host takes the bridge stream from the new instance.
+	it("closes the kept sessions on a drain and keeps no session after it", async () => {
+		const { captured, harness, session: inner, stored } = await finishOneTurn();
+
+		await harness.closeKeptSessions();
+		const session = await harness.resumeSession(sessionInput(), stored, LIVE);
+		await harness.detach(session);
+
+		expect(inner.detach).toHaveBeenCalledTimes(3);
+		// The start, the keep, and the stored-state resume; no keep after the drain.
 		expect(captured.createCount).toBe(3);
 	});
 });

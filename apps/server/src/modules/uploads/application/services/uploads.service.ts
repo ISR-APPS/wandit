@@ -3,8 +3,12 @@
  * R2 under the user's prefix and comes back as the public URL the chat and
  * the builder reference. Server-proxied on purpose — the browser never talks
  * to R2 directly, so every stored object went through this allowlist.
+ * A daily byte budget per user in Redis (`reserveRateBudget`) bounds the R2 growth.
  */
 import {
+	HttpException,
+	HttpStatus,
+	Inject,
 	Injectable,
 	PayloadTooLargeException,
 	ServiceUnavailableException,
@@ -29,11 +33,29 @@ import {
 	type StoredImageVariant,
 	storeImageVariants,
 } from "../../../../infrastructure/storage/store-image-variants";
+import {
+	RATE_LIMIT_STORE,
+	type RateBudgetOptions,
+	type RateLimitStore,
+	reserveRateBudget,
+} from "../../../app-builder";
 
 type AttachmentMediaType = (typeof ATTACHMENT_MEDIA_TYPES)[number];
 type AttachmentCategory = "audio" | "document" | "image" | "video";
 
 const MEBIBYTE = 1024 * 1024;
+
+/**
+ * 1 GiB of accepted upload bytes per user in 24 h.
+ * R2 storage is not billed to the user, so this budget bounds the cost.
+ */
+// LIMIT: a 24 h window, not a lifetime quota, and the webp renditions are not counted.
+// Upgrade: a stored-bytes column per user.
+const ATTACHMENT_DAILY_BYTES_BUDGET = {
+	cap: 1024 * MEBIBYTE,
+	key: "attachment-bytes",
+	windowMs: 24 * 60 * 60_000,
+} satisfies RateBudgetOptions;
 
 const ATTACHMENT_SIZE_LIMITS: Record<
 	AttachmentCategory,
@@ -177,9 +199,18 @@ export function attachmentSizeLimitFor(mediaType: string): {
 	return ATTACHMENT_SIZE_LIMITS[attachmentCategory(mediaType)];
 }
 
-/** Validates and stores one attachment for an authenticated upload route. */
+/**
+ * Validates and stores one attachment for an authenticated upload route.
+ * Over the daily byte budget, it answers 429 ATTACHMENT_DAILY_LIMIT_REACHED.
+ */
 @Injectable()
 export class UploadsService {
+	constructor(
+		// A spec passes a plain fake with only `reserve`. Nest injects the store of UploadsModule.
+		@Inject(RATE_LIMIT_STORE)
+		private readonly budgets: Pick<RateLimitStore, "reserve">,
+	) {}
+
 	async uploadAttachment(
 		userId: string,
 		file: { buffer: Buffer; filename: string; mimetype: string },
@@ -220,6 +251,26 @@ export class UploadsService {
 				code: "UNSUPPORTED_ATTACHMENT_TYPE",
 				message: "The file's content does not match its declared type",
 			});
+		}
+
+		// Product rule: an account stores at most 1 GiB per day. The check runs
+		// before sharp, so an account over the budget uses no CPU.
+		// LIMIT: an upload that fails after this line keeps its bytes counted. Upgrade: give the bytes back in a catch.
+		if (
+			!(await reserveRateBudget(
+				this.budgets,
+				ATTACHMENT_DAILY_BYTES_BUDGET,
+				userId,
+				file.buffer.byteLength,
+			))
+		) {
+			throw new HttpException(
+				{
+					code: "ATTACHMENT_DAILY_LIMIT_REACHED",
+					message: "Daily upload limit reached. Try again tomorrow",
+				},
+				HttpStatus.TOO_MANY_REQUESTS,
+			);
 		}
 
 		let storedType: AttachmentMediaType = mediaType;
@@ -271,6 +322,8 @@ export class UploadsService {
 
 		// Every upload key carries a fresh uuid and is written exactly once, so
 		// the whole prefix — images and documents alike — can be cached forever.
+		// LIMIT: an upload stays in R2 with no end date; no ban, project delete, or removed chip deletes it,
+		// and no table records it. Upgrade: an upload record table and a sweep that checks references.
 		await putSiteFile(
 			key,
 			storedBytes,

@@ -135,6 +135,8 @@ supabase/migrations/        SQL migrations, forward-only. 0000_base.sql is the b
   5. Search `src/` for `@/features/auth` and `@/features/profile`. Only the files of this step
      may still import them. Then delete `src/features/auth/`, `src/features/profile/`,
      `src/app/sign-in.tsx`, and `src/app/(tabs)/account/` in one step.
+     Then delete the `signUpAuth` export and its header line from `src/shared/lib/supabase.ts`:
+     only `auth` uses it.
 
 ## Navigation
 
@@ -319,6 +321,7 @@ The phone preview is the store Expo Go app. It holds a fixed set of native modul
 - Leave text alignment at its default; it follows the direction. Do not use `text-start`
   or `text-end`: React Native 0.86 does not read them.
 - Arabic text uses no italics.
+- Algerian Darija: load the `darijadz` skill ONLY when the user writes in Arabic or Darija (or asks for Algerian Darija copy). Never load it for non-Arabic requests.
 
 ## Supabase rule
 
@@ -341,18 +344,55 @@ The phone preview is the store Expo Go app. It holds a fixed set of native modul
 - `useSession()` gives `loading`, `signed-out`, or `signed-in` with the session.
 - The sign-up form has three fields: email, password, and confirm password.
   A zod schema with `refine` checks that the two passwords match.
-- Email confirmation is off for this project. `signUp` returns a session at once.
-  Do not build a "check your email" step.
+- Some backends send a 6-digit code by email at sign-up. The other backends send no email:
+  `signUp` returns a session at once. You cannot know which one the project has.
+  Never tell the user as a fact that the app sends an email.
+- `useSignUp()` reads the answer of `signUp` and gives a tagged result:
+  - `signed-in`: the backend sends no email. The session arrives at once.
+  - `confirm-email`: the backend sends the code email and gives no session.
+    The sign-in screen then shows its code view (`EmailCodeView` in `sign-in-screen.tsx`).
+    The user types the code, `useEmailCodeConfirmation()` checks it, and the session arrives.
+- The code view also opens when a sign-in fails with `email_not_confirmed`.
+- Keep the code view and the two modes in every app that keeps sign-in. When you redesign
+  the sign-in screen, redesign the code view with it. Never remove it, and never move it to
+  a new route. It keeps these parts:
+  - the address
+  - the code field: `keyboardType="number-pad"`, `autoComplete="one-time-code"`,
+    `textContentType="oneTimeCode"`, 6 digits
+  - the confirm button, "Send a new code", and "Use another email"
+  - the hint line
+- Keep `emailCodeSchema` as the check of the code: it changes Arabic and Persian digits to 0-9.
+- After a right code, the code view saves the password of the form on the account.
+  Only then, the app gets the session (`useEmailCodeConfirmation`, with `signUpAuth`).
+  Never remove this step, and never check a code with `supabase.auth`.
+  Without it, an older sign-up of another person with the same address keeps its password.
+  A direct call to the backend can also clear the password of an account that waits for its code.
+- On a backend that sends the code email, the code view never says if an address has an account.
+  That backend answers a sign-up the same for a new address and for a confirmed account.
+  It sends no email to an address with a confirmed account.
+  Keep the neutral hint line of the code view, and the neutral line after "Send a new code".
+- On a backend that sends no email, a sign-up with a used address gives the `emailTaken` text.
+  Keep that text.
+- Supabase refuses a weak password: fewer than 8 characters, or a password from a public leak list.
+  The user must see `auth.errors.weakPassword`. Never replace it with one general text.
+  Show a failed sign-in, sign-up, code check, or "Send a new code" with `t(authErrorKey(error))`.
+  The password save after the code shows `weakPassword` too. Its other failures show `signUpNotFinished`.
+- The email holds a code, not a link. Do not build a confirmation link or a deep link.
+  Do not build a "check your email" step that waits for a link. Expo Go cannot receive a link.
 - Do not build OAuth sign-in (Google, Apple, or another provider), magic link sign-in,
   or phone code sign-in. Do not build them when the user asks for them.
   Tell the user that only email and password sign-in is available for now.
-- Create one test account per app, in the first build turn of an app that keeps sign-in:
-  `node --env-file=.env scripts/create-test-user.mjs`. The script calls the sign-up
-  endpoint of the app backend with the anon key and prints a new email and password.
-  Do not create another one in a later turn.
-- On an error, read its text: `Cannot reach the app backend` means the backend is paused
-  or not ready; tell the user. Never print the anon key or another value of `.env`.
-- Give the email and the password to the user in your final answer.
+  The email code confirms the address at sign-up. It is not a sign-in method.
+- Do not build a password reset by email, even when the user asks. The reset email holds no link,
+  or a link that Expo Go cannot receive. Tell the user that it is not available for now.
+- You have no account in the app. Never create one: no script, no `curl`, no sign-up in the headless browser.
+- Never write a password in the chat. Never print the anon key or another value of `.env`.
+- The user creates the accounts on the sign-up screen of the app. On a backend that sends the
+  code email, the user also types the code from the email.
+- The base schema holds `public.app_access` and the schema `private`. This app does not use them.
+  Never read, change, or drop them. Never build an approval step on them.
+- Policies keep `auth.uid()`. Never use `private.data_owner_id()` in this app.
+- The headless browser: check only the screens that open without sign-in, and the sign-in screen.
 
 ## Payment rule
 
@@ -371,10 +411,11 @@ The phone preview is the store Expo Go app. It holds a fixed set of native modul
 1. Run `pnpm run typecheck` and `pnpm run lint`. Fix every error and warning.
 2. Check that every button and link works, and that no screen shows fake data.
 3. End with a short answer in plain words for a person who does not code:
-   - At most 100 words, plus the test account. No headings, no tables, no file names, no code.
+   - At most 100 words. No headings, no tables, no file names, no code.
    - One sentence: what is ready.
    - 2 to 4 short points: what the app does now and what to try in the preview.
-   - The test account, in the turn that created it.
+   - The first build of an app that keeps sign-in: tell the user to create an account on the sign-up screen.
+     Say that the sign-up can send a 6-digit code by email. Never give an email or a password of an account.
    - One line: what is still missing or not available, and one next step. For example a feature
      that is not available, a paused backend, a missing secret, or a database warning in plain words.
 
@@ -506,6 +547,8 @@ grant execute on function public.submit_order(text, text, int, text) to anon, au
 - `run_sql_write`: writes data. The user approves each call first.
 - `deploy_function`: deploys the Edge Function in `supabase/functions/<slug>/`.
 - `set_secret`: gives one secret to the Edge Functions as an env variable.
+- `request_secret`: opens the encrypted inline form so the user can enter 1 to 4 API keys safely.
+- `enable_ai`: turns on the AI gateway. The user approves the call. See AI features.
 - Change the database and the functions only with these tools.
 - Keep each Edge Function in one flat folder. `index.ts` is the entrypoint.
 - `pnpm run typecheck` does not check `supabase/functions/`: that code is Deno code.
@@ -521,10 +564,96 @@ grant execute on function public.submit_order(text, text, int, text) to anon, au
 - Code that reads a secret runs in an Edge Function, with `Deno.env.get("NAME")`.
 - The app calls that Edge Function. The app never holds the secret.
 - A key of the user, for example an email service key: `set_secret` with `source: "project_secret"`.
-- On `missing`, tell the user the secret name. The user adds it in the Cloud tab.
+- On `missing` (or when setting up a new integration that needs user keys): explain in plain words where to get the key, then call `request_secret`. Never ask the user to paste a secret in chat.
 - A key the app makes, for example a signing key: `set_secret` with `source: "generate"`.
 - `generate` keeps an existing value. It never replaces a key the app uses.
-- Names that start with `SUPABASE_` are reserved. Edge Functions get them already.
+- Names that start with `SUPABASE_` or `WANDIT_` are reserved. The host sets them.
+  `enable_ai` sets the `WANDIT_` names.
+
+## AI features
+
+- The app calls AI models through the wandit AI gateway. Each call uses the wandit credits of the project.
+- Call `enable_ai` once, before you build the first AI feature. The user approves the call.
+  It answers `defaultModel` and `models`. Use `defaultModel`, or another id from `models`.
+  Keep `defaultModel` unless the feature needs a stronger model: a larger model costs many times more credits.
+  It also answers `mediaModels` and `speechVoices`. See Media features.
+- `enable_ai` puts two secrets in the Edge Functions: `WANDIT_AI_API_KEY` and `WANDIT_AI_GATEWAY_URL`.
+  You never see the key. Never ask the user for it.
+- Only an Edge Function calls the gateway. Never put the key in the code, the chat, `.env`,
+  or an `EXPO_PUBLIC_` name.
+- The gateway uses the OpenAI chat format: `POST <WANDIT_AI_GATEWAY_URL>/chat/completions`.
+  Use `fetch` for simple chat or single-turn completions. Load the `ai-sdk` skill
+  (`.claude/skills/ai-sdk/SKILL.md`) ONLY when an Edge Function needs AI SDK patterns
+  (structured output, tool calling, or multi-step agents).
+- When the feature is behind sign-in, the function first checks the user with `supabase.auth.getUser()`.
+  No user: it answers 401. Without this check, any visitor can spend the credits.
+- The function sets the system message and the model. The client sends only the chat turns.
+  Never forward a client system message, a client `model`, or a list without a cap.
+  A public feature removes only the `getUser` check and keeps the caps.
+- The function answers `OPTIONS` and sends CORS headers on every answer.
+- The app calls the function in `<feature>.mutations.ts` with
+  `supabase.functions.invoke("<slug>", { body })`.
+  On an error, `error.context.status` holds the HTTP status.
+- 402: the credits are used up. 429: too many calls. Show each case to the user in the user's
+  language. Never retry a 402.
+- Send no `stream` field. `supabase.functions.invoke` in React Native reads no stream.
+  The answer is one JSON object. The text is in `choices[0].message.content`.
+
+Example `supabase/functions/ai-chat/index.ts`:
+
+```ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
+const SYSTEM_PROMPT = "You are the cooking helper of this app. Answer in short steps.";
+const MAX_TURNS = 20;
+const MAX_TURN_CHARS = 4000;
+
+Deno.serve(async (request) => {
+  if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  // Only a signed-in user spends the credits. A public feature removes this block and keeps the caps.
+  const supabase = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_ANON_KEY") ?? "", {
+    global: { headers: { Authorization: request.headers.get("Authorization") ?? "" } },
+  });
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) return Response.json({ error: "sign-in" }, { status: 401, headers: corsHeaders });
+  // The client sends only user and assistant turns. The function sets the system message and the model.
+  const { messages } = await request.json().catch(() => ({}));
+  const turns = Array.isArray(messages) ? messages.slice(-MAX_TURNS) : [];
+  const valid = turns.length > 0 && turns.every((turn) =>
+    (turn?.role === "user" || turn?.role === "assistant") && typeof turn.content === "string" && turn.content.length <= MAX_TURN_CHARS);
+  if (!valid) return Response.json({ error: "input" }, { status: 400, headers: corsHeaders });
+  const chat = [{ role: "system", content: SYSTEM_PROMPT }, ...turns.map((turn) => ({ role: turn.role, content: turn.content }))];
+  const upstream = await fetch(`${Deno.env.get("WANDIT_AI_GATEWAY_URL")}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${Deno.env.get("WANDIT_AI_API_KEY")}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "google/gemini-3-flash", messages: chat }),
+  });
+  if (upstream.status === 402) return Response.json({ error: "credits" }, { status: 402, headers: corsHeaders });
+  if (upstream.status === 429) return Response.json({ error: "busy" }, { status: 429, headers: corsHeaders });
+  // Any other refusal (a 401 after the user turns AI off, a 400) is not a sign-in error for the app.
+  if (!upstream.ok) {
+    console.error("ai gateway", upstream.status, await upstream.text());
+    return Response.json({ error: "ai" }, { status: 502, headers: corsHeaders });
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+});
+```
+
+### Media features
+
+- The gateway also makes media. Each kind has its own route below `WANDIT_AI_GATEWAY_URL`:
+  - Images: `POST /images/generations`.
+  - Speech (text to speech): `POST /audio/speech`.
+  - Transcription (speech to text): `POST /audio/transcriptions`.
+  - Video: `POST /videos`, then `GET /videos/status` and `GET /videos/content`.
+- A media feature needs `enable_ai`, like a chat feature.
+- Only an Edge Function calls a media route, never the app.
+- Each call uses the credits of the project owner. The model and the call values set the cost.
+- A video is a job. The app starts it, then polls its status until it ends.
+  A completed video costs credits also when no one reads it.
+- Load the `ai-media` skill (`.claude/skills/ai-media/SKILL.md`) before you build one of these features.
+  It has the body fields, the answers, the storage rules, and one example for each kind.
 
 ## Migrations
 
@@ -541,10 +670,11 @@ grant execute on function public.submit_order(text, text, int, text) to anon, au
 - Never give `anon` a `using (true)` policy, except on a table of public content.
 - Never give `anon` an insert, update, or delete policy on a public form table.
   Visitors write through the RPC of the public form contract.
-- A migration that can destroy data answers `needs_approval`: drop, truncate,
-  delete, update, merge, a column type change, or a statement that opens with
-  `do`, `call`, `select`, `with`, `explain`, or `values`.
-- Then call `apply_destructive_migration` with the same input, only when the brief needs it.
+- Destructive SQL (`DROP TABLE`, `TRUNCATE`, `DELETE`, `DROP COLUMN`) is blocked by
+  platform safeguards.
+- When asked to remove a table or column, retire it from the app code instead (stop
+  reading and writing it) and explain to the user that they can drop it manually in
+  the Database tab if needed.
 - After each migration, call `get_advisors`.
 - Fix every `error` finding with a new migration before the turn ends.
 - Then call `get_advisors` again. Report the `warn` findings to the user in one line.

@@ -1,3 +1,8 @@
+/**
+ * Admin reads of chats, chat messages, AI failures, and the usage event log.
+ * AdminConversationsService calls it. listUsageCalls also serves the user, organization, and project logs.
+ * It reads chats, messages, the generation attempt tables, and `ai_usage_events` with its refs and receipts, in raw SQL.
+ */
 import { Inject, Injectable } from "@nestjs/common";
 import {
 	type AdminAiCall,
@@ -13,17 +18,42 @@ import {
 	type AdminListChatFailuresQuery,
 	type AdminListProjectChatsResponse,
 	type AdminListUserChatsResponse,
+	type AdminProviderRef,
+	type AdminUsageEventStatus,
 	type AiErrorData,
+	adminUsageEventStatusSchema,
 	aiErrorDataSchema,
 	type PaginationQuery,
+	usageEventVendorRefsSchema,
 	uuidSchema,
 } from "@wandit/contracts";
-import { type SQL, sql } from "@wandit/db";
+import { inArray, type SQL, sql } from "@wandit/db";
+import { aiUsageEvents } from "@wandit/db/schema/credits";
 
 import {
 	DATABASE,
 	type Database,
 } from "../../../../infrastructure/database/database.constants";
+import { normalizeCostProvenance } from "../mappers/ai-cost-provenance.mapper";
+import {
+	type AdminCostScope,
+	AI_CHARGED_STATUSES,
+	AI_SPEND_STATUSES,
+	agentSessionTurnId,
+	aiUsageEventCostProvenance,
+	aiUsageEventCostUsdMicros,
+	usageEventScopeFilter,
+} from "./ai-usage-cost.sql";
+
+/** The events that one admin usage log lists. */
+export type UsageCallScope =
+	/** The events of one chat, with their children and grandchildren. */
+	| { kind: "chat"; chatId: string }
+	/**
+	 * The events of one pool or project. `from` is included and `to` is excluded.
+	 * The admin usage service sets them for a one-day filter.
+	 */
+	| { kind: "cost"; scope: AdminCostScope; from?: Date; to?: Date };
 
 type CountDbRow = {
 	total: number | string;
@@ -41,6 +71,7 @@ type ChatSummaryDbRow = {
 	owner_name: string | null;
 	project_id: string;
 	project_name: string | null;
+	total_cost_usd_micros: number | string | null;
 	total_credits_centi: number | string | null;
 	total_tokens: number | string | null;
 };
@@ -91,9 +122,13 @@ type ChatMessageDbRow = {
 	seq: number | string;
 };
 
+// One row of usageCallRows, plus the project and turn joins of listUsageCalls.
 type AiCallDbRow = {
 	cache_read_tokens: number | string | null;
 	cache_write_tokens: number | string | null;
+	chat_id: string | null;
+	// Text of a provenance label from aiUsageEventCostProvenance or the receipt cost status.
+	cost_provenance: string | null;
 	cost_usd_micros: number | string | null;
 	created_at: Date | string;
 	final_credits: number | string | null;
@@ -104,11 +139,22 @@ type AiCallDbRow = {
 	model: string | null;
 	operation: string;
 	output_tokens: number | string | null;
+	project_id: string | null;
+	project_name: string | null;
 	provider: string | null;
+	// `ai_provider_call_evidence.provider_request_id`. Set only on a row_kind 2 row.
+	provider_request_id: string | null;
+	// The event raw_usage JSON: token steps, or the vendor id keys. Null on row_kind 1 and 2.
 	raw_usage: unknown;
-	reserved_credits: number | string | null;
+	// 0: event, 1: gateway generation ref, 2: provider receipt.
+	row_kind: number | string;
+	// Text of the `ai_usage_status` enum value of the event.
+	status: string;
 	step_usage: unknown;
 	total_tokens: number | string | null;
+	// `builder_turns.trigger_run_id` of an agent_session event row.
+	trigger_run_id: string | null;
+	turn_id: string | null;
 };
 
 type AiFailureDbRow = {
@@ -198,52 +244,31 @@ export class AdminConversationsRepository {
 				) message_stats on true
 				left join lateral (
 					select
-						sum(
-							case
-								when e.input_tokens is null and e.output_tokens is null then null
-								else coalesce(e.input_tokens, 0) + coalesce(e.output_tokens, 0)
-							end
-						)::bigint as total_tokens,
-						sum(e.cache_read_tokens)::bigint as cache_read_tokens,
-						sum(e.cache_write_tokens)::bigint as cache_write_tokens,
-						sum(
-							coalesce(e.reconciled_cost_usd_micros, e.estimated_cost_usd_micros)
-						)::bigint as total_cost_usd_micros,
-						sum(coalesce(e.final_credits, e.reserved_credits))::bigint as total_credits_centi
-					from ai_usage_events e
-					where
-						e.chat_id = c.id
-						or e.parent_event_id in (
-							select parent_event.id
-							from ai_usage_events parent_event
-							where parent_event.chat_id = c.id
-						)
+						${chatUsageTokenSum} as total_tokens,
+						sum(ai_usage_events.cache_read_tokens)::bigint as cache_read_tokens,
+						sum(ai_usage_events.cache_write_tokens)::bigint as cache_write_tokens,
+						${chatUsageCostSum} as total_cost_usd_micros,
+						${chatUsageCreditSum} as total_credits_centi
+					from ai_usage_events
+					where ai_usage_events.id in (${chatEventIds(sql`c.id`)})
 				) usage_stats on true
 				where c.id = ${chatId}::uuid
 				limit 1
 			`),
 			this.db.execute<ChatUsageSummaryDbRow>(sql`
 				select
-					e.operation::text as operation,
-					e.model,
+					ai_usage_events.operation::text as operation,
+					ai_usage_events.model,
 					count(*)::int as calls,
-					sum(e.input_tokens)::bigint as input_tokens,
-					sum(e.output_tokens)::bigint as output_tokens,
-					sum(e.cache_read_tokens)::bigint as cache_read_tokens,
-					sum(e.cache_write_tokens)::bigint as cache_write_tokens,
-					sum(
-						coalesce(e.reconciled_cost_usd_micros, e.estimated_cost_usd_micros)
-					)::bigint as cost_usd_micros,
-					sum(coalesce(e.final_credits, e.reserved_credits))::bigint as credits_centi
-				from ai_usage_events e
-				where
-					e.chat_id = ${chatId}::uuid
-					or e.parent_event_id in (
-						select parent_event.id
-						from ai_usage_events parent_event
-						where parent_event.chat_id = ${chatId}::uuid
-					)
-				group by e.operation, e.model
+					sum(ai_usage_events.input_tokens)::bigint as input_tokens,
+					sum(ai_usage_events.output_tokens)::bigint as output_tokens,
+					sum(ai_usage_events.cache_read_tokens)::bigint as cache_read_tokens,
+					sum(ai_usage_events.cache_write_tokens)::bigint as cache_write_tokens,
+					${chatUsageCostSum} as cost_usd_micros,
+					${chatUsageCreditSum} as credits_centi
+				from ai_usage_events
+				where ai_usage_events.id in (${chatEventIds(sql`${chatId}::uuid`)})
+				group by ai_usage_events.operation, ai_usage_events.model
 				order by credits_centi desc nulls last
 			`),
 		]);
@@ -325,44 +350,54 @@ export class AdminConversationsRepository {
 		};
 	}
 
-	async listChatCalls(
+	listChatCalls(
 		chatId: string,
 		query: PaginationQuery,
 	): Promise<AdminChatCallsResponse> {
+		return this.listUsageCalls({ kind: "chat", chatId }, query);
+	}
+
+	/**
+	 * One page of the usage event log: each event, then its gateway generations and its provider receipts.
+	 * The chat scope serves the chat page. The cost scope serves the user, organization, and project logs.
+	 */
+	async listUsageCalls(
+		scope: UsageCallScope,
+		query: PaginationQuery,
+	): Promise<AdminChatCallsResponse> {
 		const offset = paginationOffset(query);
-		const calls = chatCallRows(chatId);
+		const calls = usageCallRows(usageCallFilter(scope));
 		const [countResult, listResult] = await Promise.all([
+			// LIMIT: counts all rows of the scope for each page. Upgrade: keyset pagination.
 			this.db.execute<CountDbRow>(sql`
 				select count(*)::int as total
 				from (${calls}) call_rows
 			`),
+			// The project and turn joins run after the limit, so they read one page of rows only.
 			this.db.execute<AiCallDbRow>(sql`
+				with page as (
+					select call_rows.*
+					from (${calls}) call_rows
+					order by
+						call_rows.created_at desc,
+						call_rows.usage_event_id desc,
+						call_rows.row_kind asc,
+						call_rows.id desc
+					limit ${query.pageSize}
+					offset ${offset}
+				)
 				select
-					call_rows.id,
-					call_rows.operation,
-					call_rows.model,
-					call_rows.provider,
-					call_rows.input_tokens,
-					call_rows.output_tokens,
-					call_rows.cache_read_tokens,
-					call_rows.cache_write_tokens,
-					call_rows.total_tokens,
-					call_rows.cost_usd_micros,
-					call_rows.message_id,
-					call_rows.gateway_generation_id,
-					call_rows.raw_usage,
-					call_rows.reserved_credits,
-					call_rows.final_credits,
-					call_rows.step_usage,
-					call_rows.created_at
-				from (${calls}) call_rows
+					page.*,
+					p.name as project_name,
+					t.trigger_run_id
+				from page
+				left join projects p on p.id = page.project_id
+				left join builder_turns t on t.id = page.turn_id
 				order by
-					call_rows.created_at desc,
-					call_rows.usage_event_id desc,
-					call_rows.row_kind asc,
-					call_rows.id desc
-				limit ${query.pageSize}
-				offset ${offset}
+					page.created_at desc,
+					page.usage_event_id desc,
+					page.row_kind asc,
+					page.id desc
 			`),
 		]);
 
@@ -475,6 +510,7 @@ export class AdminConversationsRepository {
 					coalesce(message_stats.failed_turn_count, 0)::int as failed_turn_count,
 					message_stats.last_message_at,
 					usage_stats.total_tokens,
+					usage_stats.total_cost_usd_micros,
 					usage_stats.total_credits_centi
 				from chats c
 				inner join projects p on p.id = c.project_id
@@ -489,21 +525,11 @@ export class AdminConversationsRepository {
 				) message_stats on true
 				left join lateral (
 					select
-						sum(
-							case
-								when e.input_tokens is null and e.output_tokens is null then null
-								else coalesce(e.input_tokens, 0) + coalesce(e.output_tokens, 0)
-							end
-						)::bigint as total_tokens,
-						sum(coalesce(e.final_credits, e.reserved_credits))::bigint as total_credits_centi
-					from ai_usage_events e
-					where
-						e.chat_id = c.id
-						or e.parent_event_id in (
-							select parent_event.id
-							from ai_usage_events parent_event
-							where parent_event.chat_id = c.id
-						)
+						${chatUsageTokenSum} as total_tokens,
+						${chatUsageCostSum} as total_cost_usd_micros,
+						${chatUsageCreditSum} as total_credits_centi
+					from ai_usage_events
+					where ai_usage_events.id in (${chatEventIds(sql`c.id`)})
 				) usage_stats on true
 				where ${filter}
 				order by c.updated_at desc, c.id desc
@@ -533,6 +559,10 @@ function mapChatSummary(row: ChatSummaryDbRow): AdminChatSummary {
 			row.total_credits_centi === null
 				? null
 				: toNumber(row.total_credits_centi),
+		totalCostUsdMicros:
+			row.total_cost_usd_micros === null
+				? null
+				: toNumber(row.total_cost_usd_micros),
 		lastMessageAt:
 			row.last_message_at === null ? null : toIso(row.last_message_at),
 		createdAt: toIso(row.created_at),
@@ -640,57 +670,125 @@ function failureFromColumns(row: ChatMessageDbRow): AiErrorData | null {
 }
 
 function mapAiCall(row: AiCallDbRow): AdminAiCall {
-	const isGenerationRef = row.gateway_generation_id !== null;
+	const rowKind = mapCallRowKind(row.row_kind);
+	const parsedStatus = adminUsageEventStatusSchema.safeParse(row.status);
+	// An unexpected label reads as the weakest status: no charge.
+	const status = parsedStatus.success ? parsedStatus.data : "reserved";
+	// A generation row reads its own step usage. A provider_call row has no token data.
+	const readsStepUsage = rowKind !== "event";
 	const generationUsage = tokenUsageFromStepUsage(row.step_usage);
 
 	return {
 		id: row.id,
+		rowKind,
 		operation: row.operation,
+		status,
 		model: row.model,
 		provider: row.provider,
-		inputTokens: isGenerationRef
+		inputTokens: readsStepUsage
 			? generationUsage.inputTokens
 			: row.input_tokens === null
 				? null
 				: toNumber(row.input_tokens),
-		outputTokens: isGenerationRef
+		outputTokens: readsStepUsage
 			? generationUsage.outputTokens
 			: row.output_tokens === null
 				? null
 				: toNumber(row.output_tokens),
-		cacheReadTokens: isGenerationRef
+		cacheReadTokens: readsStepUsage
 			? generationUsage.cacheReadTokens
 			: row.cache_read_tokens === null
 				? null
 				: toNumber(row.cache_read_tokens),
-		cacheWriteTokens: isGenerationRef
+		cacheWriteTokens: readsStepUsage
 			? generationUsage.cacheWriteTokens
 			: row.cache_write_tokens === null
 				? null
 				: toNumber(row.cache_write_tokens),
-		reasoningTokens: isGenerationRef
+		reasoningTokens: readsStepUsage
 			? generationUsage.reasoningTokens
 			: reasoningTokensFromRawUsage(row.raw_usage),
-		totalTokens: isGenerationRef
+		totalTokens: readsStepUsage
 			? generationUsage.totalTokens
 			: row.total_tokens === null
 				? null
 				: toNumber(row.total_tokens),
+		// 1 USD is 1,000,000 micros.
 		costUsd:
 			row.cost_usd_micros === null
 				? null
 				: toNumber(row.cost_usd_micros) / 1_000_000,
-		creditsCenti: isGenerationRef
-			? null
-			: row.final_credits === null
-				? row.reserved_credits === null
-					? null
-					: toNumber(row.reserved_credits)
-				: toNumber(row.final_credits),
+		costProvenance:
+			row.cost_usd_micros === null
+				? null
+				: normalizeCostProvenance(row.cost_provenance),
+		creditsCenti: chargedCredits(rowKind, status, row.final_credits),
 		messageId: row.message_id,
 		gatewayGenerationId: row.gateway_generation_id,
+		projectId: row.project_id,
+		projectName: row.project_name,
+		chatId: row.chat_id,
+		turnId: row.turn_id,
+		providerRefs: providerRefs(row),
 		createdAt: toIso(row.created_at),
 	};
+}
+
+function mapCallRowKind(rowKind: number | string): AdminAiCall["rowKind"] {
+	switch (toNumber(rowKind)) {
+		case 1:
+			return "generation";
+		case 2:
+			return "provider_call";
+		default:
+			return "event";
+	}
+}
+
+/** Centi-credits that the payer paid for one row. Only an event row carries the charge of its event. */
+function chargedCredits(
+	rowKind: AdminAiCall["rowKind"],
+	status: AdminUsageEventStatus,
+	finalCredits: number | string | null,
+): number | null {
+	if (rowKind !== "event") return null;
+	// A refund gives the whole hold back, so the payer paid nothing.
+	if (status === "refunded") return 0;
+	// A reserved hold is not a charge yet. Its final_credits is null until the settle.
+	if (!AI_CHARGED_STATUSES.some((charged) => charged === status)) return null;
+
+	return finalCredits === null ? null : toNumber(finalCredits);
+}
+
+/** The vendor ids of one row. It reads only the named vendor keys of raw_usage and never returns raw_usage. */
+function providerRefs(row: AiCallDbRow): AdminProviderRef[] {
+	const refs: AdminProviderRef[] = [];
+	const add = (
+		kind: AdminProviderRef["kind"],
+		id: string | null | undefined,
+	) => {
+		// The contract needs a non-empty id. A writer can store null or an empty text.
+		if (id) refs.push({ kind, id });
+	};
+
+	add("gateway_generation", row.gateway_generation_id);
+	add("provider_request", row.provider_request_id);
+	add("trigger_run", row.trigger_run_id);
+
+	// Token-step arrays and objects with wrong key types fail the parse and give no vendor ids.
+	const vendorRefs = usageEventVendorRefsSchema.safeParse(row.raw_usage);
+	if (!vendorRefs.success) return refs;
+
+	add("exa_request", vendorRefs.data.exaRequestId);
+	for (const scrapeId of vendorRefs.data.firecrawlScrapeIds ?? []) {
+		add("firecrawl_scrape", scrapeId);
+	}
+	add("eas_build", vendorRefs.data.easBuildId);
+	add("github_run", vendorRefs.data.ciRunId);
+	add("supabase_project", vendorRefs.data.supabaseProjectRef);
+	add("worker_script", vendorRefs.data.workerScriptName);
+
+	return refs;
 }
 
 type RefTokenUsage = {
@@ -785,74 +883,177 @@ function mapAiFailure(row: AiFailureDbRow): AdminAiFailure {
 	};
 }
 
-function chatCallRows(chatId: string): SQL {
+// LIMIT: three event levels (chat, connector, connector media). Upgrade: recursive CTE on parent_event_id.
+/**
+ * Ids of the usage events of one chat: the roots with the chat id, their children, and their grandchildren.
+ * Example: a chat event, its page_build child, and the image events of that build.
+ */
+function chatEventIds(chatId: SQL): SQL {
+	return sql`
+		select root.id
+		from ai_usage_events root
+		where root.chat_id = ${chatId}
+
+		union all
+
+		select child.id
+		from ai_usage_events child
+		inner join ai_usage_events root on root.id = child.parent_event_id
+		where root.chat_id = ${chatId}
+
+		union all
+
+		select grandchild.id
+		from ai_usage_events grandchild
+		inner join ai_usage_events child on child.id = grandchild.parent_event_id
+		inner join ai_usage_events root on root.id = child.parent_event_id
+		where root.chat_id = ${chatId}
+	`;
+}
+
+// The fragments below read the unaliased ai_usage_events table, because the shared cost fragments name it.
+// The token total of one event stays NULL when the event reports no tokens.
+const eventTotalTokens = sql`case
+	when ai_usage_events.input_tokens is null and ai_usage_events.output_tokens is null then null
+	else coalesce(ai_usage_events.input_tokens, 0) + coalesce(ai_usage_events.output_tokens, 0)
+end`;
+
+const chatUsageTokenSum = sql`sum(${eventTotalTokens})::bigint`;
+
+// A reserved hold has no spend yet, so its estimate stays out of the cost.
+const chatUsageCostSum = sql`sum(${aiUsageEventCostUsdMicros}) filter (
+	where ${inArray(aiUsageEvents.status, [...AI_SPEND_STATUSES])}
+)::bigint`;
+
+// A reserved hold and a refund are no charge.
+const chatUsageCreditSum = sql`sum(ai_usage_events.final_credits) filter (
+	where ${inArray(aiUsageEvents.status, [...AI_CHARGED_STATUSES])}
+)::bigint`;
+
+function usageCallFilter(scope: UsageCallScope): SQL {
+	if (scope.kind === "chat") {
+		return sql`ai_usage_events.id in (${chatEventIds(sql`${scope.chatId}::uuid`)})`;
+	}
+
+	const filters = [usageEventScopeFilter(scope.scope)];
+	if (scope.from !== undefined) {
+		filters.push(
+			sql`ai_usage_events.created_at >= ${scope.from.toISOString()}::timestamptz`,
+		);
+	}
+	if (scope.to !== undefined) {
+		filters.push(
+			sql`ai_usage_events.created_at < ${scope.to.toISOString()}::timestamptz`,
+		);
+	}
+
+	return sql.join(filters, sql` and `);
+}
+
+/**
+ * The rows of the usage event log for one filter on ai_usage_events.
+ * row_kind 0: the event. 1: one gateway generation ref of the event. 2: one provider receipt of the event.
+ * Rows 1 and 2 split the event cost. Only row 0 carries the charge and the raw_usage vendor ids.
+ */
+function usageCallRows(filter: SQL): SQL {
 	return sql`
 		select
-			e.id,
-			e.operation::text as operation,
-			e.model,
-			e.provider,
-			e.input_tokens,
-			e.output_tokens,
-			e.cache_read_tokens,
-			e.cache_write_tokens,
-			case
-				when e.input_tokens is null and e.output_tokens is null then null
-				else coalesce(e.input_tokens, 0) + coalesce(e.output_tokens, 0)
-			end as total_tokens,
-			coalesce(
-				e.reconciled_cost_usd_micros,
-				e.estimated_cost_usd_micros
-			) as cost_usd_micros,
-			e.message_id,
+			ai_usage_events.id,
+			ai_usage_events.operation::text as operation,
+			ai_usage_events.status::text as status,
+			ai_usage_events.model,
+			ai_usage_events.provider,
+			ai_usage_events.input_tokens,
+			ai_usage_events.output_tokens,
+			ai_usage_events.cache_read_tokens,
+			ai_usage_events.cache_write_tokens,
+			${eventTotalTokens} as total_tokens,
+			${aiUsageEventCostUsdMicros} as cost_usd_micros,
+			${aiUsageEventCostProvenance} as cost_provenance,
+			ai_usage_events.message_id,
 			null::text as gateway_generation_id,
-			e.raw_usage,
-			e.reserved_credits,
-			e.final_credits,
+			null::text as provider_request_id,
+			ai_usage_events.raw_usage,
+			ai_usage_events.final_credits,
 			null::jsonb as step_usage,
-			e.created_at,
-			e.id as usage_event_id,
+			ai_usage_events.project_id,
+			ai_usage_events.chat_id,
+			${agentSessionTurnId} as turn_id,
+			ai_usage_events.created_at,
+			ai_usage_events.id as usage_event_id,
 			0::int as row_kind
-		from ai_usage_events e
-		where
-			e.chat_id = ${chatId}::uuid
-			or e.parent_event_id in (
-				select parent_event.id
-				from ai_usage_events parent_event
-				where parent_event.chat_id = ${chatId}::uuid
-			)
+		from ai_usage_events
+		where ${filter}
 
 		union all
 
 		select
 			r.id,
-			e.operation::text,
-			e.model,
-			e.provider,
+			ai_usage_events.operation::text,
+			ai_usage_events.status::text,
+			ai_usage_events.model,
+			ai_usage_events.provider,
 			null::integer,
 			null::integer,
 			null::integer,
 			null::integer,
 			null::integer,
 			r.reconciled_cost_usd_micros,
-			e.message_id,
+			-- The gateway reconciliation writes this cost from the gateway answer.
+			case when r.reconciled_cost_usd_micros is not null then 'measured' end,
+			ai_usage_events.message_id,
 			r.gateway_generation_id,
+			null::text,
 			null::jsonb,
 			null::integer,
-			null::integer,
 			r.step_usage,
-			e.created_at,
-			e.id,
+			ai_usage_events.project_id,
+			ai_usage_events.chat_id,
+			null::uuid,
+			ai_usage_events.created_at,
+			ai_usage_events.id,
 			1::int
 		from ai_usage_generation_refs r
-		inner join ai_usage_events e on e.id = r.usage_event_id
-		where
-			e.chat_id = ${chatId}::uuid
-			or e.parent_event_id in (
-				select parent_event.id
-				from ai_usage_events parent_event
-				where parent_event.chat_id = ${chatId}::uuid
-			)
+		inner join ai_usage_events on ai_usage_events.id = r.usage_event_id
+		where ${filter}
+
+		union all
+
+		select
+			ev.id,
+			ai_usage_events.operation::text,
+			ai_usage_events.status::text,
+			ai_usage_events.model,
+			ev.transport::text,
+			null::integer,
+			null::integer,
+			null::integer,
+			null::integer,
+			null::integer,
+			ev.charged_usd_micros,
+			case ev.cost_status::text
+				when 'measured' then 'measured'
+				when 'contract_rate' then 'contract'
+				else 'estimate'
+			end,
+			ai_usage_events.message_id,
+			null::text,
+			ev.provider_request_id,
+			null::jsonb,
+			null::integer,
+			null::jsonb,
+			ai_usage_events.project_id,
+			ai_usage_events.chat_id,
+			null::uuid,
+			-- The event time keeps each receipt next to its event in the log order.
+			ai_usage_events.created_at,
+			ai_usage_events.id,
+			2::int
+		from ai_provider_call_evidence ev
+		inner join ai_usage_events on ai_usage_events.id = ev.usage_event_id
+		-- A gateway receipt repeats a row_kind 1 row. The event cost skips it too (aiUsageEventEvidenceCostUsdMicros).
+		where (${filter})
+			and ev.transport not in ('vercel', 'openrouter')
 	`;
 }
 
