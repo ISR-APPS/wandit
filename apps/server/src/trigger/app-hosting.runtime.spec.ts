@@ -66,6 +66,8 @@ function setup(
 		/** `findOwners` answers, by project id. */
 		owners?: Record<string, HostingOwner>;
 		billingSuspended?: ({ projectId: string } & HostingOwner)[];
+		/** Live apps whose backend a `no_credits` pause stopped. */
+		creditPaused?: ({ projectId: string } & HostingOwner)[];
 		/** Settled balance by payer key, in centi-credits. 100 when absent. */
 		balances?: Record<string, number>;
 		/** Debits that exist before the run: centi-credits by idempotency key. */
@@ -112,6 +114,7 @@ function setup(
 				return found;
 			},
 			listBillingSuspended: async () => options.billingSuspended ?? [],
+			listCreditPausedLiveApps: async () => options.creditPaused ?? [],
 			listLiveApps: async () => options.live ?? [],
 			setUnpaidSince: async (projectId, value) => {
 				writes.push(`unpaid ${projectId} ${value?.toISOString() ?? "null"}`);
@@ -130,11 +133,12 @@ function setup(
 		},
 		namespace: "production",
 		now: () => options.now ?? NOW,
-		suspension: {
-			liftBillingSuspension: async (projectId) => {
-				writes.push(`lift ${projectId}`);
-				return true;
+		recovery: {
+			dispatchIfFunded: async (payer, cause) => {
+				writes.push(`recover ${creditOwnerKey(payer)} ${cause}`);
 			},
+		},
+		suspension: {
 			suspendForBilling: async (projectId) => {
 				writes.push(`suspend ${projectId}`);
 				return true;
@@ -328,19 +332,26 @@ describe("runAppHosting", () => {
 		expect(setupResult.writes).toEqual(writes);
 	});
 
-	it("lifts a billing suspension when the payer has credits again", async () => {
+	// Bug fix: the hourly run lifted the app while its backend still slept, so sign-in and data calls failed.
+	it("asks for one recovery per payer with a billing stop or a credit-paused live app, and lifts no app itself", async () => {
 		const { deps, writes } = setup({
-			balances: { "user-broke": 0, "user-paid": 5 },
 			billingSuspended: [
-				{ organizationId: null, projectId: APP, userId: "user-paid" },
-				{ organizationId: null, projectId: OTHER, userId: "user-broke" },
+				{ organizationId: "org-1", projectId: APP, userId: "user-1" },
+				{ organizationId: "org-1", projectId: OTHER, userId: "user-2" },
+			],
+			creditPaused: [
+				{ organizationId: "org-1", projectId: "p3", userId: "user-1" },
+				{ organizationId: null, projectId: "p4", userId: "user-3" },
 			],
 		});
 
 		const result = await runAppHosting(deps);
 
-		expect(result.lifted).toBe(1);
-		expect(writes).toEqual([`lift ${APP}`, `unpaid ${APP} null`]);
+		expect(result.recoveryChecks).toBe(2);
+		expect(writes).toEqual([
+			"recover org:org-1 app-hosting:2026-12-02T05",
+			"recover user-3 app-hosting:2026-12-02T05",
+		]);
 	});
 
 	it.each([
@@ -361,6 +372,7 @@ describe("runAppHosting", () => {
 			hosting: {
 				findOwners: unexpected,
 				listBillingSuspended: unexpected,
+				listCreditPausedLiveApps: unexpected,
 				listLiveApps: unexpected,
 				setUnpaidSince: unexpected,
 			},
@@ -373,10 +385,8 @@ describe("runAppHosting", () => {
 			now: () => {
 				throw new Error("no dependency call expected");
 			},
-			suspension: {
-				liftBillingSuspension: unexpected,
-				suspendForBilling: unexpected,
-			},
+			recovery: { dispatchIfFunded: unexpected },
+			suspension: { suspendForBilling: unexpected },
 		});
 
 		expect(result).toEqual({
@@ -385,8 +395,8 @@ describe("runAppHosting", () => {
 			failed: 0,
 			graceStarted: 0,
 			ignoredScripts: 0,
-			lifted: 0,
 			orphanUsage: 0,
+			recoveryChecks: 0,
 			skipped: "environment",
 			suspended: 0,
 		});

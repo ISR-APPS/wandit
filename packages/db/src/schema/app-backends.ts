@@ -34,6 +34,16 @@ export const appBackendStatus = pgEnum("app_backend_status", [
 	"error",
 ]);
 
+/**
+ * Why the last pause stopped the provider project. `no_credits`: the payer ran
+ * out of credits; the `credit-recovery` task wakes such a backend after a top-up.
+ * `idle`: nobody used the backend; only a user or a turn wakes it.
+ */
+export const appBackendPauseReason = pgEnum("app_backend_pause_reason", [
+	"idle",
+	"no_credits",
+]);
+
 export const appBackends = pgTable(
 	"app_backends",
 	{
@@ -72,6 +82,10 @@ export const appBackends = pgTable(
 		// When the idle pause suspended the project. On an `error` or a
 		// `deleting` row: when the sweep paused its project or found it stopped.
 		pausedAt: timestamp("paused_at", { withTimezone: true }),
+		// Why the last pause stopped the project. Set with `paused`, kept through
+		// `restoring` and a failed restore, cleared when the row is `active` again.
+		// Null on a row that no pause stopped, or that was paused before migration 0111.
+		pauseReason: appBackendPauseReason("pause_reason"),
 		// Last activity the pause sweep uses.
 		lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
 		// Hosting is billed up to this time. Null while the row has no active

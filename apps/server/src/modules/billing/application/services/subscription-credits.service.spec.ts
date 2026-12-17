@@ -622,6 +622,7 @@ function setup(initial = subscription()) {
 		receipts as never,
 		lifecycleEvents as unknown as LifecycleEventsService,
 		{ grantIfAbsent: vi.fn(async () => null) },
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return {

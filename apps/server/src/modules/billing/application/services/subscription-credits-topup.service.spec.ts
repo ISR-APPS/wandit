@@ -2,7 +2,10 @@ import type Stripe from "stripe";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CreditsService } from "../../../credits/application/services/credits.service";
-import { userOwner } from "../../../credits/domain/credit-owner";
+import {
+	type CreditOwner,
+	userOwner,
+} from "../../../credits/domain/credit-owner";
 import type { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import type {
 	BillingCheckoutAttemptRow,
@@ -162,8 +165,13 @@ function setup(
 	const creditTransaction = { kind: "credit-transaction" };
 	const subscriptionCreditsRepository = {
 		withOwnerLock: vi.fn(
-			async (_owner: unknown, operation: (tx: object) => unknown) =>
-				operation(creditTransaction),
+			async (_owner: unknown, operation: (tx: object) => unknown) => {
+				const result = await operation(creditTransaction);
+				// A body that throws rolls back, so "commit" marks the end of a good transaction only.
+				order.push("commit");
+
+				return result;
+			},
 		),
 	};
 	const lifecycleEvents = {
@@ -213,6 +221,11 @@ function setup(
 		}),
 	};
 	const starterPasses = { grantIfAbsent: vi.fn(async () => null) };
+	const creditRecovery = {
+		dispatchIfFunded: vi.fn(async (_payer: CreditOwner, _cause: string) => {
+			order.push("dispatch-recovery");
+		}),
+	};
 	const service = new SubscriptionCreditsService(
 		customers as unknown as BillingCustomersRepository,
 		{} as never,
@@ -227,10 +240,12 @@ function setup(
 		receipts as never,
 		lifecycleEvents as unknown as LifecycleEventsService,
 		starterPasses,
+		creditRecovery,
 	);
 
 	return {
 		attempts,
+		creditRecovery,
 		creditTransaction,
 		credits,
 		customers,
@@ -247,9 +262,10 @@ function setup(
 }
 
 describe("SubscriptionCreditsService top-up fulfillment", () => {
-	it("validates the persisted attempt and catalog facts before completing after the grant", async () => {
+	it("validates the persisted attempt and catalog facts, then starts credit recovery after the grant commits", async () => {
 		const {
 			attempts,
+			creditRecovery,
 			creditTransaction,
 			credits,
 			lifecycleEvents,
@@ -294,10 +310,17 @@ describe("SubscriptionCreditsService top-up fulfillment", () => {
 			expect.anything(),
 		);
 		expect(refunds.reconcileChargeAfterGrant).toHaveBeenCalledWith("ch_topup");
+		// Before the commit, the balance read of the dispatcher sees the old sum and wakes nothing.
+		expect(creditRecovery.dispatchIfFunded).toHaveBeenCalledWith(
+			userOwner("user_1"),
+			"topup:cs_topup",
+		);
 		expect(order).toEqual([
 			"grant-credits",
 			"write-receipt",
 			"enqueue-lifecycle",
+			"commit",
+			"dispatch-recovery",
 			"enqueue-outbox",
 			"complete-attempt",
 			"reconcile-charge",
@@ -305,7 +328,7 @@ describe("SubscriptionCreditsService top-up fulfillment", () => {
 		]);
 	});
 
-	it("writes the receipt before propagating a lifecycle failure from the transaction", async () => {
+	it("writes the receipt before propagating a lifecycle failure from the transaction, and starts no credit recovery", async () => {
 		const { creditTransaction, lifecycleEvents, order, receipts, service } =
 			setup();
 		lifecycleEvents.enqueue.mockImplementationOnce(async () => {

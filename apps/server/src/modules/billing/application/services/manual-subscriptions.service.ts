@@ -3,6 +3,7 @@
  * AdminManualBillingController calls it. Manual plans from before pricing v8 stay readable as history.
  * It writes credits through CreditsService, and rows through the receipt, request, and Starter pass repositories.
  * After a reversal it calls ZeroCreditPauseDispatcher, which stops the hosting of an empty payer.
+ * After a top-up it calls CreditRecoveryDispatcher, which wakes the hosting of a funded payer.
  */
 import {
 	BadRequestException,
@@ -42,6 +43,7 @@ import {
 	ownerFromIds,
 	userOwner,
 } from "../../../credits/domain/credit-owner";
+import { CreditRecoveryDispatcher } from "../../../credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { ZeroCreditPauseDispatcher } from "../../../credits/infrastructure/trigger/zero-credit-pause-dispatcher.service";
 import { LifecycleEventsService } from "../../../lifecycle-events/application/services/lifecycle-events.service";
 import { lifecycleEventIdempotencyKey } from "../../../lifecycle-events/domain/lifecycle-event";
@@ -144,6 +146,11 @@ export class ManualSubscriptionsService {
 		private readonly zeroCreditPause: Pick<
 			ZeroCreditPauseDispatcher,
 			"dispatchIfOutOfCredits"
+		>,
+		@Inject(CreditRecoveryDispatcher)
+		private readonly creditRecovery: Pick<
+			CreditRecoveryDispatcher,
+			"dispatchIfFunded"
 		>,
 	) {}
 
@@ -330,6 +337,11 @@ export class ManualSubscriptionsService {
 
 				return receipt.id;
 			},
+		);
+		// The call comes after the commit, because it reads the new balance on its own connection.
+		await this.creditRecovery.dispatchIfFunded(
+			owner,
+			`offline-topup:${input.idempotencyKey}`,
 		);
 
 		return this.getTopupReceipt(receiptId);

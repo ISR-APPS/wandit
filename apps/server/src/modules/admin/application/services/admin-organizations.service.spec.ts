@@ -282,6 +282,7 @@ function build() {
 				// SAFETY: the in-memory starter passes ignore the transaction client.
 				fn({} as AdminTransaction),
 		},
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return { cleanup, credits, repository, service, starterPasses };

@@ -1093,6 +1093,7 @@ function setup(
 		{ insertIfAbsent: vi.fn(async () => null) } as never,
 		lifecycleEvents as never,
 		{ grantIfAbsent: vi.fn(async () => null) },
+		{ dispatchIfFunded: async () => undefined },
 	);
 	const router = new StripeEventRouter(
 		billingCustomers as unknown as BillingCustomersRepository,

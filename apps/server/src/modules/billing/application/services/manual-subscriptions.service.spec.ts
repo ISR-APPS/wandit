@@ -408,6 +408,7 @@ function createContext(
 				pauseChecks.push({ cause, ledgerRows: ledger.rows.length, payer });
 			},
 		},
+		{ dispatchIfFunded: async () => undefined },
 	);
 
 	return {

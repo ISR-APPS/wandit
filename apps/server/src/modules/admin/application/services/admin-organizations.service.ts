@@ -4,6 +4,7 @@
  * CreditsService for balances and credit grants to the org pool,
  * PaidOwnerRepository for the paid state of the pool, StarterPassesRepository for the
  * Starter pass of the pool, and MembershipCleanupService after a change to viewer.
+ * After a credit grant it calls CreditRecoveryDispatcher, which wakes the hosting of a funded pool.
  */
 import {
 	BadRequestException,
@@ -36,6 +37,7 @@ import { PaidOwnerRepository } from "../../../billing/infrastructure/persistence
 import { StarterPassesRepository } from "../../../billing/infrastructure/persistence/starter-passes.repository";
 import { CreditsService } from "../../../credits/application/services/credits.service";
 import { orgOwner, userOwner } from "../../../credits/domain/credit-owner";
+import { CreditRecoveryDispatcher } from "../../../credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { MembershipCleanupService } from "../../../workspaces";
 import {
 	mapAdminOrganizationLedgerEntry,
@@ -78,6 +80,11 @@ export class AdminOrganizationsService {
 		private readonly adminRepository: Pick<
 			AdminRepository,
 			"withCreditOwnerLock"
+		>,
+		@Inject(CreditRecoveryDispatcher)
+		private readonly creditRecovery: Pick<
+			CreditRecoveryDispatcher,
+			"dispatchIfFunded"
 		>,
 	) {}
 
@@ -209,13 +216,16 @@ export class AdminOrganizationsService {
 
 		// "org:" namespaces the key away from personal grants — Better Auth user
 		// ids never contain a colon prefix, so the two families cannot collide.
+		const owner = orgOwner(organizationId);
+		const idempotencyKey = `admin-grant:org:${organizationId}:${input.requestId}`;
+
 		// The API amount is decimal credits; the ledger takes centi-credits.
 		await this.creditsService.grant(
-			orgOwner(organizationId),
+			owner,
 			creditsToCentiCredits(input.amount),
 			{
 				bucket: "promo",
-				idempotencyKey: `admin-grant:org:${organizationId}:${input.requestId}`,
+				idempotencyKey,
 				meta: {
 					reason: "admin_grant",
 					grantedBy: actor.id,
@@ -223,6 +233,9 @@ export class AdminOrganizationsService {
 				},
 			},
 		);
+
+		// The grant runs in its own transaction, so the new balance is visible here.
+		await this.creditRecovery.dispatchIfFunded(owner, idempotencyKey);
 
 		this.logger.log(
 			`admin_grant_org_credits admin=${actor.id} role=${normalizeStoredRole(actor.role)} org=${organizationId} amountCredits=${input.amount}`,

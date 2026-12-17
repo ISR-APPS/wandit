@@ -1,13 +1,15 @@
 /**
  * Reads and writes of the Cloudflare hosting meter (cloudflare D1, D8): the
  * live V2 apps with their stored build bytes and custom hostnames, the owners
- * of usage rows, the grace period column, and the billing suspensions.
+ * of usage rows, the grace period column, the billing suspensions, and the live
+ * apps whose backend a credit pause stopped.
  * The `app-hosting` and `zero-credit-pause` Trigger runtimes compose it with
  * the Trigger database, like `ProjectLivenessRepository`.
  */
 import { Inject, Injectable } from "@nestjs/common";
 import type { SuspendedReasonCode } from "@wandit/contracts";
 import { alias, and, eq, inArray, isNull, sql } from "@wandit/db";
+import { appBackends } from "@wandit/db/schema/app-backends";
 import { appBuilds } from "@wandit/db/schema/app-builds";
 import { deployments } from "@wandit/db/schema/deployments";
 import { domains } from "@wandit/db/schema/domains";
@@ -198,6 +200,40 @@ export class AppHostingRepository {
 					eq(projects.suspendedReasonCode, "billing"),
 					sql`${projects.hostingUnpaidSince} is not null`,
 					isNull(projects.deletedAt),
+				),
+			);
+	}
+
+	/**
+	 * The live V2 apps with no suspension whose backend a `no_credits` pause stopped. The daily
+	 * sweep pauses such a backend during the grace period. The hourly run asks for their recovery.
+	 */
+	async listCreditPausedLiveApps(): Promise<
+		({ projectId: string } & HostingOwner)[]
+	> {
+		return this.db
+			.select({
+				projectId: projects.id,
+				userId: projects.userId,
+				organizationId: projects.organizationId,
+			})
+			.from(projects)
+			.innerJoin(
+				deployments,
+				and(
+					eq(deployments.projectId, projects.id),
+					eq(deployments.kind, "app"),
+					eq(deployments.status, "active"),
+				),
+			)
+			.innerJoin(appBackends, eq(appBackends.projectId, projects.id))
+			.where(
+				and(
+					isNull(projects.deletedAt),
+					isNull(projects.suspendedReasonCode),
+					eq(projects.engine, "v2_app"),
+					eq(appBackends.pauseReason, "no_credits"),
+					inArray(appBackends.status, ["paused", "restoring"]),
 				),
 			);
 	}

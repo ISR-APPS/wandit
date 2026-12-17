@@ -2,8 +2,9 @@
  * App-hosting runtime: bills each live V2 app one `app_hosting` debit per
  * UTC day at the Cloudflare cost + 20 percent (founder rule F2). It starts the
  * grace period of a payer with no credits, suspends the app when the grace
- * ends, and lifts the suspension after a top-up. `app-hosting.task.ts` calls
- * it every hour; the spec calls `runAppHosting` with fakes.
+ * ends, and queues the `credit-recovery` task of a payer with credits again.
+ * That task wakes the backend, then lifts the suspension. `app-hosting.task.ts`
+ * calls it every hour; the spec calls `runAppHosting` with fakes.
  */
 import {
 	type AppHostingReceipt,
@@ -44,10 +45,12 @@ import { AuditEventsRepository } from "../modules/app-builder/infrastructure/per
 import { DesktopBuildsRepository } from "../modules/app-builder/infrastructure/persistence/desktop-builds.repository";
 import { CreditsService } from "../modules/credits/application/services/credits.service";
 import {
+	type CreditOwner,
 	creditOwnerKey,
 	ownerFromIds,
 } from "../modules/credits/domain/credit-owner";
 import { CreditsRepository } from "../modules/credits/infrastructure/persistence/credits.repository";
+import { CreditRecoveryDispatcher } from "../modules/credits/infrastructure/trigger/credit-recovery-dispatcher.service";
 import { DomainRoutingService } from "../modules/domains/infrastructure/cloudflare/domain-routing.service";
 import { DomainsRepository } from "../modules/domains/infrastructure/persistence/domains.repository";
 import type { MeteringService } from "../modules/metering/application/services/metering.service";
@@ -63,17 +66,20 @@ export type AppHostingDeps = {
 	/** Live apps, the owners of usage rows, the grace column, and the apps that the meter suspended. */
 	hosting: Pick<
 		AppHostingRepository,
-		"listLiveApps" | "findOwners" | "setUnpaidSince" | "listBillingSuspended"
+		| "listLiveApps"
+		| "findOwners"
+		| "setUnpaidSince"
+		| "listBillingSuspended"
+		| "listCreditPausedLiveApps"
 	>;
 	/** Writes the daily debit and finds the days that already have one. */
 	metering: Pick<MeteringService, "recordPostpaidUsage" | "findChargesByKeys">;
 	/** Reads the settled balance of a payer, in centi-credits. */
 	credits: Pick<CreditsService, "getSettledBalance">;
-	/** Stops an app with reason `billing`, and serves it again after a top-up. */
-	suspension: Pick<
-		PublicationSuspensionService,
-		"suspendForBilling" | "liftBillingSuspension"
-	>;
+	/** Stops an app with reason `billing`. */
+	suspension: Pick<PublicationSuspensionService, "suspendForBilling">;
+	/** Queues the `credit-recovery` task of a payer with credits; it never throws. */
+	recovery: Pick<CreditRecoveryDispatcher, "dispatchIfFunded">;
 	/** `Sentry.logger` in production; every field value is a string. */
 	logger: SandboxLogger;
 	/** `ctx.environment.type` of the run: PRODUCTION, STAGING, PREVIEW, or DEVELOPMENT. */
@@ -106,8 +112,8 @@ export type AppHostingResult = {
 	graceStarted: number;
 	/** Apps that this run suspended with reason `billing`. */
 	suspended: number;
-	/** Billing suspensions that this run lifted after a top-up. */
-	lifted: number;
+	/** Payers with a billing stop or a credit-paused live app whose recovery this run asked for. The dispatcher starts a run only when the payer has credits. */
+	recoveryChecks: number;
 };
 
 /** One project to bill for one day: its payer and the usage that `appHostingDayCost` prices. */
@@ -131,8 +137,8 @@ export async function runAppHosting(
 		failed: 0,
 		graceStarted: 0,
 		ignoredScripts: 0,
-		lifted: 0,
 		orphanUsage: 0,
+		recoveryChecks: 0,
 		skipped: null,
 		suspended: 0,
 	};
@@ -158,9 +164,9 @@ export async function runAppHosting(
 	}
 
 	const now = deps.now();
-	await liftPaidSuspensions(deps, result);
+	await recoverPaidSuspensions(deps, now, result);
 
-	// The read comes after the lift pass, so a lifted app pays its fixed fees again (D10).
+	// A suspended app pays no fixed fee (D10). The recovery run lifts it, and the next hour bills it again.
 	const live = new Map(
 		(await deps.hosting.listLiveApps()).map((app) => [app.projectId, app]),
 	);
@@ -196,31 +202,30 @@ export async function runAppHosting(
 	return result;
 }
 
-/** Serves again each app that the meter suspended when its payer has credits again. */
-async function liftPaidSuspensions(
+/**
+ * Asks for the recovery of each payer whose app the meter suspended, or whose live app
+ * has a credit-paused backend. It covers a lost dispatch at the top-up. The recovery run
+ * wakes the backend before it lifts the app, so the site never serves while its backend sleeps.
+ */
+async function recoverPaidSuspensions(
 	deps: AppHostingDeps,
+	now: Date,
 	result: AppHostingResult,
 ): Promise<void> {
-	for (const row of await deps.hosting.listBillingSuspended()) {
-		try {
-			const { settledBalance } = await deps.credits.getSettledBalance(
-				ownerFromIds(row.userId, row.organizationId),
-			);
-			// The same rule as `paid` in `hostingPaymentAction`: a balance above 0 pays the next day.
-			if (settledBalance <= 0) {
-				continue;
-			}
-			if (await deps.suspension.liftBillingSuspension(row.projectId)) {
-				await deps.hosting.setUnpaidSince(row.projectId, null);
-				result.lifted += 1;
-			}
-		} catch (error) {
-			result.failed += 1;
-			deps.logger.error("hosting.lift-failed", {
-				error: getErrorMessage(error),
-				projectId: row.projectId,
-			});
-		}
+	// One dispatch per payer: an org can own many suspended apps, and one recovery run handles them all.
+	const payers = new Map<string, CreditOwner>();
+	for (const row of [
+		...(await deps.hosting.listBillingSuspended()),
+		...(await deps.hosting.listCreditPausedLiveApps()),
+	]) {
+		const payer = ownerFromIds(row.userId, row.organizationId);
+		payers.set(creditOwnerKey(payer), payer);
+	}
+	// The UTC hour, `YYYY-MM-DDTHH`, is the cause: each hour can start one new run per payer.
+	const hour = now.toISOString().slice(0, 13);
+	for (const payer of payers.values()) {
+		await deps.recovery.dispatchIfFunded(payer, `app-hosting:${hour}`);
+		result.recoveryChecks += 1;
 	}
 }
 
@@ -456,7 +461,7 @@ async function applyPaymentRule(
 	// One balance read per payer: an org can own many apps.
 	const balances = new Map<string, number>();
 	for (const app of live.values()) {
-		// A staff reason stays, and the lift pass handles a billing stop.
+		// A staff reason stays, and the `credit-recovery` task lifts a billing stop.
 		if (app.suspendedReasonCode !== null) {
 			continue;
 		}
@@ -488,7 +493,7 @@ async function applyPaymentRule(
 				case "wait":
 					break;
 				case "suspend": {
-					// The lift pass selects only rows with the column set, so it is set before the stop.
+					// The recovery selects only rows with the column set, so it is set before the stop.
 					if (app.hostingUnpaidSince === null) {
 						await deps.hosting.setUnpaidSince(app.projectId, now);
 					}
@@ -524,17 +529,19 @@ export function createAppHostingRuntime(
 	/** `ctx.environment.type` of the run. */
 	environmentType: string,
 ): { run: () => Promise<AppHostingResult> } {
+	const credits = new CreditsService(new CreditsRepository(db));
 	return {
 		run: () =>
 			runAppHosting({
 				analytics: workersAnalyticsClientFromEnv(env),
-				credits: new CreditsService(new CreditsRepository(db)),
+				credits,
 				environmentType,
 				hosting: new AppHostingRepository(db),
 				logger: Sentry.logger,
 				metering: createTriggerMetering(db),
 				namespace: env.CLOUDFLARE_W4P_NAMESPACE,
 				now: () => new Date(),
+				recovery: new CreditRecoveryDispatcher(credits),
 				suspension: new PublicationSuspensionService(
 					new AdminRepository(db),
 					new DomainRoutingService(new DomainsRepository(db)),
