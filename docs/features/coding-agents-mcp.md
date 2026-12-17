@@ -25,9 +25,9 @@ Production: `https://api.wandit.dev/api/mcp`. Staging: `https://api-staging.wand
 
 ## Rollout gate
 
-- The OAuth provider plugins load only when `V2_BUILDER_ENABLED` is true. Railway production forces that switch to false, so production has no OAuth endpoints and no MCP route until V2 ships.
-- The MCP controller lives in `AppBuilderModule`, so it mounts only with V2.
-- Each MCP request also runs `V2BuilderEnabledGuard` (product setting plus the PostHog flag `v2-builder`).
+- The OAuth provider plugins and `OAuthMetadataController` mount unconditionally in `AuthModule` / `packages/auth`.
+- The MCP controller lives in `AppBuilderModule`, which mounts unconditionally.
+- Each `POST /api/mcp` request runs `McpTokenGuard` then `V2BuilderEnabledGuard` (product setting `v2BuilderEnabled`), so tool calls answer `403 V2_BUILDER_DISABLED` while the Admin switch is off.
 
 ## OAuth rules
 
@@ -127,7 +127,6 @@ File content in a project can carry text that steers the external agent. The ser
 ## Known limits
 
 - The guard checks the ban on every call, so a ban stops the agent at once. The ban also deletes the grants, so an unban does not bring them back.
-- The tables come from migration `0090_mcp-oauth-provider.sql`. Run `db:migrate` before an API with V2 on boots.
-- `V2_BUILDER_ENABLED` must stay false in the Trigger.dev production environment. The Trigger worker loads `@wandit/auth`, and the Railway production rule does not apply there.
+- The tables come from migration `0090_mcp-oauth-provider.sql`. Run `db:migrate` before deploying the API.
 - Writes need a running sandbox. Reads need one only for a project with no commit. The agent calls `wake_sandbox` first.
 - The `feat/github-sync` work (uncommitted in its own worktree) edits the same shared files: audit actions, routes, the commit-source enum, migration numbers, `commitTurn`. The second branch to merge rebases and renumbers its migration.

@@ -1,7 +1,7 @@
 /**
  * Builds the Better Auth instances: createAuth for the web and native apps, createAdminAuth for the admin app.
  * The server AuthModule calls createAuth with its delivery and signup hooks.
- * With V2_BUILDER_ENABLED, createAuth is also the OAuth provider of the MCP server (mcp-oauth-provider.ts).
+ * createAuth is also the OAuth provider of the MCP server (mcp-oauth-provider.ts).
  * Both instances write users, sessions, and accounts to Postgres through the Drizzle adapter.
  */
 import { expo } from "@better-auth/expo";
@@ -237,8 +237,7 @@ export type CreateAuthOptions = {
 	 */
 	onMembershipReduced?: (data: MembershipReduction) => Promise<void>;
 	/**
-	 * Audit of coding-agent grants: a consent accepted or revoked. Runs only
-	 * when the MCP OAuth provider is on (V2_BUILDER_ENABLED).
+	 * Audit of coding-agent grants: a consent accepted or revoked.
 	 */
 	onMcpConsentChange?: OnMcpConsentChange;
 };
@@ -1125,11 +1124,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
 						}),
 					]
 				: []),
-			// Railway production forces V2_BUILDER_ENABLED to false, so production
-			// has no OAuth endpoints until V2 ships (D29 rollout gate).
-			...(env.V2_BUILDER_ENABLED
-				? createMcpOAuthPlugins(options.onMcpConsentChange)
-				: []),
+			// Remote MCP OAuth provider plugins (D29). Actual `/api/mcp` calls stay gated by `product_settings.v2BuilderEnabled`.
+			...createMcpOAuthPlugins(options.onMcpConsentChange),
 		],
 	});
 }

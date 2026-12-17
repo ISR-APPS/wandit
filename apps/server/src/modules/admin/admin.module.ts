@@ -114,7 +114,7 @@ import { AdminWebhooksController } from "./presentation/http/controllers/admin-w
 		AdminUsersService,
 		AdminWebhookReplayService,
 		AuditEventsRepository,
-		// AppBuilderModule loads only with V2_BUILDER_ENABLED, so the suspend
+		// AppBuilderModule does not export its audit writer, so the suspend
 		// switch builds its own audit writer, with the same factory.
 		{
 			provide: AuditEventsService,

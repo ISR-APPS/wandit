@@ -156,19 +156,8 @@ function useAppProjectCreateFlow(
 	};
 }
 
-// The flow of a build without V2. Callers never read it, because useV2BuilderEnabled answers false there.
-const NO_APP_PROJECT_CREATE: UseCreateAppProjectWithPromptResult = {
-	create: () => Promise.resolve(false),
-	isCreating: false,
-	insufficientOpen: false,
-	setInsufficientOpen: () => undefined,
-};
-
 /**
- * The V2 create flow. A build without V2 (the Vercel production build) gets
- * a flow that never creates. The bundler then removes the V2 create code and services.
+ * The V2 create flow for a prompt composer.
  */
 export const useCreateAppProjectWithPrompt: typeof useAppProjectCreateFlow =
-	__V2_BUILDER_IN_BUILD__
-		? useAppProjectCreateFlow
-		: () => NO_APP_PROJECT_CREATE;
+	useAppProjectCreateFlow;

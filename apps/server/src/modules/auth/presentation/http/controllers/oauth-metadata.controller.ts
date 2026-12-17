@@ -1,7 +1,7 @@
 /**
  * Serves the OAuth discovery documents of the MCP server outside the `/api` prefix (RFC 9728, RFC 8414).
  * An MCP client fetches them after a 401 from `POST /api/mcp`. main.ts excludes these paths from the prefix.
- * AuthModule mounts this controller only when V2_BUILDER_ENABLED is true, so the paths answer 404 otherwise.
+ * AuthModule mounts this controller unconditionally; `/api/mcp` stays gated by `V2BuilderEnabledGuard`.
  */
 import { Controller, Get, Inject } from "@nestjs/common";
 import type { Auth } from "@wandit/auth";

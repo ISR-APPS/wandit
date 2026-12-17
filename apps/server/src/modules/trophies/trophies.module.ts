@@ -26,7 +26,7 @@ import { TrophiesAdminController } from "./presentation/http/controllers/trophie
 		TrophiesRepository,
 		TrophiesService,
 		RedisRateLimitGuard,
-		// AppBuilderModule loads only with V2_BUILDER_ENABLED, so this module registers its own store for the guard.
+		// AppBuilderModule does not export RATE_LIMIT_STORE, so this module registers its own store for the guard.
 		// LIMIT: one more lazy Redis connection per API process. Upgrade: move the guard to infrastructure/http with one global provider.
 		{ provide: RATE_LIMIT_STORE, useClass: RedisRateLimitStore },
 	],

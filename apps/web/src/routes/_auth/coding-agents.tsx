@@ -12,9 +12,8 @@ import { queryClient } from "@/lib/query-client";
 export const Route = createFileRoute("/_auth/coding-agents")({
 	beforeLoad: async () => {
 		// Product rule: coding agents work on V2 projects only.
-		const isV2Open =
-			__V2_BUILDER_IN_BUILD__ &&
-			(await queryClient.ensureQueryData(publicSettingsQuery)).v2BuilderEnabled;
+		const isV2Open = (await queryClient.ensureQueryData(publicSettingsQuery))
+			.v2BuilderEnabled;
 		if (!isV2Open) {
 			throw redirect({ to: "/dashboard", replace: true });
 		}
